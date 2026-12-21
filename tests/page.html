@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>网页试验台</title>
+<style>
+  body { font: 16px "Segoe UI", sans-serif; margin: 40px auto; max-width: 720px; color: #1f2330; background: #f3f4f8; }
+  input[type=text], textarea { width: 100%; padding: 10px; border: 1px solid #d5d8e2; border-radius: 8px; font: inherit; box-sizing: border-box; }
+  button { padding: 9px 20px; border: 1px solid #c9cdda; border-radius: 8px; background: #fff; font: inherit; margin-right: 8px; }
+  label { display: block; margin: 16px 0 6px; }
+  #log { margin-top: 18px; color: #3b6fe0; }
+  li { margin: 6px 0; }
+</style>
+</head>
+<body>
+<h1>网页试验台</h1>
+<label for="q">搜索</label>
+<input id="q" type="text" placeholder="输入关键词">
+<label for="memo">留言</label>
+<textarea id="memo" rows="3"></textarea>
+<p><label><input id="agree" type="checkbox"> 我已阅读说明</label></p>
+<p>
+  <button id="go">查询</button>
+  <button id="reset">重置</button>
+  <button id="send">提交</button>
+</p>
+<ul>
+  <li><a href="#a" id="la">第一条链接</a></li>
+  <li><a href="#b" id="lb">第二条链接</a></li>
+  <li><a href="#c" id="lc">第三条链接</a></li>
+</ul>
+<label for="plan">套餐</label>
+<select id="plan"><option>免费版</option><option>标准版</option><option>专业版</option></select>
+<div id="log">就绪</div>
+<div style="height:1600px"></div>
+<p><button id="bottom">页面底部的按钮</button></p>
+<script>
+  const log = document.getElementById('log');
+  const say = (t) => { log.textContent = t; document.title = '网页试验台 - ' + t; };
+  document.getElementById('go').onclick = () => say('查询：' + document.getElementById('q').value);
+  document.getElementById('reset').onclick = () => { document.getElementById('q').value = ''; document.getElementById('memo').value = ''; say('已重置'); };
+  document.getElementById('send').onclick = () => say('已提交：' + document.getElementById('memo').value);
+  document.getElementById('agree').onchange = (e) => say(e.target.checked ? '已勾选' : '已取消勾选');
+  for (const a of document.querySelectorAll('a')) a.onclick = () => say('点了' + a.textContent);
+  document.getElementById('plan').onchange = (e) => say('套餐：' + e.target.value);
+  document.getElementById('bottom').onclick = () => say('点了底部按钮');
+</script>
+</body>
+</html>

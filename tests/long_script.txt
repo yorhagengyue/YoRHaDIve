@@ -1,0 +1,31 @@
+# A person working for about three minutes: cuts in, misspeaks, takes things back, chats, grabs the mouse.
+# seconds after the previous line <tab> kind <tab> text      (kind@idle also waits until it has finished)
+3.0	voice	打开 Excel 新建一个空白工作簿，第一行写 项目、负责人、进度，下面填三行：界面改版 小王 80%，接口联调 小李 60%，测试 小张 30%
+5.0	voice	等一下
+2.5	voice	继续
+2.0	voice@idle	把小李的进度改成 70%，不对，说错了，是把小张的进度改成 50%
+2.0	voice@idle	在最下面再加一行 文档 小陈 10%
+2.5	voice@idle	刚才那行不要了，回退
+2.0	voice@idle	把第一行加粗
+1.5	voice@idle	今天中午吃什么好呢
+2.5	voice@idle	另存为 D:\localdive-demo\进度.xlsx
+2.0	voice@idle	打开 Word 新建空白文档，第一行写 本周进度 并设成标题 1 样式，下面写一行 界面改版完成八成
+2.0	voice@idle	再写一行 测试进度偏慢，不对，是 测试下周加人
+2.0	voice@idle	再写一行 这句是多余的
+2.5	voice@idle	回退
+2.0	voice@idle	另存为 D:\localdive-demo\周报.docx
+2.0	voice@idle	切到 Excel，把小王的进度改成 90%
+1.2	touch
+2.0	voice@paused	继续
+2.0	voice@idle	保存
+2.0	voice@idle	把这张表选中复制，然后切到 Word，粘贴到文档最后
+2.0	voice@idle	保存
+2.0	voice@idle	打开 PowerPoint 新建空白演示文稿，标题写 本周进度汇报，副标题写 2026 年 12 月
+2.0	voice@idle	再加一页，标题写 风险
+2.0	voice@idle	再加一页，标题写 下周计划，下面写三行 加人、联调、测试
+4.6	voice	停
+2.5	voice@idle	回退
+2.0	voice@idle	再加一页，标题写 下周计划
+2.0	voice@idle	另存为 D:\localdive-demo\汇报.pptx
+2.0	voice@idle	你现在是什么设置
+5.0	quit

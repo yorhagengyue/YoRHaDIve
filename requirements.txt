@@ -1,0 +1,16 @@
+# 主程序。Windows 11，Python 3.12。版本是 2026-12-21 实测能跑的那一套。
+PySide6-Essentials==6.12.1
+numpy==2.5.5
+pillow==13.0.0
+mss==10.2.0
+comtypes==1.5.0
+httpx==0.29.0
+
+# Windows 自带的文字识别
+winrt-runtime==4.2.1
+winrt-Windows.Foundation==4!10.0.28000.3231
+winrt-Windows.Foundation.Collections==4!10.0.28000.3231
+winrt-Windows.Globalization==4!10.0.28000.3231
+winrt-Windows.Graphics.Imaging==4!10.0.28000.3231
+winrt-Windows.Media.Ocr==4!10.0.28000.3231
+winrt-Windows.Storage.Streams==4!10.0.28000.3231

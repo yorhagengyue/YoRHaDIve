@@ -1,0 +1,82 @@
+"""Starts the speech worker process and relays its events."""
+from __future__ import annotations
+
+import json
+import subprocess
+import threading
+from pathlib import Path
+from typing import Callable
+
+from .config import DATA, Config
+
+WORKER = Path(__file__).with_name("stt_worker.py")
+
+
+class Stt:
+    def __init__(self, cfg: Config, emit: Callable[[dict], None], wav: str = "") -> None:
+        self.cfg = cfg
+        self.emit = emit
+        self.wav = wav
+        self.proc: subprocess.Popen | None = None
+        self.muted = not cfg.start_listening
+
+    def start(self) -> None:
+        if not Path(self.cfg.stt_python).exists():
+            self.emit({"type": "error", "text": f"speech interpreter not found: {self.cfg.stt_python}"})
+            return
+        args = [self.cfg.stt_python, "-u", str(WORKER), "--model", self.cfg.stt_model,
+                "--device", self.cfg.stt_device, "--language", self.cfg.stt_language,
+                "--hotwords", self.cfg.stt_hotwords, "--silence-ms", str(self.cfg.silence_ms)]
+        if self.cfg.mic_device:
+            args += ["--mic", self.cfg.mic_device]
+        if self.wav:
+            args += ["--wav", self.wav]
+        if self.muted:
+            args.append("--start-muted")
+        DATA.mkdir(parents=True, exist_ok=True)
+        err = open(DATA / "stt_stderr.log", "w", encoding="utf-8")  # noqa: SIM115 - lives as long as the process
+        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                                     creationflags=0x08000000, text=True, encoding="utf-8", bufsize=1)
+        threading.Thread(target=self._read, daemon=True, name="stt-reader").start()
+
+    def _read(self) -> None:
+        assert self.proc and self.proc.stdout
+        for line in self.proc.stdout:
+            line = line.strip()
+            if not line.startswith("{"):
+                continue
+            try:
+                self.emit(json.loads(line))
+            except ValueError:
+                continue
+        self.emit({"type": "closed", "code": self.proc.poll()})
+
+    def _send(self, word: str) -> None:
+        if self.proc and self.proc.stdin and self.proc.poll() is None:
+            try:
+                self.proc.stdin.write(word + "\n")
+                self.proc.stdin.flush()
+            except OSError:
+                pass
+
+    def set_muted(self, muted: bool) -> None:
+        self.muted = muted
+        self._send("mute" if muted else "unmute")
+
+    def set_silence(self, ms: int) -> None:
+        """How long a pause ends a sentence. Takes effect on the sentence being spoken."""
+        self._send(f"silence {int(ms)}")
+
+    def restart(self) -> None:
+        """For settings the worker only reads when it starts (language, microphone, model)."""
+        self.close()
+        self.proc = None
+        self.start()
+
+    def close(self) -> None:
+        self._send("quit")
+        if self.proc:
+            try:
+                self.proc.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()

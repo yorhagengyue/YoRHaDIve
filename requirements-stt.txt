@@ -1,0 +1,10 @@
+# 耳朵（语音识别）用单独一个环境，设置里的 stt_python 指向它的 python.exe。
+# 版本是 2026-12-21 这台机器上那个环境里装的。
+faster-whisper==1.2.1
+sounddevice==0.5.5
+onnxruntime==1.26.0
+numpy==2.4.6
+
+# 在 NVIDIA 显卡上跑还要这两个
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cudnn-cu12==9.23.1.3

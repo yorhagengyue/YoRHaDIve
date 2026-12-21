@@ -1,0 +1,12 @@
+# seconds after the previous line <tab> kind <tab> text
+3.0	voice	打开 Excel 新建一个空白工作簿，第一行写 姓名、语文、数学、总分，下面填三个学生：张三 90 85，李四 78 92，王五 88 76，总分那一列用公式算出来，然后另存为 D:\localdive-demo\成绩.xlsx
+6.5	voice	等一下
+3.0	voice	继续
+20.0	voice	不对，王五的语文是 98，改过来再保存
+16.0	voice	打开画图，选红色，画一个圆
+20.0	voice	字大一点
+3.5	voice	你现在是什么设置
+7.0	voice	玻璃用深色
+4.5	voice	玻璃跟随背景
+3.5	voice	字号恢复正常
+3.5	quit
