@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from .codex import cached_models
 from .config import Config, DATA
-from .instance import choose_model
+from .instance import ControlServer, choose_model
 from .ui.models import model_menu
 from .control import Power, STATES
 
@@ -122,7 +122,7 @@ class DesktopSwitch(QWidget):
             self.slide.setStartValue(self.knob)
             self.slide.setEndValue(0.0 if state == "off" else 1.0)
             self.slide.start()
-        action = "启动" if state == "off" else "关闭"
+        action = "打开设置" if state == "setup" else "启动" if state == "off" else "关闭"
         self.setAccessibleName(f"YoRHaDIve {STATES[state]}")
         info = STATES[state] if busy else f"{STATES[state]}  ·  单击{action} YoRHaDIve"
         self.setToolTip((self.power.error or info) + "\n按住拖动位置，右键打开菜单")
@@ -250,7 +250,10 @@ class DesktopSwitch(QWidget):
             self.settings.setValue("y", (self.y() + self.height() / 2 - g.y()) / g.height())
             self.settings.sync()
         elif self.rect().contains(event.position().toPoint()):
-            self.power.toggle()
+            if self.power.display == "setup":
+                self.power.begin("start")
+            else:
+                self.power.toggle()
 
     def _select(self, model):
         if not choose_model(model):
@@ -268,9 +271,9 @@ class DesktopSwitch(QWidget):
         toggle.setEnabled(state not in BUSY)
         show = menu.addAction("展开面板") if state == "hidden" else None
         models = model_menu(menu, Config.load(), cached_models, self._select)
-        models.setEnabled(state not in BUSY)
+        models.setEnabled(state not in BUSY and state != "setup")
         menu.addSeparator()
-        reset = menu.addAction("还原到时钟下方")
+        reset = menu.addAction("还原默认位置")
         exit_widget = menu.addAction("仅关闭桌面组件")
         selected = menu.exec(event.globalPos())
         self.last_layer = None
@@ -292,12 +295,14 @@ def main():
     if not lock.tryLock(0):
         return 0
     window = DesktopSwitch()
+    server = ControlServer(window, mode="widget")
     window.show()
     if QApplication.platformName() == "windows":
         place_on_desktop(int(window.winId()), _user32.GetShellWindow(), _user32.GetForegroundWindow())
     try:
         return qt.exec()
     finally:
+        server.close()
         lock.unlock()
 
 

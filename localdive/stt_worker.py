@@ -1,7 +1,6 @@
 """Microphone -> voice activity detection -> local SenseVoice or Whisper -> one JSON event per line on stdout.
 
-Runs as its own process under the interpreter that already has faster-whisper and CUDA
-set up (see Config.stt_python), so the main app needs no GPU libraries of its own.
+The Windows installer uses a private CPU runtime and bundled SenseVoice and Silero models.
 
 Events:  {"type":"ready"} {"type":"level","v":0.12} {"type":"speech_start"}
          {"type":"partial","text":"..."} {"type":"final","text":"...","ms":123,"audio_s":1.8}
@@ -59,12 +58,16 @@ def patch_cuda_path() -> None:
 class Vad:
     def __init__(self) -> None:
         import onnxruntime
-        from faster_whisper.utils import get_assets_path
         so = onnxruntime.SessionOptions()
         so.inter_op_num_threads = 1
         so.intra_op_num_threads = 1
         so.log_severity_level = 4
-        path = os.path.join(get_assets_path(), "silero_vad_v6.onnx")
+        bundled = Path(__file__).resolve().parents[1] / "models" / "silero_vad_v6.onnx"
+        if bundled.is_file():
+            path = str(bundled)
+        else:
+            from faster_whisper.utils import get_assets_path
+            path = os.path.join(get_assets_path(), "silero_vad_v6.onnx")
         self.sess = onnxruntime.InferenceSession(path, providers=["CPUExecutionProvider"], sess_options=so)
         self.reset()
 

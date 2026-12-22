@@ -1,15 +1,31 @@
-"""Settings. Defaults live here; `config.json` next to the project overrides them."""
+"""Defaults plus per-user settings for installed copies or config.json in a checkout."""
 from __future__ import annotations
 
 import json
 import os
 import re
+import sys
 import tempfile
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DATA = ROOT / "data"
+# Only the private, signed embedded interpreter uses the installed layout.
+# Keep all user state out of the program directory, including during upgrades.
+INSTALLED = (Path(sys.executable).resolve().parent == ROOT / "runtime"
+             and (ROOT / "runtime" / "python313._pth").is_file())
+
+
+def state_dir() -> Path:
+    return Path(os.environ["LOCALAPPDATA"]) / "YoRHaDIve" if INSTALLED else ROOT
+
+
+DATA = state_dir() / "data"
+GUI_PYTHON = ROOT / "runtime/pythonw.exe" if INSTALLED else ROOT / ".venv/Scripts/pythonw.exe"
+SPEECH_PYTHON = ROOT / "runtime/python.exe" if INSTALLED else ROOT / ".venv-stt/Scripts/python.exe"
+SPEECH_MODEL = (ROOT / "models" if INSTALLED else DATA) / "sensevoice/model.int8.onnx"
+BUNDLED_CODEX = ROOT / "codex/codex.exe"
+
 DEFAULT_MODEL = "gpt-6.3-astra"
 EFFORT = "low"
 MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}")
@@ -49,9 +65,9 @@ class Config:
     vision: str = "auto"             # off | auto | always
     vision_max_edge: int = 1600
     # ears
-    stt_python: str = str(ROOT / ".venv-stt" / "Scripts" / "python.exe")
-    stt_model: str = str(DATA / "sensevoice" / "model.int8.onnx")
-    stt_device: str = "cuda"
+    stt_python: str = str(SPEECH_PYTHON)
+    stt_model: str = str(SPEECH_MODEL)
+    stt_device: str = "cpu" if INSTALLED else "cuda"
     stt_language: str = "zh"          # "" lets Whisper detect per utterance
     stt_hotwords: str = "停, 等一下, 继续, 取消, 确认, Chrome, Edge, 微信, 记事本, 计算器, 标签页, Ctrl, Enter"
     adaptive_endpoint: bool = True   # react sooner to stops and complete questions
@@ -66,6 +82,8 @@ class Config:
     hotkey_open: str = "ctrl+alt+shift+l"
     hotkey_mode: str = "ctrl+alt+shift+d"
     start_listening: bool = True
+    keyboard_only: bool = False       # do not launch the microphone worker
+    setup_complete: bool = False      # the installed app has an explicit input choice
     ignore_chatter: bool = False      # treat unclassified speech as addressed to the assistant
     # looks
     text_scale: float = 1.0           # 0.8 .. 1.6
@@ -79,7 +97,7 @@ class Config:
     @classmethod
     def load(cls) -> "Config":
         try:
-            raw = json.loads((ROOT / "config.json").read_text("utf-8-sig"))
+            raw = json.loads((state_dir() / "config.json").read_text("utf-8-sig"))
         except (OSError, ValueError):
             return cls()
         if not isinstance(raw, dict):
@@ -96,6 +114,8 @@ class Config:
         if not isinstance(raw.get("codex_model"), str) or not MODEL_ID.fullmatch(raw["codex_model"]):
             raw.pop("codex_model", None)
         valid = {f.name for f in fields(cls)}
+        if INSTALLED:
+            valid.difference_update({"codex_exe", "stt_python", "stt_model", "stt_device"})
         presets = raw.get("presets")
         if not isinstance(presets, dict):
             raw.pop("presets", None)
@@ -107,7 +127,11 @@ class Config:
         return cls(**{k: v for k, v in raw.items() if k in valid})
 
     def save(self) -> None:
-        write_json(ROOT / "config.json", asdict(self))
+        values = asdict(self)
+        if INSTALLED:
+            for key in ("codex_exe", "stt_python", "stt_model", "stt_device"):
+                values.pop(key)
+        write_json(state_dir() / "config.json", values)
 
     @property
     def model_label(self) -> str:

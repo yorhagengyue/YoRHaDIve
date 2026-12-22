@@ -19,6 +19,11 @@ from typing import Any
 import comtypes
 import comtypes.client
 
+from .config import INSTALLED
+
+if INSTALLED:
+    # Keep generated, machine-specific bindings in memory.
+    comtypes.client.gen_dir = None
 comtypes.client.GetModule("UIAutomationCore.dll")
 from comtypes.gen import UIAutomationClient as U  # noqa: E402
 

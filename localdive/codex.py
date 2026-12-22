@@ -17,7 +17,7 @@ import threading
 import time
 from pathlib import Path
 
-from .config import DATA, DEFAULT_MODEL, EFFORT, MODEL_ID, write_json
+from .config import BUNDLED_CODEX, DATA, DEFAULT_MODEL, EFFORT, INSTALLED, MODEL_ID, write_json
 
 # The widget can change the selection while the assistant is off, without
 # starting Codex. Cache just IDs, never account information or model prompts.
@@ -58,11 +58,17 @@ class CodexError(RuntimeError):
     """Safe for the UI. Never include server errors, raw prompts or account details."""
 
 
+class SignInRequired(CodexError):
+    """No usable ChatGPT session in the user's Codex profile."""
+
+
 class _Cancelled(Exception):
     pass
 
 
 def executable(preferred=""):
+    if INSTALLED:
+        return str(BUNDLED_CODEX) if BUNDLED_CODEX.is_file() else ""
     if preferred and Path(preferred).is_file():
         return str(Path(preferred).resolve())
     found = shutil.which("codex.exe" if os.name == "nt" else "codex")
@@ -96,7 +102,7 @@ def _reader(pipe, out):
 class _Server:
     """Serialize JSON-RPC requests. A cancelled transport is never reused."""
 
-    def __init__(self, exe, check):
+    def __init__(self, exe, check, browser=None):
         if not exe:
             raise CodexError("找不到 Codex，请检查 Codex 安装。")
         DATA.mkdir(exist_ok=True, parents=True)
@@ -122,12 +128,39 @@ class _Server:
             self.rpc("initialize", {"clientInfo": {"name": "localdive", "title": "YoRHaDIve", "version": "1.0"},
                                     "capabilities": {"experimentalApi": True}}, check)
             self.send({"method": "initialized", "params": {}})
-            auth = self.rpc("account/read", {"refreshToken": False}, check)
-            if (auth.get("account") or {}).get("type") != "chatgpt":
-                raise CodexError("请先用 ChatGPT 登录本机 Codex。")
+            if not self.signed_in(check):
+                if browser is None:
+                    raise SignInRequired("请先用 ChatGPT 登录本机 Codex。")
+                self.login(browser, check)
         except BaseException:
             self.close(force=True)
             raise
+
+    def signed_in(self, check):
+        auth = self.rpc("account/read", {"refreshToken": False}, check)
+        return (auth.get("account") or {}).get("type") == "chatgpt"
+
+    def login(self, browser, check):
+        """Codex owns OAuth, the loopback listener and token storage."""
+        from urllib.parse import urlsplit
+
+        reply = self.rpc("account/login/start", {"type": "chatgpt"}, check)
+        url, login_id = reply.get("authUrl", ""), reply.get("loginId")
+        parts = urlsplit(url)
+        if (reply.get("type") != "chatgpt" or not login_id or parts.scheme != "https"
+                or parts.netloc.lower() not in {"auth.openai.com", "chatgpt.com", "auth.chatgpt.com"}):
+            raise CodexError("没有收到有效的 Codex 登录地址，请重试。")
+        browser(url)
+        while True:
+            msg = self.receive(check)
+            if msg.get("method") != "account/login/completed":
+                continue
+            result = msg.get("params") or {}
+            if result.get("loginId") != login_id:
+                continue
+            if not result.get("success") or not self.signed_in(check):
+                raise SignInRequired("登录没有完成，请重新登录 Codex。")
+            return
 
     def send(self, obj):
         self.proc.stdin.write((json.dumps(obj, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8"))
@@ -296,12 +329,12 @@ class CodexRuntime:
         except OSError:
             pass  # The live list is still usable in this process.
 
-    def _connect(self, check):
+    def _connect(self, check, browser=None):
         check()
         if self.server is not None and self.server.proc.poll() is not None:
             self._disconnect()
         if self.server is None:
-            self.server = _Server(self.exe, check)
+            self.server = _Server(self.exe, check, browser)
         check()
 
     def _disconnect(self):
@@ -357,9 +390,9 @@ class CodexRuntime:
         finally:
             self.lock.release()
 
-    def refresh(self):
+    def refresh(self, *, browser=None):
         """Discover compatible account models off the GUI thread, without a turn."""
-        deadline = time.monotonic() + 6
+        deadline = time.monotonic() + (300 if browser else 12)
 
         def check():
             if self.closed.is_set() or self.cfg.codex_paused or time.monotonic() >= deadline:
@@ -368,7 +401,7 @@ class CodexRuntime:
         if not self.lock.acquire(timeout=0.5):
             raise CodexError("Codex 正在回答，请稍后刷新。")
         try:
-            self._connect(check)
+            self._connect(check, browser)
             self._refresh(check)
             return self.models
         except Exception:

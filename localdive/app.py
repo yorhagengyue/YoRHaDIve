@@ -15,8 +15,8 @@ from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 from . import selfset
 from .actions import parse_combo
 from .agent import Agent
-from .config import DATA, Config
-from .instance import ControlServer, instance_lock
+from .config import DATA, INSTALLED, Config
+from .instance import ControlServer, instance_lock, request
 from .stt import Stt
 from .ui import glass
 from .ui.models import model_menu
@@ -57,19 +57,19 @@ class HotkeyFilter(QAbstractNativeEventFilter):
 
 
 class App(QObject):
-    def __init__(self, qt: QApplication, cfg: Config, args: argparse.Namespace) -> None:
+    def __init__(self, qt: QApplication, cfg: Config, args: argparse.Namespace, *, runtime=None) -> None:
         super().__init__()
         self.qt, self.cfg, self.args = qt, cfg, args
         self.closing = False
         self.bridge = Bridge()
         self.bridge.agent.connect(self.on_agent)
         self.bridge.stt.connect(self.on_stt)
-        self.agent = Agent(cfg, self.bridge.agent.emit)
+        self.agent = Agent(cfg, self.bridge.agent.emit, runtime=runtime)
         self.stt = Stt(cfg, self.bridge.stt.emit, wav=args.wav or "")
         glass.set_style(cfg.glass, cfg.glass_tone, cfg.overlay_in_captures)
         W.set_scale(cfg.text_scale)
         self.panel = Panel()
-        self.panel.muted = args.muted or not cfg.start_listening
+        self.panel.muted = args.muted or not cfg.start_listening or (INSTALLED and args.no_stt)
         self.stt.muted = self.panel.muted
         self.panel.rescale()
         self.panel.anchor = cfg.panel_anchor
@@ -118,7 +118,7 @@ class App(QObject):
             self.stt.start()
         self.set_open(True)
         if args.typing:
-            QTimer.singleShot(1200, lambda: self.set_typing(True))
+            QTimer.singleShot(120 if INSTALLED else 1200, lambda: self.set_typing(True) if self.open else None)
         if args.record:
             self.record(True, args.record)
 
@@ -131,6 +131,11 @@ class App(QObject):
         m.addSeparator()
         model_menu(m, self.cfg, lambda: self.agent.models, self.agent.select_model,
                    lambda: self.agent.refresh_models(notify=True))
+        if INSTALLED:
+            voice = m.addAction("启用麦克风")
+            voice.setCheckable(True)
+            voice.setChecked(not self.args.no_stt)
+            voice.triggered.connect(self._voice)
         paused = m.addAction("暂停 Codex 请求")
         paused.setCheckable(True)
         paused.setChecked(self.cfg.codex_paused)
@@ -157,6 +162,22 @@ class App(QObject):
         m.addAction(q)
         self._menu_ref = m
         return m
+
+    def _voice(self, enabled: bool) -> None:
+        """Keyboard-only mode owns no microphone handle."""
+        self.args.no_stt = self.cfg.keyboard_only = not enabled
+        self.cfg.save()
+        self.panel.muted = not enabled
+        if enabled:
+            self.set_typing(False)
+            self.stt.start()
+        else:
+            self.agent.answers.cancel(clear=True)
+            self.sync_scenes()
+            self.stt.close()
+            if self.open:
+                self.set_typing(True)
+        self.panel.update()
 
     def _set(self, key: str, value: str) -> None:
         self.agent._apply({key: value}, True, "")      # the same road a spoken "动作快一点" takes
@@ -218,11 +239,14 @@ class App(QObject):
                 if not path:
                     self.panel.set_line("开始录屏，说「停止录屏」结束", "hint", seconds=3.0)
             else:
-                self.panel.set_line("录屏需要 ffmpeg，没有找到", "error", seconds=6.0)
+                msg = "无法启动录屏，请检查 Windows 媒体功能和保存目录" if INSTALLED else "录屏需要 ffmpeg，没有找到"
+                self.panel.set_line(msg, "error", seconds=6.0)
         elif not on and self.recorder is not None:
             rec, self.recorder = self.recorder, None
             self._rec_timer.stop()
-            rec.stop()
+            if not rec.stop():
+                self.panel.set_line("未能保存录屏，请检查磁盘空间和系统媒体功能", "error", seconds=6.0)
+                return
             self.panel.set_line(f"录好了：{rec.path.name}（在 {rec.path.parent.name} 文件夹）", "hint", seconds=6.0)
 
     # -- hotkeys --------------------------------------------------------------
@@ -315,6 +339,9 @@ class App(QObject):
         self.panel.update()
 
     def on_orb(self) -> None:
+        if INSTALLED and self.args.no_stt and self.agent.state != "paused":
+            self.set_typing(not self.bar.isVisible())
+            return
         if self.agent.state == "paused":
             self.agent.resume()
             return
@@ -561,7 +588,8 @@ class App(QObject):
         elif kind == "error":
             self.panel.set_line(ev["text"], "error", seconds=9.0)
         elif kind == "ready":
-            self.panel.set_line(f"说话就行  ·  {self.cfg.hotkey_mode.title()} 打字  ·  连按两下 Esc 停", "hint", seconds=7.0)
+            hint = "仅用键盘  ·  可在托盘启用麦克风" if self.args.no_stt else f"说话就行  ·  {self.cfg.hotkey_mode.title()} 打字  ·  连按两下 Esc 停"
+            self.panel.set_line(hint, "hint", seconds=7.0)
         elif kind == "task_done":
             self._beat += 1
             self.panel.set_activity("")
@@ -598,7 +626,15 @@ class App(QObject):
             self.panel.clear_line(("heard",))
         elif kind in ("error", "closed"):
             self.agent.hearing(False)
-            if kind == "error":
+            if INSTALLED and not self.args.no_stt and (kind == "error" or ev.get("code")):
+                self.args.no_stt = self.args.typing = self.panel.muted = True
+                self.sync_scenes()
+                self.stt.close()
+                self.tray.setContextMenu(self._menu())
+                if self.open:
+                    self.set_typing(True)
+                self.panel.set_line("语音暂不可用，已切到打字。请检查麦克风权限后在托盘重试。", "error", seconds=10)
+            elif kind == "error":
                 self.panel.set_line(ev["text"], "error", seconds=10.0)
 
     def shutdown(self) -> None:
@@ -650,6 +686,9 @@ def main(argv: list[str] | None = None) -> int:
     # Never let a double launch register the hotkeys twice or compete for the mic.
     lock = instance_lock()
     if not lock.tryLock(0):
+        if INSTALLED:
+            request("show", timeout=600)
+            return 0
         print("YoRHaDIve 已在运行，或无法取得启动锁。", file=sys.stderr)
         return 1
     cfg = Config.load()
@@ -658,7 +697,17 @@ def main(argv: list[str] | None = None) -> int:
         if key in vars(cfg):
             cur = getattr(cfg, key)
             setattr(cfg, key, value.lower() == "true" if isinstance(cur, bool) else type(cur)(value))
-    app = App(qt, cfg, args)
+    runtime = None
+    if INSTALLED:
+        if not cfg.codex_paused:
+            from .onboarding import connect
+            runtime = connect(cfg)
+            if runtime is None:
+                lock.unlock()
+                return 0
+        if cfg.keyboard_only:
+            args.no_stt = args.typing = True
+    app = App(qt, cfg, args, runtime=runtime)
     qt.aboutToQuit.connect(app.shutdown)
     control = ControlServer(app)
     if args.anchor:

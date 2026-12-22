@@ -2,13 +2,55 @@
 
 Windows 11 桌面语音助手。可以问它“右边哪个项目进度最快？”，也可以说“把保存按钮指给我看，先别点”。本机负责转录、识别窗口和执行操作，看屏问答与操作规划统一使用 **Codex**。
 
+**[下载 Windows 11 x64 安装包](https://github.com/yorhagengyue/YoRHaDIve/releases/latest/download/YoRHaDIve-Setup-x64.exe)**　·　[版本说明与 SHA-256](https://github.com/yorhagengyue/YoRHaDIve/releases/latest)
+
+双击 `YoRHaDIve-Setup-x64.exe`，点 **安装**。程序自带 Codex、Python、CPU 语音识别和模型。无需管理员权限、API Key、Node.js 或独立显卡。使用模型需要网络和有 Codex 权限的 ChatGPT 账号。
+
 默认模型是 **GPT-6.3 Astra · low**。右键桌面组件或系统托盘图标，打开 **Codex 模型**，即可切换到 GPT-6.1 Terra 或当前账号下其他兼容模型。助手关闭时也可以先选好，下一次启动会记住选择。
 
 ![YoRHaDIve 的聆听、看屏问答、操作提示、确认和暂停界面，背景为模拟数据](docs/panel_states.png)
 
-## 先用打字试一试
+## 第一次打开
 
-需要 Windows 11、64 位 Python 3.12 和已用 ChatGPT 登录的 Codex。请在 PowerShell 中运行。项目保留了 `localdive` 这个 Python 模块名。
+1. 点 **使用 ChatGPT 登录**，在系统浏览器完成 Codex 授权。如果这台电脑的 Codex 已登录，会直接显示模型选择。
+2. 确认模型，点 **开启语音** 或 **仅用键盘**。账号没有 Astra 时，先选择列表中的可用模型。
+3. 试着问“你现在用的是什么模型”。再切到适合分享的窗口，问“这个窗口里有什么”。
+
+<p>
+  <img src="docs/sign-in.png" width="45%" alt="使用 ChatGPT 登录 Codex">
+  <img src="docs/first-run.png" width="45%" alt="选择模型，开启语音或仅用键盘">
+</p>
+
+默认随 Windows 登录显示桌面组件。**助手保持关闭**，点组件才启动，再点一次退出并释放麦克风和快捷键。右键组件可切换模型或退出组件，在开始菜单可以重新打开。要取消自启，安装时取消勾选，或在 Windows「设置 → 应用 → 启动」中关闭 YoRHaDIve Widget。
+
+安装包暂未签名，Windows 可能提示“未知发布者”。请从本仓库的 [Releases](https://github.com/yorhagengyue/YoRHaDIve/releases) 获取并核对校验值。安装程序只写当前用户目录。重新安装保留设置，卸载请用 Windows「已安装的应用」。
+
+## 怎么用
+
+| 想做什么 | 操作 |
+| --- | --- |
+| 切换或查看模型 | 右键桌面组件或托盘 → Codex 模型，也可以说“切到 Astra”“切到 Terra” |
+| 暂停模型请求 | 托盘勾选“暂停 Codex 请求”，或说“暂停 Codex”。说“恢复 Codex”可恢复 |
+| 展开或收起面板 | `Ctrl+Alt+Shift+L` |
+| 切换打字，或继续暂停的任务 | `Ctrl+Alt+Shift+D` |
+| 静音或恢复聆听 | 语音模式下点悬浮球。键盘模式下点击可打开或收起输入框 |
+| 停止当前操作 | 连按两次 `Esc`，或说“停止操作” |
+| 直接打开助手 / 独立开关 | `run.cmd` / `control.cmd` |
+
+## 画面和操作权限
+
+语音在本机转录。问答和操作规划会通过 Codex 发送必要的文本、窗口信息或截图，可能包含其他窗口的内容。默认聆听时在内存中保留最近 12 秒画面，便于回答“刚才发生了什么”。可以在托盘关闭回看。**关闭看图只停用截图**，窗口标题和控件文字仍可能用于操作规划。需要暂停所有模型请求时请选择“暂停 Codex 请求”或关闭助手。
+
+问答文字不会进入鼠标和键盘执行器。操作模式会在本机执行步骤，默认对识别到的发送、删除等敏感操作先请求确认。请核对提示和目标窗口，必要时随时停止。
+
+[模型选择、数据范围和排错](docs/codex.md) · [默认模型配置示例](profiles/codex-astra.json)
+
+## 从源码运行
+
+<details>
+<summary>开发环境与命令行启动方式</summary>
+
+只在开发或修改源码时需要下面的步骤。需要 Windows 11、64 位 Python 3.12 和已用 ChatGPT 登录的 Codex。请在 PowerShell 中运行。项目保留了 `localdive` 这个 Python 模块名。
 
 ```powershell
 git.exe clone https://github.com/yorhagengyue/YoRHaDIve.git
@@ -23,7 +65,7 @@ codex login status
 
 可以先输入“你现在用的是什么模型”，再试“这个窗口里有什么”。第一句直接读取本机设置。第二句会把画面发给选中的 Codex 模型，请先切到适合分享的窗口。
 
-## 开启语音
+### 源码版开启语音
 
 先退出正在运行的打字版。在项目根目录创建独立的语音环境。
 
@@ -37,27 +79,11 @@ New-Item -ItemType Directory -Force -Path .\data\sensevoice
 
 双击 **`widget.cmd`** 打开桌面组件。单击组件启动助手，再点一次彻底退出并释放麦克风和快捷键。只想让组件随登录出现，可以把 `widget.cmd` 的快捷方式放进 `shell:startup`。组件本身不会开启麦克风或发起 Codex 请求。
 
-## 怎么用
-
-| 想做什么 | 操作 |
-| --- | --- |
-| 切换或查看模型 | 右键桌面组件或托盘 → Codex 模型，也可以说“切到 Astra”“切到 Terra” |
-| 暂停模型请求 | 托盘勾选“暂停 Codex 请求”，或说“暂停 Codex”。说“恢复 Codex”可恢复 |
-| 展开或收起面板 | `Ctrl+Alt+Shift+L` |
-| 切换打字，或继续暂停的任务 | `Ctrl+Alt+Shift+D` |
-| 静音或恢复聆听 | 点悬浮球 |
-| 停止当前操作 | 连按两次 `Esc`，或说“停止操作” |
-| 直接打开助手 / 独立开关 | `run.cmd` / `control.cmd` |
-
-## 画面和操作权限
-
-语音在本机转录。问答和操作规划会通过 Codex 发送必要的文本、窗口信息或截图，可能包含其他窗口的内容。默认聆听时在内存中保留最近 12 秒画面，便于回答“刚才发生了什么”。可以在托盘关闭回看。**关闭看图只停用截图**，窗口标题和控件文字仍可能用于操作规划。需要暂停所有模型请求时请选择“暂停 Codex 请求”或关闭助手。
-
-问答文字不会进入鼠标和键盘执行器。操作模式会在本机执行步骤，默认对识别到的发送、删除等敏感操作先请求确认。请核对提示和目标窗口，必要时随时停止。
-
-[模型选择、数据范围和排错](docs/codex.md) · [默认模型配置示例](profiles/codex-astra.json)
+</details>
 
 ## 开发验证
+
+[打包、测试和发布 Windows 安装程序](installer/README.md) · [随附组件和许可证](installer/NOTICES.md)
 
 以下检查使用模拟数据，不需要开启麦克风或调用 Codex。
 

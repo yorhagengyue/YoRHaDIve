@@ -12,7 +12,16 @@
 - 切换模型会停止当前任务、取消未完成的回答并清除短期问答上下文。若有未完成的操作，请确认屏幕状态后再下达新指令。
 - 若无法登录、模型不可用、推理设置不匹配或服务端要求改用其他模型，本次请求会停止。重新选择前不会自动改用别的模型。
 
-## 启动与配置
+## 安装版
+
+[下载 Windows 安装包](https://github.com/yorhagengyue/YoRHaDIve/releases/latest/download/YoRHaDIve-Setup-x64.exe)。程序内置官方 Codex CLI 0.179.0，只使用本机 Codex 的 ChatGPT 登录。首次启动时选择 **使用 ChatGPT 登录** 并在浏览器授权。登录流程由 [Codex app-server](https://developers.openai.com/codex/app-server/) 管理。YoRHaDIve 不接收你的密码，也不要求粘贴 API Key。
+
+- 如果浏览器没有打开，请检查默认浏览器，点击 **重新打开浏览器**。关闭登录窗口可取消本次连接。网络错误可用 **重新检查**。切换账号或会话失效后可退出助手再启动。
+- 安装路径为 `%LOCALAPPDATA%\Programs\YoRHaDIve`，设置和本机诊断数据保存在 `%LOCALAPPDATA%\YoRHaDIve`。安装版固定使用随附的 Codex、解释器和 CPU 转录模型，不读取源码版的配置。重复安装保留选择。卸载不会删除个人设置、录屏或 Codex 登录。若要清除助手设置，卸载后可手动删除上述设置目录。
+- 没有麦克风或未授予权限时可用 **仅用键盘**。要启用语音，允许 Windows 桌面应用使用麦克风，再勾选托盘里的 **启用麦克风**。录屏使用 Windows Media Foundation，缺少系统媒体功能时无法录制。屏幕文字识别使用可用的 Windows OCR 语言。
+- 源码版和安装版会使用相同的默认全局快捷键。请只运行一个助手实例，避免热键或麦克风争用。
+
+## 源码版启动与配置
 
 已验证的 Windows 客户端为 `codex.exe 0.179.0`。运行 `codex --version` 和 `codex login status` 可以检查终端中的版本与登录方式。应用只接受 ChatGPT 登录的本机 Codex。它通过标准输入输出启动 `codex app-server`，无需设置服务器地址或监听端口。
 

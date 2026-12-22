@@ -54,7 +54,7 @@ class Inbox(queue.Queue):
 
 
 class Agent(threading.Thread):
-    def __init__(self, cfg: Config, emit: Callable[[dict], None]) -> None:
+    def __init__(self, cfg: Config, emit: Callable[[dict], None], *, runtime=None) -> None:
         super().__init__(daemon=True, name="agent")
         self.cfg = cfg
         self.emit = emit
@@ -63,7 +63,7 @@ class Agent(threading.Thread):
         self.busy = False
         self.input = Input()
         self.launcher = Launcher(DATA)
-        self._codex = CodexRuntime(cfg)
+        self._codex = runtime or CodexRuntime(cfg)
         self._refresh_lock = threading.Lock()
         self.brain = CodexBrain(self._codex, system_prompt(cfg.vision != "off", cfg.ignore_chatter))
         self.answers = Answers(cfg, emit, self._codex)
@@ -672,7 +672,8 @@ class Agent(threading.Thread):
                              front=lambda: (Front(self.snap.process, self.snap.title, P.window_class(self.snap.hwnd))
                                             if self.snap and self.snap.hwnd else Front()),
                              find_item=self._find_item, settings=lambda: self.cfg)
-        self.refresh_models()
+        if not self._codex.verified:
+            self.refresh_models()
         self._set_state("listening")
         self.emit({"type": "ready"})
         while not self._quit.is_set():

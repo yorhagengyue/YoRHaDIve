@@ -10,7 +10,7 @@ from PySide6.QtCore import QCoreApplication, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
-from .config import Config, ROOT
+from .config import Config, GUI_PYTHON, INSTALLED, ROOT
 from .instance import request
 
 
@@ -18,6 +18,7 @@ STATES = {
     "off": "已关闭",
     "busy": "正在连接…",
     "starting": "正在启动…",
+    "setup": "等待首次设置",
     "stopping": "正在关闭…",
     "hidden": "运行中 · 面板已收起",
     "muted": "运行中 · 已静音",
@@ -27,8 +28,8 @@ STATES = {
 
 
 def launch():
-    exe = ROOT / ".venv" / "Scripts" / "pythonw.exe"
-    return subprocess.Popen([str(exe), "-m", "localdive", "--timings"], cwd=str(ROOT),
+    flags = ["-B", "-X", "utf8"] if INSTALLED else []
+    return subprocess.Popen([str(GUI_PYTHON), *flags, "-m", "localdive", "--timings"], cwd=str(ROOT),
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             creationflags=subprocess.CREATE_NO_WINDOW)
 
@@ -67,7 +68,7 @@ class Power(QObject):
             try:
                 self.child = launch()
             except OSError:
-                self.fail("启动失败，请检查项目里的 .venv 环境。")
+                self.fail("启动失败，请检查安装是否完整。")
                 return
         self.timer.setInterval(250)
         self.changed.emit()
@@ -87,8 +88,8 @@ class Power(QObject):
         previous = self.state
         self.state = state
         if self.pending:
-            self.sent = self.sent or state in ("running", "muted", "typing", "stopping")
-            ok = (state == "off" if self.pending == "stop" else state in ("running", "muted", "typing"))
+            self.sent = self.sent or state in ("running", "muted", "typing", "setup", "stopping")
+            ok = (state == "off" if self.pending == "stop" else state in ("running", "muted", "typing", "setup"))
             if ok:
                 self.pending = None
                 self.timer.setInterval(1200)
@@ -169,7 +170,7 @@ class Switch(QDialog):
     def refresh(self):
         state = self.controller.display
         busy = state in ("stopping", "starting", "busy")
-        self.reopen.setVisible(state == "hidden")
+        self.reopen.setVisible(state in ("hidden", "setup"))
         self.power.setEnabled(not busy)
         self.status.setText(STATES[state])
         if busy:
@@ -180,7 +181,8 @@ class Switch(QDialog):
             off = state == "off"
             self.power.setText("启动 YoRHaDIve" if off else "关闭 YoRHaDIve")
             if off:
-                note = "启动后会显示悬浮球" + ("并开启语音聆听。" if self.cfg.start_listening else "，麦克风默认静音。")
+                note = "启动后会显示悬浮球" + ("和打字栏。" if self.cfg.keyboard_only else
+                                            "并开启语音聆听。" if self.cfg.start_listening else "，麦克风默认静音。")
             else:
                 note = "关闭会停止当前任务，释放麦克风和全局快捷键。"
             self.note.setText(self.controller.error or note)

@@ -3,7 +3,7 @@
 The overlay is left out of every screen copy (that is how its glass sees behind itself), so no
 ordinary recorder shows it. This one copies the primary screen, which gives the desktop without
 the overlay, paints the overlay's own pictures on top at the places where they are, adds the
-mouse pointer, and pipes the frames to ffmpeg.
+mouse pointer, and pipes frames to Windows Media Foundation (or ffmpeg for source checkouts).
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ import numpy as np
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
+from ..config import INSTALLED, ROOT
 from . import glass
 
 user32, gdi32 = glass.user32, glass.gdi32
@@ -57,13 +58,23 @@ class Recorder:
         self.frames = 0
 
     def start(self) -> bool:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            self.proc = subprocess.Popen(
-                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr0",
-                 "-video_size", f"{self.ow}x{self.oh}", "-use_wallclock_as_timestamps", "1", "-i", "-",
-                 "-vf", "fps=24", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
-                 str(self.path)], stdin=subprocess.PIPE, creationflags=0x08000000)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if INSTALLED:
+                self.proc = subprocess.Popen(
+                    [str(ROOT / "encoder.exe"), str(self.path), str(self.ow), str(self.oh), str(self.fps)],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                    creationflags=subprocess.CREATE_NO_WINDOW)
+                if self.proc.stdout.readline().strip() != b"ready":
+                    self.stop()
+                    return False
+                self.proc.stdout.close()
+            else:
+                self.proc = subprocess.Popen(
+                    ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "bgr0",
+                     "-video_size", f"{self.ow}x{self.oh}", "-use_wallclock_as_timestamps", "1", "-i", "-",
+                     "-vf", "fps=24", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-pix_fmt", "yuv420p",
+                     str(self.path)], stdin=subprocess.PIPE, creationflags=0x08000000)
         except OSError:
             return False
         self._thread = threading.Thread(target=self._run, daemon=True, name="recorder")
@@ -131,13 +142,18 @@ class Recorder:
             gdi32.DeleteDC(mem)
             user32.ReleaseDC(None, screen)
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
         self._stop.set()
         if self._thread:
             self._thread.join(timeout=5)
         if self.proc:
+            if self.proc.stdout:
+                self.proc.stdout.close()
             try:
                 self.proc.stdin.close()
                 self.proc.wait(timeout=30)
             except (OSError, subprocess.TimeoutExpired):
                 self.proc.kill()
+                self.proc.wait()
+            return self.proc.returncode == 0 and self.frames > 0
+        return False

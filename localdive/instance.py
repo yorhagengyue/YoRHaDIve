@@ -1,4 +1,4 @@
-"""Local controls for this checkout. No TCP listener, shell, transcripts or commands."""
+"""Local controls for this installation or checkout. No TCP listener, shell, transcripts or commands."""
 from __future__ import annotations
 
 import hashlib
@@ -53,22 +53,22 @@ def choose_model(model: str) -> bool:
         lock.unlock()
 
 
-def request(action="status", timeout=180):
+def request(action="status", timeout=180, *, widget=False):
     """No reply from a busy instance does not mean the app has exited."""
     if action not in ("status", "stop", "show") and not (
             action.startswith("model:") and MODEL_ID.fullmatch(action[6:])):
         raise ValueError(action)
     socket = QLocalSocket()
     try:
-        socket.connectToServer(endpoint())
+        socket.connectToServer(endpoint() + ("-widget" if widget else ""))
         if socket.waitForConnected(timeout):
             socket.write((action + "\n").encode("ascii"))
             socket.flush()
             if socket.canReadLine() or socket.waitForReadyRead(timeout):
                 reply = bytes(socket.readLine(48)).strip()
-                if reply in (b"running", b"hidden", b"muted", b"typing", b"stopping", b"starting", b"selected", b"rejected"):
+                if reply in (b"running", b"hidden", b"muted", b"typing", b"stopping", b"starting", b"setup", b"selected", b"rejected"):
                     return reply.decode("ascii")
-        return "busy" if locked() else "off"
+        return "busy" if not widget and locked() else "off"
     finally:
         socket.abort()
 
@@ -76,13 +76,14 @@ def request(action="status", timeout=180):
 class ControlServer(QLocalServer):
     """The app owns the launch lock before opening this user-only named pipe."""
 
-    def __init__(self, app):
+    def __init__(self, app, *, mode="assistant"):
         super().__init__(app)
+        self.mode = mode
         self.app = app
         self.stopping = False
         self.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self.newConnection.connect(self._accept)
-        if not self.listen(endpoint()):
+        if not self.listen(endpoint() + ("-widget" if mode == "widget" else "")):
             raise RuntimeError("YoRHaDIve 无法打开本机开关通道")
 
     def _accept(self):
@@ -105,6 +106,21 @@ class ControlServer(QLocalServer):
 
     def _reply(self, peer):
         cmd = bytes(peer.readLine(128)).strip()
+        if self.mode in ("setup", "widget"):
+            if cmd not in (b"status", b"show", b"stop"):
+                peer.abort()
+                return
+            if cmd == b"stop" and not self.stopping:
+                self.stopping = True
+                QTimer.singleShot(0, self.app.close)
+            elif cmd == b"show" and not self.stopping and self.mode == "setup":
+                self.app.showNormal()
+                self.app.raise_()
+                self.app.activateWindow()
+            peer.write(b"stopping\n" if self.stopping else b"setup\n" if self.mode == "setup" else b"running\n")
+            peer.flush()
+            peer.disconnectFromServer()
+            return
         if cmd.startswith(b"model:"):
             model = cmd[6:].decode("ascii", errors="replace")
             ok = (not self.stopping and not self.app.closing and MODEL_ID.fullmatch(model)
