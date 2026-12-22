@@ -12,7 +12,11 @@ the SDK's files cannot be installed on Windows; the requests below follow its wi
 """
 from __future__ import annotations
 
+import copy
 import json
+import queue
+import re
+import threading
 import time
 from typing import Iterator
 
@@ -34,15 +38,30 @@ def thinking_off(model: str) -> dict | None:
     return {"type": "disabled"}
 
 
+def visible_line(line: str, hidden: bool) -> tuple[str, bool]:
+    """Some relays put reasoning tags in content. Never parse their contents as commands."""
+    if not hidden and not line.lstrip().lower().startswith(("<think>", "<thinking>", "<analysis>")):
+        return line.strip(), False
+    parts = re.split(r"(?i)(</?(?:think|thinking|analysis)>)", line)
+    shown = []
+    for i, part in enumerate(parts):
+        if i % 2:
+            hidden = not part.startswith("</")
+        elif not hidden:
+            shown.append(part)
+    return "".join(shown).strip(), hidden
+
+
 class CloudBrain:
     def __init__(self, base: str, key: str, model: str, vision: bool = False, max_tokens: int = 1500,
-                 effort: str = "low", think: bool = False, cache: bool = False) -> None:
+                 effort: str = "low", think: bool = False, cache: bool = False,
+                 ignore_chatter: bool = True, client: httpx.Client | None = None) -> None:
         self.base = base.rstrip("/")
         self.key = key
         self.model = model
         self.vision = vision
         self.native = model.startswith("claude")
-        self.system = system_prompt(vision, cloud=True)
+        self.system = system_prompt(vision, cloud=True, ignore_chatter=ignore_chatter)
         self.max_tokens = max_tokens
         self.effort = effort
         self.think = think
@@ -51,10 +70,16 @@ class CloudBrain:
         # `read` is the longest silence allowed, which in practice means the wait for the first token:
         # measured, about 1 request in 15 hangs for 13 s on this relay while a fresh one answers in 2.
         always_thinks = self.native and thinking_off(model) is None
-        self.client = httpx.Client(timeout=httpx.Timeout(90.0, connect=6.0, read=30.0 if (always_thinks or think) else 7.0))
+        self.client = client or httpx.Client(
+            timeout=httpx.Timeout(90.0, connect=6.0, read=30.0 if (always_thinks or think) else 7.0),
+            limits=httpx.Limits(max_connections=8, max_keepalive_connections=4, keepalive_expiry=45))
         self.last_stats: dict = {}
         self.spent = {"calls": 0, "in": 0, "out": 0, "cache_read": 0, "cache_write": 0}
         self._response = None
+        self._abort: threading.Event | None = None
+        self._slots = threading.BoundedSemaphore(3)
+        self._interactive = False
+        self._preview = None
         self._drop: set[str] = set()     # optional request fields this relay or model refused
 
     # ------------------------------------------------------------------ plumbing
@@ -74,7 +99,87 @@ class CloudBrain:
             return -1.0
         return time.perf_counter() - t0
 
+    def live(self, messages: list[dict], *, timeout: float = 7.0, cancelled=lambda: False,
+             think: bool | None = None, preview=None) -> Iterator[str]:
+        """Interrupt even a blocked connect/read. Only the calling agent can dispatch output.
+
+        Network workers share the client's connection pool but not response state. A late
+        worker has no reference to the next turn's queue. Never replay a partial action.
+        """
+        abort = threading.Event()
+        self._abort = abort
+        items = queue.SimpleQueue()
+        request = copy.copy(self)
+        request._interactive = True
+        if preview is not None:
+            request._preview = lambda text: items.put((text,))
+        request.last_stats = {}
+        request._drop = self._drop.copy()
+        request._response = None
+        started = time.monotonic()
+        deadline = started + timeout
+        # Freeze the request: the agent trims/mutates its history between steps.
+        frozen = [dict(m) for m in messages]
+
+        def read():
+            acquired = False
+            try:
+                while not abort.is_set():
+                    if self._slots.acquire(timeout=0.05):
+                        acquired = True
+                        break
+                if abort.is_set():
+                    return
+                stream = request.stream(frozen, think=think)
+                try:
+                    for line in stream:
+                        if abort.is_set():
+                            return
+                        items.put(line)
+                finally:
+                    stream.close()
+            except Exception as exc:
+                items.put(exc)
+            finally:
+                if acquired:
+                    self._slots.release()
+                items.put(None)
+
+        try:
+            if cancelled():
+                return
+            threading.Thread(target=read, daemon=True, name="cloud-request").start()
+            while not abort.is_set() and not cancelled():
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError("等待云端超时，已放弃这次回复")
+                try:
+                    line = items.get(timeout=min(0.03, remaining))
+                except queue.Empty:
+                    continue
+                if abort.is_set() or cancelled() or line is None:
+                    break
+                if isinstance(line, Exception):
+                    raise line
+                if isinstance(line, tuple):
+                    preview(line[0])  # text-only feedback, never a command
+                    continue
+                yield line
+                # Time spent executing a command or waiting for confirmation isn't network latency.
+                deadline = time.monotonic() + timeout
+        finally:
+            abort.set()
+            if self._abort is abort:
+                self._abort = None
+            self._drop.update(request._drop)
+            if self._abort is None:
+                self.last_stats = request.last_stats or {"model": self.model}
+
     def cancel(self) -> None:
+        active = self._abort
+        if active is not None:
+            active.set()
+            return
         r = self._response
         if r is not None:
             try:
@@ -82,31 +187,45 @@ class CloudBrain:
             except Exception:  # noqa: BLE001 - closing a stream from another thread may race
                 pass
 
+    def _chunks(self, messages, state, t0):
+        return self._native(messages, state, t0) if self.native else self._openai(messages, state, t0)
+
     def stream(self, messages: list[dict], think: bool | None = None) -> Iterator[str]:
         """Yield complete lines as they arrive. Closing the generator cancels the request.
         (`think` is accepted for the same call shape as the local model and not used.)"""
         t0 = time.perf_counter()
         state = {"first": None, "usage": {}}
         buf = ""
-        pieces = self._native(messages, state, t0) if self.native else self._openai(messages, state, t0)
+        reasoning = False
+        first_line = True
+        pieces = self._chunks(messages, state, t0)
         try:
             while True:
                 try:
                     for chunk in pieces:
+                        if self._interactive and self._abort.is_set():
+                            return
                         buf += chunk
+                        if first_line and self._preview and not reasoning:
+                            first = buf.split("\n", 1)[0].strip()
+                            if first and "<" not in first:
+                                self._preview(first[:160])
                         while "\n" in buf:
                             line, buf = buf.split("\n", 1)
-                            if line.strip():
-                                yield line.strip()
+                            line, reasoning = visible_line(line, reasoning)
+                            if line:
+                                first_line = False
+                                yield line
                     break
                 except httpx.ReadTimeout:
-                    if state["first"] is not None or state.get("retried"):
+                    if self._interactive or state["first"] is not None or state.get("retried"):
                         raise                      # it had started answering, or this was already the second try
                     state["retried"] = True
                     pieces.close()
-                    pieces = self._native(messages, state, t0) if self.native else self._openai(messages, state, t0)
-            if buf.strip():
-                yield buf.strip()
+                    pieces = self._chunks(messages, state, t0)
+            tail, _ = visible_line(buf, reasoning)
+            if tail:
+                yield tail
         finally:
             # also reached when the caller stops reading early, which it does at `done` and `look`
             pieces.close()
@@ -123,7 +242,10 @@ class CloudBrain:
     def _post(self, url: str, headers: dict, build) -> Iterator[httpx.Response]:
         """One streaming POST. A 400 that names an optional field drops that field and tries again."""
         for _ in range(4):
-            with self.client.stream("POST", url, json=build(), headers=headers) as r:
+            if self._interactive and self._abort.is_set():
+                return
+            kwargs = {"timeout": httpx.Timeout(10.0, connect=4.0, read=7.0)} if self._interactive else {}
+            with self.client.stream("POST", url, json=build(), headers=headers, **kwargs) as r:
                 if r.status_code == 200:
                     self._response = r
                     try:

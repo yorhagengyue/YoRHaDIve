@@ -7,6 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
+GEMINI_ANSWER_MODEL = "gemini-3.1-flash-lite"
 
 
 def load_env() -> dict[str, str]:
@@ -52,6 +53,13 @@ class Config:
     self_adjust: bool = True          # it may shift gear by itself in the middle of a task
     cloud_model: str = "qwen3.8-flash"
     cloud_model_long: str = "qwen4-max"   # for requests with many steps; empty = the same model as above
+    cloud_answer_model: str = ""       # empty: follow cloud_model
+    cloud_answer_fallback: str = ""   # one retry on an empty or unavailable answer service
+    cloud_picture_model: str = ""      # coordinate model for plans with a screenshot
+    direct_answers: bool = False      # independent, non-executing question channel in cloud mode
+    gemini_answers: bool = False      # opt-in Google API for questions only, local transcription
+    answer_edge: int = 1440
+    scene_seconds: int = 0            # optional memory-only history, wiped when listening stops
     cloud_effort: str = "low"         # Claude models only: how hard to think before answering
     cloud_vision: str = "auto"        # cloud models read pictures well, so they get one when the listing is thin
     cloud_vision_max_edge: int = 2560
@@ -65,6 +73,7 @@ class Config:
     stt_device: str = "cuda"
     stt_language: str = "zh"          # "" lets Whisper detect per utterance
     stt_hotwords: str = "停, 等一下, 继续, 取消, 确认, Chrome, Edge, 微信, 记事本, 计算器, 标签页, Ctrl, Enter"
+    adaptive_endpoint: bool = False   # react sooner to stops and complete questions
     silence_ms: int = 450
     mic_device: str = ""              # empty = system default
     # hands
@@ -101,6 +110,23 @@ class Config:
 
     def save(self) -> None:
         (ROOT / "config.json").write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), "utf-8")
+
+    def model_routes(self) -> list[tuple[str,str]]:
+        if self.brain == "local":
+            return [("本地模型", self.model)]
+        if self.brain == "auto":
+            return [("本地优先", self.model), ("云端接手", self.cloud_model)]
+        routes=[("常规操作", self.cloud_model), ("复杂操作", self.cloud_model_long or self.cloud_model)]
+        if self.direct_answers and self.gemini_answers:
+            routes.insert(0, ("问答 · Google 直连", GEMINI_ANSWER_MODEL))
+            routes.append(("问答备用 · 中转站", self.cloud_answer_model or self.cloud_model))
+        elif self.direct_answers:
+            routes.insert(0, ("问答", self.cloud_answer_model or self.cloud_model))
+        if self.direct_answers and not self.gemini_answers and self.cloud_answer_fallback:
+            routes.append(("问答备用", self.cloud_answer_fallback))
+        if self.cloud_vision != "off":
+            routes.append(("看图定位", self.cloud_picture_model or self.cloud_model))
+        return routes
 
     @property
     def speeds(self) -> tuple[float, float, float, float, float]:

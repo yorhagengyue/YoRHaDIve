@@ -4,6 +4,14 @@
 
 ![各个状态在三种背景上的样子](docs/panel_states.png)
 
+## 云端实时交互配置
+
+[配置方法、模型对照与限制](docs/interactive-cloud.md) · [可选配置](profiles/cloud-interactive.json)
+
+开启后，问屏幕会读取前台应用所在显示器的完整画面。问鼠标指向哪里，会附上指针附近的放大图。检测到下一轮说话时，上一条还在等待的回答会作废。语音在本地转录，云端收到问题文字及按需选取的画面。可选配置会在聆听时将最近 12 秒的画面暂存在内存，可从托盘关闭。
+
+可选的 [Gemini 直连问答](docs/interactive-cloud.md#gemini-直连问答) 使用 Google 官方接口。托盘里可以切回原中转站。桌面操作仍使用原有模型。启用前请确认能接受问题、上下文和相关截图发送给相应的服务商。
+
 ## 安装
 
 只在 Windows 11 上跑过，Python 3.12。
@@ -16,9 +24,23 @@
 
 项目放在很深的目录里时，文字识别那几个 `winrt` 包会因为路径超过 260 个字符装不上，这时把它们装进项目根目录的 `w` 文件夹（`pip install --target w`，包名是 `requirements.txt` 里后七行），程序会先去那里找。
 
+### 中文语音识别与延迟排查
+
+短指令可以用本机 CPU 跑 SenseVoice。把 [SenseVoice 的 model.int8.onnx 和 tokens.txt](https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/tree/main) 放在同一目录，在根目录的 config.json 里把 stt_model 设成 model.int8.onnx 的完整路径。以 .onnx 结尾时使用 SenseVoice，忽略 Whisper 专用的设备和热词设置。改回原来的 Whisper 模型目录并重启即可切回。两种方式都在本机处理声音。
+
+用 run.cmd --timings 启动可在 data/timings.log 查看本次耗时，每次带这个参数启动都会重写。这里只记事件、时间和数值，不记原话。final 的 ms 是实际解码时间，endpoint_ms 是从最后一帧被判定为人声到给出最终结果的时间，包括停顿和排队。两者会重叠。thinking 的 long_model、picture 分别表示是否选择长任务模型、是否附图。say 表示显示回答。task_done 的 first_action_ms 记录首次动作，没有动作时填总耗时。ms_model 是任务中累计等待模型的时间。
+
+## 桌面开关
+
+双击 `widget.cmd` 可在桌面显示独立的 LocalDive 小组件。组件本身不录音、不采集画面、不请求模型。用 `Win+D` 显示桌面后，单击提灯或开关即可启停助手。冷白表示已退出，暖黄表示主程序还在运行。需要调整位置时按住拖动，右键可恢复默认位置或仅关闭组件。位置保存在本机的 `data/widget.ini`。
+
+也可双击 `control.cmd` 打开独立开关窗口。`control.cmd start` 用原配置启动助手或展开已有面板，`control.cmd stop` 请求正常退出。启动时开启数值计时。两个入口都只控制当前项目。详见[启停和测试](docs/interactive-cloud.md#桌面组件和退出)。
+
 ## 启动
 
 双击 `run.cmd`。屏幕顶部中间出现蓝色的球，下面的小标签写着 Listening 就是在听。
+
+云端交互配置用 `Ctrl+Alt+Shift+L` 打开或收起，`Ctrl+Alt+Shift+D` 切换打字或恢复任务。下列快捷键为未修改时的默认值。
 
 - `Ctrl+Space` 打开或收起。收起时不听。
 - `Ctrl+D` 在说话和打字之间切换；任务暂停时按它是继续。
@@ -26,7 +48,7 @@
 - 点一下球是静音。把球拖到左上或右上会停在那里。
 - 你一动鼠标或键盘，它就暂停让你，说「继续」或按 `Ctrl+D` 接着做。
 - 发送、提交、删除、付款这类按钮它不会直接点，会先问：`Enter` 或说「确认」放行，`Esc` 或说「取消」作罢。
-- 退出在右下角托盘图标的菜单里，动作快慢、用不用它自己的光标也在那里选。
+- 悬浮球左上角的「−」收起面板，右上角的「×」退出程序。右下角托盘菜单也能退出、选择动作速度和光标。
 
 ## 它听得懂什么
 
@@ -46,7 +68,7 @@
 
 ## 打断、插话、旁人说话
 
-说话的人不会一句一句等它做完。下面每一种都在真实桌面上测过（`tests\run_real.py --part=talk,speech`）：
+云端交互配置将 `ignore_chatter` 设为 `false`，普通聊天和追问也会被接收。讲话人的身份没有经过验证，旁人的声音也可能被接收。下表保留原版默认配置的测试记录，停手时间和从说完到转录完成的时间是两项指标。
 
 | 你做了什么 | 它怎么办 |
 |---|---|
@@ -348,6 +370,9 @@ Qwen4 35B-A3B（2026-12-04 发布，Ollama 升到 0.40.25 后测的）在这台�
 
 ## 测试
 
+- tests/check_interaction.py 离线检查关闭闲聊过滤后的行为、暂停和取消、长短任务切换、截图范围及耗时日志。
+
+- 先运行 tests/make_speech.ps1，再用主程序环境运行 tests/bench_stt.py。它只回放合成语音，打印转录内容和耗时，方便对比模型，不会执行指令。
 - `tests\test_units.py`：不需要模型的检查。
 - `tests\run_apps.py [--brain=auto] [--part=excel,word,ppt,files,paint,taskmgr,web,form,code,music,cross,interrupt]`：在真实桌面上、真实软件里跑一句话多步的长任务，结果从存出来的文件和磁盘核对。每一步模型回了什么记在 `data\apps_trace.log`，`tests\show_trace.py` 把它排成一行一步。文档都是新建的、存进 `D:\localdive-demo`，只关它自己开的窗口；已经有终端开着时跳过终端那条。
 - `tests\run_real.py [--brain=cloud] [--part=talk,speech,browser,files,system] [--record=名字]`：在真实桌面上跑真实任务，不开虚拟桌面。真实 Chrome 的访客窗口上真实网站（搜索、维基百科、GitHub、B站、必应），真实的资源管理器、计算器、画图、设置。`talk` 是按时间点插入打断；`speech` 是把合成的语音按真实速度喂进语音识别。回答类的结果和真实值核对（磁盘剩余空间、时间、分辨率、系统版本）。它自己开的窗口自己关，原来开着的不碰。

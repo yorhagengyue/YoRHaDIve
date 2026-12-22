@@ -22,9 +22,10 @@ import re
 
 _TRIM = " \t\r\n,，。.!！?？;；、~～"
 
-STOP = re.compile(r"^(?:快)?(?:停|停下|停止|停下来|停停+|别动|别动了|别弄了|别点了?|别打了|不要了|不要点|算了|不用了|"
+STOP = re.compile(r"^(?:快|先)?(?:停|停下|停止|停下来|停停+|停止操作|别动|别动了|别弄了|别点了?|别打了|不要了|不要点|算了|不用了|"
+                  r"(?:别|不要|别再|不用)(?:操作|继续|动手|按|点[击开]?|发[送布]?|付款|提交|删除|保存|执行)|"
                   r"取消|住手|够了|stop|cancel|abort|halt|never ?mind|forget it)(?:吧|啊|了)?$", re.I)
-HOLD = re.compile(r"^(?:先)?(?:等一下|等一等|等等|等会儿?|等一会儿?|稍等|慢着|慢点|暂停一下|先停一下|停一下|hold on|wait|one sec(?:ond)?|pause)(?:吧|啊)?$", re.I)
+HOLD = re.compile(r"^(?:先)?(?:等一下|等下|等一等|等等|等会儿?|等一会儿?|稍等|慢着|慢点|暂停(?:一下)?|先停一下|停一下|hold on|wait|one sec(?:ond)?|pause)(?:吧|啊)?$", re.I)
 _LEAD = (r"(?:等一下|等一等|等等|等会儿?|稍等|慢着|停一下|停|先别(?:弄|动|点|做|打)?了?|别弄了|别点了?|算了|不用了|不要了|"
          r"先停|够了|hold on|wait|stop|never ?mind)")
 REPLACE = re.compile(rf"^{_LEAD}[\s,，。;；！!]*(?:先|还是|改成|换成|直接)?\s*(.+)$", re.I)
@@ -148,6 +149,10 @@ def classify(text: str, busy: bool, recent: bool = False) -> tuple[str, str]:
     if HOLD.match(t):
         return ("hold", "") if busy else ("chatter", "")
     if busy or recent:
+        if re.match(r"^(?:先)?(?:别|不要)(?:点|按|操作|发|提交|保存|删|支付|付款)",t):
+            # Keep the negative constraint intact. For example, never turn
+            # "别点保存，点取消" into a new request that starts with "保存".
+            return "correct",t
         m = CORRECT.match(t)
         if m:
             return ("correct", t) if m.group(1).strip(_TRIM) else (("stop", "") if busy else ("chatter", ""))

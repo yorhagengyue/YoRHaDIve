@@ -5,6 +5,9 @@ sounddevice==0.5.5
 onnxruntime==1.26.0
 numpy==2.4.6
 
-# 在 NVIDIA 显卡上跑还要这两个
+# 本地 SenseVoice 识别（CPU）
+sherpa-onnx==2.0.4
+
+# 在 NVIDIA 显卡上跑 Whisper 还要这两个
 nvidia-cublas-cu12==12.9.2.10
 nvidia-cudnn-cu12==9.23.1.3

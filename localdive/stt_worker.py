@@ -1,4 +1,4 @@
-"""Microphone -> voice activity detection -> local Whisper -> one JSON event per line on stdout.
+"""Microphone -> voice activity detection -> local SenseVoice or Whisper -> one JSON event per line on stdout.
 
 Runs as its own process under the interpreter that already has faster-whisper and CUDA
 set up (see Config.stt_python), so the main app needs no GPU libraries of its own.
@@ -14,6 +14,7 @@ import argparse
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -79,39 +80,33 @@ class Vad:
         return float(np.asarray(o).reshape(-1)[0])
 
 
-def main() -> int:
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--model", default="large-v3-turbo")
-    ap.add_argument("--device", default="cuda")
-    ap.add_argument("--compute", default="")
-    ap.add_argument("--language", default="zh")
-    ap.add_argument("--hotwords", default="")
-    ap.add_argument("--silence-ms", type=int, default=450)
-    ap.add_argument("--mic", default="")
-    ap.add_argument("--wav", default="", help="test mode: read this 16 kHz mono wav instead of the microphone")
-    ap.add_argument("--start-muted", action="store_true")
-    args = ap.parse_args()
-    sys.stdout.reconfigure(encoding="utf-8")
+def make_transcriber(args):
+    """Return text and optional Whisper confidence scores. SenseVoice has its own event classifier."""
+    if args.model.lower().endswith(".onnx"):
+        import sherpa_onnx
+        recognizer = sherpa_onnx.OfflineRecognizer.from_sense_voice(
+            model=args.model, tokens=str(Path(args.model).with_name("tokens.txt")),
+            language=args.language or "auto", use_itn=True, num_threads=4, provider="cpu")
+
+        def sensevoice(audio):
+            stream = recognizer.create_stream()
+            stream.accept_waveform(SR, audio)
+            recognizer.decode_stream(stream)
+            result = stream.result
+            text = result.text.strip() if result.event == "<|Speech|>" else ""
+            return text, None, None
+
+        return sensevoice
 
     os.environ.setdefault("HF_HUB_CACHE", r"D:\AI\hf-cache\hub")
     patch_cuda_path()
+    from faster_whisper import WhisperModel
+    compute = args.compute or ("float16" if args.device == "cuda" else "int8")
     try:
-        from faster_whisper import WhisperModel
-        compute = args.compute or ("float16" if args.device == "cuda" else "int8")
-        t0 = time.perf_counter()
-        try:
-            model = WhisperModel(args.model, device=args.device, compute_type=compute, local_files_only=True)
-        except Exception as e:  # noqa: BLE001 - fall back rather than leave the app deaf
-            out({"type": "log", "text": f"{args.model} on {args.device} failed ({e}); falling back to small on cpu"})
-            model = WhisperModel("small", device="cpu", compute_type="int8", local_files_only=True)
-        vad = Vad()
-        # one throwaway pass so the first real command does not pay for lazy initialisation
-        list(model.transcribe(np.zeros(SR, dtype="float32"), language=args.language or None, beam_size=1)[0])
-        out({"type": "log", "text": f"speech model ready in {time.perf_counter() - t0:.1f}s"})
-    except Exception as e:  # noqa: BLE001
-        out({"type": "error", "text": f"speech model failed to load: {e}"})
-        return 1
-
+        model = WhisperModel(args.model, device=args.device, compute_type=compute, local_files_only=True)
+    except Exception as e:  # noqa: BLE001 - fall back rather than leave the app deaf
+        out({"type": "log", "text": f"{args.model} on {args.device} failed ({e}); falling back to small on cpu"})
+        model = WhisperModel("small", device="cpu", compute_type="int8", local_files_only=True)
     prompt = "以下是普通话的句子，使用简体中文。" if (args.language or "zh") == "zh" else None
 
     def transcribe(audio: np.ndarray) -> tuple[str, float, float]:
@@ -125,15 +120,60 @@ def main() -> int:
         ns = float(np.max([s.no_speech_prob for s in segs])) if segs else 1.0
         return text, lp, ns
 
-    def plausible(text: str, lp: float, ns: float) -> bool:
+    return transcribe
+
+
+def endpoint_frames(text: str, normal: int) -> int:
+    """Shorten a clear stop or completed question. Give an unfinished lead-in more time."""
+    t=text.strip(" ，。!?！？,.\t\r\n")
+    if re.fullmatch(r"(?:先)?(?:停|停止|停下|停一下|等一下|等一等|等等|稍等|别动|别点|别按|不要点|不要发|取消|stop|cancel|pause)",t,re.I):
+        return min(normal, 6)  # about 190 ms, including the speculative decode
+    if re.search(r"(?:我想知道|我想问(?:一下)?|我想让你|你能不能|帮我|麻烦你|我希望你|请你|然后|接着|如果|关于|比如说|我说的是|第一步|帮我把|^那个)$",t):
+        return max(normal, 23)  # about 740 ms to continue the sentence
+    if (re.search(r"(?:什么|多少|怎么回事|怎么样|哪[里儿个些]|是谁|干嘛|吗|呢|几[行个列点页次]|星期几|对不对|能不能看见)$",t)
+            and not re.search(r"输入|键入|写下|写入|发给|发送|搜索|打开|点击|删除|付款|提交|保存",t)):
+        return min(normal, 10)
+    return normal
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--model", default="large-v3-turbo")
+    ap.add_argument("--device", default="cuda")
+    ap.add_argument("--compute", default="")
+    ap.add_argument("--language", default="zh")
+    ap.add_argument("--hotwords", default="")
+    ap.add_argument("--silence-ms", type=int, default=450)
+    ap.add_argument("--adaptive-endpoint",action="store_true")
+    ap.add_argument("--mic", default="")
+    ap.add_argument("--wav", default="", help="test mode: read this 16 kHz mono wav instead of the microphone")
+    ap.add_argument("--start-muted", action="store_true")
+    args = ap.parse_args()
+    sys.stdout.reconfigure(encoding="utf-8")
+
+    try:
+        t0 = time.perf_counter()
+        transcribe = make_transcriber(args)
+        vad = Vad()
+        transcribe(np.zeros(SR, dtype="float32"))
+        out({"type": "log", "text": f"speech model ready in {time.perf_counter() - t0:.1f}s"})
+    except Exception as e:  # noqa: BLE001
+        out({"type": "error", "text": f"speech model failed to load: {e}"})
+        return 1
+
+    def plausible(text: str, lp: float | None, ns: float | None) -> bool:
         if not text or len(text.strip(" 。，,.!?！？")) < 1:
             return False
         low = text.lower()
+        if lp is None or ns is None:
+            # SenseVoice has no Whisper confidence scores. These words can be
+            # real commands ("打开字幕", "取消订阅"). Do not filter them out.
+            return True
         if any(h in low for h in HALLUCINATIONS) and (lp < -0.45 or ns > 0.4):
             return False
         return not (ns > 0.6 and lp < -0.62) and lp > -1.2
 
-    frames: queue.Queue[np.ndarray | None] = queue.Queue()
+    frames: queue.Queue[tuple[float, np.ndarray] | None] = queue.Queue()
     muted = threading.Event()
     wait_frames = [max(2, int(args.silence_ms / 32))]     # how long a pause ends a sentence; `silence MS` changes it
     if args.start_muted:
@@ -174,7 +214,7 @@ def main() -> int:
 
         def feed() -> None:
             for i in range(0, len(pcm) - FRAME, FRAME):
-                frames.put(pcm[i:i + FRAME].copy())
+                frames.put((time.perf_counter(), pcm[i:i + FRAME].copy()))
                 time.sleep(FRAME / SR)
             frames.put(None)
 
@@ -184,7 +224,7 @@ def main() -> int:
             import sounddevice as sd
 
             def cb(indata, _n, _t, status) -> None:
-                frames.put(indata[:, 0].copy())
+                frames.put((time.perf_counter(), indata[:, 0].copy()))
 
             dev = None
             if args.mic:
@@ -202,16 +242,18 @@ def main() -> int:
     speaking = False
     above = 0
     silence = 0
-    early: tuple[str, float, float, int] | None = None   # (text, lp, ns, frames_at_time)
+    early: tuple[str, float | None, float | None, int] | None = None  # text, scores, decode ms
     last_partial = 0.0
     last_level = 0.0
-    silence_frames = max(2, int(args.silence_ms / 32))
+    last_voice = 0.0
+    partial_every = 0.48 if args.model.lower().endswith(".onnx") else PARTIAL_EVERY_S
     early_frames = max(1, int(EARLY_MS / 32))
 
     while not quit_evt.is_set():
-        f = frames.get()
-        if f is None:
+        item = frames.get()
+        if item is None:
             break
+        captured, f = item
         if len(f) != FRAME:
             continue
         now = time.perf_counter()
@@ -233,6 +275,7 @@ def main() -> int:
             if above >= 2:
                 speaking, buf, silence, early, above = True, list(pre), 0, None, 0
                 pre.clear()
+                last_voice = captured
                 last_partial = now
                 out({"type": "speech_start"})
             continue
@@ -241,36 +284,42 @@ def main() -> int:
         if p < END_PROB:
             silence += 1
         else:
+            last_voice = captured
             if silence:
                 early = None       # they kept talking; the early pass is stale
             silence = 0
         dur = len(buf) * FRAME / SR
-        if silence == early_frames and early is None and dur >= MIN_SPEECH_S:
+        limit = endpoint_frames(early[0],wait_frames[0]) if early and args.adaptive_endpoint else wait_frames[0]
+        finished = silence >= limit or dur >= MAX_UTTER_S
+        if not finished and silence == early_frames and dur >= MIN_SPEECH_S:
             t0 = time.perf_counter()
             text, lp, ns = transcribe(np.concatenate(buf))
-            early = (text, lp, ns, len(buf))
-            out({"type": "partial", "text": text, "ms": round((time.perf_counter() - t0) * 1000)})
-        elif silence == 0 and now - last_partial > PARTIAL_EVERY_S and frames.qsize() < 3:
+            ms = round((time.perf_counter() - t0) * 1000)
+            early = (text, lp, ns, ms)
+            out({"type": "partial", "text": text, "ms": ms})
+            if args.adaptive_endpoint and silence >= endpoint_frames(text,wait_frames[0]):
+                finished = True
+        elif not finished and silence == 0 and now - last_partial > partial_every and frames.qsize() < 3:
             last_partial = now
             text, _, _ = transcribe(np.concatenate(buf))
             if text:
                 out({"type": "partial", "text": text})
-        if silence >= wait_frames[0] or dur >= MAX_UTTER_S:
+        if finished:
             speech_s = (len(buf) - silence) * FRAME / SR
             if speech_s >= MIN_SPEECH_S:
-                t0 = time.perf_counter()
                 if early is not None:
-                    text, lp, ns, _ = early
+                    text, lp, ns, ms = early
                 else:
+                    t0 = time.perf_counter()
                     text, lp, ns = transcribe(np.concatenate(buf))
-                ms = round((time.perf_counter() - t0) * 1000)
-                if plausible(text, lp, ns):
-                    out({"type": "final", "text": text, "ms": ms, "audio_s": round(speech_s, 2),
-                         "logprob": round(lp, 2)})
-                else:
-                    out({"type": "dropped", "text": text, "logprob": round(lp, 2), "no_speech": round(ns, 2)})
+                    ms = round((time.perf_counter() - t0) * 1000)
+                # Include time spent waiting in the audio queue, even during a slow preview.
+                endpoint_ms = round((time.perf_counter() - last_voice) * 1000)
+                scores = {} if lp is None else {"logprob": round(lp, 2), "no_speech": round(ns, 2)}
+                out({"type": "final" if plausible(text, lp, ns) else "dropped", "text": text,
+                     "ms": ms, "audio_s": round(speech_s, 2), "endpoint_ms": endpoint_ms, **scores})
             else:
-                out({"type": "dropped", "text": "", "logprob": 0, "no_speech": 1})
+                out({"type": "dropped", "text": ""})
             speaking, buf, silence, early = False, [], 0, None
     if stream is not None:
         stream.stop()

@@ -17,13 +17,14 @@ from . import perception as P
 from . import selfset
 from .rollback import CHAT_APPS, ROLLBACK, describe as journal_text, is_search_box, undo_count
 from .actions import Input, Launcher, parse_combo
+from .answers import Answers, guide_only, guide_target, visual_action
 from .brain import Brain
 from .cloud import CloudBrain
 from .commands import CLICKS, Command, parse, whole_commands
 from .config import DATA, Config, load_env
 from .dialogue import DO_IT, announces_more, classify, continues, join
 from .phrases import describe
-from .fastpath import NO, RESUME, STOP, YES, BROWSERS, FastPath, first_clause, split_clauses
+from .fastpath import NO, RESUME, STOP, YES, BROWSERS, SIMPLE, FastPath, first_clause, split_clauses
 from .skills import Front, fix_name
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -34,6 +35,8 @@ RISKY = re.compile(
     r"发送|发布|发表|提交|删除|移除|清空|卸载|格式化|支付|付款|购买|下单|转账|确认订单|永久|"
     r"\b(send|post|publish|submit|delete|remove|erase|uninstall|format|pay|buy|purchase|order|transfer|"
     r"empty|discard|sign out|log out)\b", re.I)
+_DRAFT_ONLY = re.compile(r"(?:别|不要|不许|不用|禁止|不准|先不)(?:点[击开]?|直接|真的|再)?(?:发[送布出]?|提交|回复)|只(?:保留|存|保存|写|起草).{0,3}草稿|\b(?:do not send|don.t send|draft only)\b", re.I)
+_SEND = re.compile(r"发送|发布|提交|确认回复|\b(?:send|submit|publish|post)\b",re.I)
 _TRIM = " \t\r\n,，。.!！?？;；、"
 # requests that take reading and judging, or run over many items: the cloud model's kind of work
 _DEPTH = re.compile(
@@ -49,16 +52,28 @@ _GIVE_UP = re.compile(r"找不到|没找到|没有找到|未找到|无法|不能
 _WATCH = [0x01, 0x02, 0x04] + list(range(0x08, 0x5E)) + list(range(0x60, 0x88)) + list(range(0xBA, 0xE0))
 
 
+class Inbox(queue.Queue):
+    """Wake the worker without holding its stop/dispatch lock during the wait."""
+    def __init__(self):
+        super().__init__()
+        self.ready = threading.Event()
+
+    def put(self, item, *args, **kwargs):
+        super().put(item, *args, **kwargs)
+        self.ready.set()
+
+
 class Agent(threading.Thread):
     def __init__(self, cfg: Config, emit: Callable[[dict], None]) -> None:
         super().__init__(daemon=True, name="agent")
         self.cfg = cfg
         self.emit = emit
-        self.inbox: queue.Queue[str] = queue.Queue()
+        self.inbox = Inbox()
         self.state = "starting"
         self.busy = False
         self.input = Input()
         self.launcher = Launcher(DATA)
+        self.answers = Answers(cfg, emit)
         self._build_brain()
         self._rebuild = False              # the brain setting changed; swap it once no task is running
         self._from_model = False           # the command being run was written by a model, not matched from the person's words
@@ -89,6 +104,9 @@ class Agent(threading.Thread):
         self._preempt = False              # a correction came in: drop the commands in flight and listen to it
         self._last_task = ""               # the request that finished last, for "不对，…" said right after it
         self._told: list[tuple[float, str]] = []    # what it reported to the person lately ("128 × 36 = 4608")
+        self._guide_only = False
+        self._draft_only = False
+        self._risk = ""
         self._reading = False              # the request is a question: the answer has to be read off the window
         self._heard: tuple[str, float] | None = None     # the last request that was spoken, and when
         self._waiting: tuple[str, threading.Timer] | None = None   # a request held back because more is clearly coming
@@ -98,6 +116,7 @@ class Agent(threading.Thread):
         self._confirm_rect: tuple | None = None    # what a question is about, when the next command says so
         self._progress = ""                # "3/8" while a list of the same step is being worked through
         self._speech_at = 0.0
+        self._speech_gate = threading.Event()
         self._nav: tuple[int, str] | None = None    # a browser window that was just sent somewhere, and its old title
         self._last_done_at = 0.0
         self._clock = {"model": 0.0, "exec": 0.0, "settle": 0.0, "snap": 0.0}   # where a task's time went
@@ -125,15 +144,24 @@ class Agent(threading.Thread):
         cfg = self.cfg
         env = load_env()
         self.local_brain = Brain(cfg.ollama_host, cfg.model, cfg.num_ctx, vision=cfg.vision != "off",
-                                 think=cfg.think == "on")
+                                 think=cfg.think == "on", ignore_chatter=cfg.ignore_chatter)
         self.cloud_brain = None
         if cfg.brain == "cloud" or (cfg.brain == "auto" and env.get("LD_CLOUD_KEY") and env.get("LD_CLOUD_BASE")):
             self.cloud_brain = CloudBrain(env.get("LD_CLOUD_BASE", ""), env.get("LD_CLOUD_KEY", ""), cfg.cloud_model,
-                                          vision=cfg.cloud_vision != "off", effort=cfg.cloud_effort)
+                                          vision=cfg.cloud_vision != "off", effort=cfg.cloud_effort,
+                                          ignore_chatter=cfg.ignore_chatter)
+        pool = self.cloud_brain.client if self.cloud_brain else None
+        self.answers.configure(env.get("LD_CLOUD_BASE", ""), env.get("LD_CLOUD_KEY", ""),
+                               client=pool, google_key=env.get("GEMINI_API_KEY", ""))
+        self.picture_brain = None
+        if self.cloud_brain and cfg.cloud_picture_model and cfg.cloud_picture_model != cfg.cloud_model:
+            self.picture_brain = CloudBrain(self.cloud_brain.base, self.cloud_brain.key, cfg.cloud_picture_model,
+                                            vision=True, effort=cfg.cloud_effort, ignore_chatter=cfg.ignore_chatter, client=pool)
         self.long_brain = None
         if self.cloud_brain is not None and cfg.cloud_model_long and cfg.cloud_model_long != cfg.cloud_model:
             self.long_brain = CloudBrain(env.get("LD_CLOUD_BASE", ""), env.get("LD_CLOUD_KEY", ""), cfg.cloud_model_long,
-                                         vision=cfg.cloud_vision != "off", effort=cfg.cloud_effort)
+                                         vision=cfg.cloud_vision != "off", effort=cfg.cloud_effort,
+                                         ignore_chatter=cfg.ignore_chatter, client=pool)
         self._used_cloud = False
         self._budget = cfg.max_steps
         self._use("cloud" if cfg.brain == "cloud" else "local")
@@ -223,6 +251,10 @@ class Agent(threading.Thread):
 
     def _pick_brain(self, ask: str) -> None:
         """At the start of the part of a task that needs a model: which one. No model is asked, so it costs nothing."""
+        if self.cfg.brain == "cloud":
+            # A previous long request may have selected long_brain. Re-evaluate every task.
+            self._use("cloud")
+            return
         if self.cfg.brain != "auto":
             return
         self._use("local")
@@ -361,8 +393,13 @@ class Agent(threading.Thread):
         if changes:
             cfg.save()
         self.apply_speed()
-        if {"brain", "cloud_model", "cloud_effort", "cloud_vision", "vision", "model", "ollama_host", "num_ctx"} & set(changes):
-            self._rebuild = True                   # takes effect before the next task
+        if "gemini_answers" in changes:
+            self.answers.cancel(clear=True)
+            self.answers.warm_google()
+        if {"brain", "cloud_model", "cloud_model_long", "cloud_effort", "cloud_vision", "vision", "model",
+            "ollama_host", "num_ctx", "ignore_chatter", "cloud_picture_model", "cloud_answer_model",
+            "direct_answers", "cloud_answer_fallback"} & set(changes):
+            self.switch_brain()                   # takes effect before the next task
         said = "，".join(selfset.label(k, v) for k, v in changes.items())
         text = (f"{title}：{said}" if title and said else title or said) or "已经是这样了"
         self.emit({"type": "setting", "changes": changes, "text": text})
@@ -370,9 +407,16 @@ class Agent(threading.Thread):
 
     def switch_brain(self) -> None:
         """Called from the menu after `cfg.brain` changed. Takes effect before the next task."""
+        self.answers.cancel(clear=True)
+        if self.cfg.brain != "cloud" or self.cfg.cloud_vision == "off":
+            self.answers.scenes.listening(False)
         self._rebuild = True
 
     def _warm_brain(self) -> None:
+        self.answers.warm_google()
+        if self.cloud and self.brain.available():
+            threading.Thread(target=self.brain.warm, daemon=True, name="cloud-warmup").start()
+            return
         if self.brain.available():
             self.emit({"type": "log", "text": f"loading {self.brain.model}…"})
             try:
@@ -394,10 +438,25 @@ class Agent(threading.Thread):
 
     # ------------------------------------------------------------------ API (any thread)
     def submit(self, text: str, source: str = "voice") -> None:
+        try:
+            self._submit(text, source)
+        finally:
+            if source == "voice":
+                self.hearing(False)
+
+    def _submit(self, text: str, source: str) -> None:
         t = text.strip(_TRIM)
         if not t:
             return
+        began = self._speech_at if self._speaking and source == "voice" else time.monotonic()
+        if source == "voice":
+            self._speaking = False
+        answering = self.answers.active
+        self.answers.cancel()
         self.emit({"type": "heard", "text": t, "source": source})
+        if answering and not self.busy and STOP.match(t):
+            self.emit({"type": "stopped", "why": "said"})
+            return
         early, self._early, self._early_seen = self._early, "", ""
         if early and source == "voice":
             # the first step already ran while they were speaking; only the rest is left
@@ -413,6 +472,10 @@ class Agent(threading.Thread):
             if NO.match(t) or STOP.match(t):
                 self.answer(False)
                 return
+            # No stale approval after a correction or an unrelated follow-up. A new
+            # question may still be answered, independently of the pending operation.
+            self.answer(False)
+            self.stop()
         if self.state == "paused" and RESUME.match(t):
             self.resume()
             return
@@ -424,6 +487,13 @@ class Agent(threading.Thread):
                 if self.state == "paused":
                     self.resume()
             self.inbox.put(("rollback", t))
+            return
+        if re.fullmatch(r"(?:你|咱们|我们)?(?:现在|当前)?(?:你)?(?:正?在)?(?:用的?是?|使用的?是?|跑的?是?|是)?(?:什么|哪个|哪一个|啥)模型(?:啊|呀|呢)?|what model are you(?: using)?", t, re.I):
+            self.emit({"type":"say","text":"，".join(f"{label}用 {name}" for label,name in self.cfg.model_routes())+"。"})
+            return
+        replay = self.answers.recall(t)
+        if replay:
+            self.emit({"type": "say", "text": replay})
             return
         own = selfset.parse(t, self.cfg)
         if own is not None:
@@ -437,9 +507,6 @@ class Agent(threading.Thread):
         # One sentence often arrives as several pieces, because the recogniser cuts at every pause.
         # A piece that carries on the previous one is joined to it instead of being judged on its own.
         prev = self._heard
-        began = self._speech_at if (self._speaking and source == "voice") else time.monotonic()
-        if source == "voice":
-            self._speaking = False
         # what counts is how soon after the last sentence they started talking again, not how long the piece is
         carried_out = not self.busy and self._last_done_at > prev[1] if prev else False
         if source == "voice" and prev and began - prev[1] < 2.6 and not carried_out and continues(prev[0], t):
@@ -454,6 +521,26 @@ class Agent(threading.Thread):
             return
         recent = bool(self._last_task) and time.monotonic() - self._last_done_at < 20
         kind, payload = classify(t, self.busy, recent)
+        unclassified_voice = kind == "chatter" and source == "voice"
+        if unclassified_voice and not payload and not self.cfg.ignore_chatter:
+            # Idle stop/cancel or a retracted sentence must not become a new task.
+            self._drop_waiting()
+            return
+        if kind in ("request", "add", "correct") or (kind == "chatter" and (source == "typed" or not self.cfg.ignore_chatter)):
+            # An information request never enters the action queue. Explicit "after that"
+            # steps still belong to the running task.
+            follow_step = (kind == "add" and payload != t and self.busy
+                           and not re.fullmatch(r"然后呢|还有呢|还有吗|还有什么呢?", t))
+            route = "" if follow_step else self.answers.route(t, conversational=kind == "chatter")
+            if route:
+                self._drop_waiting()
+                self._heard = None
+                if self.busy and self.state == "working":
+                    self._hold.set()
+                    self.emit({"type": "paused", "why": "question", "at": self._last_at})
+                    self._set_state("paused")
+                self.answers.ask(t, route)
+                return
         if kind == "chatter" and (source == "typed" or not self.cfg.ignore_chatter):
             kind, payload = ("add" if self.busy else "request"), t      # typed words are always meant for us
         self.emit({"type": "log", "text": f"heard as {kind}" + (" (busy)" if self.busy else "")})
@@ -475,6 +562,8 @@ class Agent(threading.Thread):
             self.inbox.put(payload)
         elif kind == "correct":
             if self.busy:
+                self._draft_only |= bool(_DRAFT_ONLY.search(t))
+                self._guide_only |= guide_only(t)
                 with self._lock:
                     self._additions.append("CORRECTION: " + t)
                 self._preempt = True               # the commands still in flight are for the wrong thing
@@ -485,11 +574,12 @@ class Agent(threading.Thread):
                 self.inbox.put((t, self._last_task))   # about the task that has just finished
         elif kind == "add":
             if self.busy:
+                self._draft_only |= bool(_DRAFT_ONLY.search(t))
                 with self._lock:
                     self._additions.append(payload)
                     waiting = len(self._additions)
                 self.emit({"type": "queued", "n": waiting})
-                if self.state == "paused":
+                if self.state == "paused" and not unclassified_voice:
                     self.resume()
             else:
                 self.inbox.put((payload, self._last_task))
@@ -514,6 +604,13 @@ class Agent(threading.Thread):
         if on and not self._speaking:
             self._speech_at = time.monotonic()
         self._speaking = on
+        if on:
+            self._speech_gate.set()
+            # Stop a stale read-only reply on voice activity, before the first ASR partial.
+            if self.answers.active:
+                self.answers.cancel()
+        else:
+            self._speech_gate.clear()
 
     def _enqueue(self, text: str, source: str = "voice") -> None:
         """Start on a request, unless it announces something that has not been said yet
@@ -571,6 +668,8 @@ class Agent(threading.Thread):
     def preview(self, partial: str) -> None:
         """Called with the sentence so far while the person is still talking. If its first step is
         already complete and harmless (open or switch to an app), start on it right away."""
+        if partial.strip(_TRIM) and self.answers.active:
+            self.answers.cancel()
         if self.busy or self.fast is None or self._early:
             return
         got = first_clause(partial)
@@ -587,21 +686,22 @@ class Agent(threading.Thread):
             self.inbox.put(head)
 
     def stop(self) -> None:
+        self.answers.cancel()
         self._drop_waiting()
-        self._stop_evt.set()
-        self._hold.clear()
-        self._preempt = False
+        with self._lock:
+            self._stop_evt.set()
+            self._hold.clear()
+            self._preempt = False
+            self._additions.clear()
+            while True:
+                try:
+                    self.inbox.get_nowait()
+                except queue.Empty:
+                    break
         self.brain.cancel()
         self._resume.set()
         self._confirm_ans = False
         self._confirm_evt.set()
-        with self._lock:
-            self._additions.clear()
-        while not self.inbox.empty():
-            try:
-                self.inbox.get_nowait()
-            except queue.Empty:
-                break
 
     def watch(self) -> None:
         """Called by the app a few times a second. While a model's reply is being waited for, no
@@ -635,6 +735,8 @@ class Agent(threading.Thread):
         self._confirm_evt.set()
 
     def quit(self) -> None:
+        self.answers.scenes.listening(False)
+        self.answers.cancel(clear=True)
         self._quit.set()
         self.stop()
 
@@ -656,15 +758,23 @@ class Agent(threading.Thread):
                 self._rebuild = False
                 self._build_brain()
                 self._warm_brain()
-            try:
-                text = self.inbox.get(timeout=0.15)
-            except queue.Empty:
-                self.per.prewarm(self.per.target_window())
+            # Claim work atomically with clearing the previous cancellation. A stop
+            # after dequeue can no longer be lost just before _run_task starts.
+            with self._lock:
+                self.inbox.ready.clear()
+                try:
+                    text = self.inbox.get_nowait()
+                except queue.Empty:
+                    text = None
+                if text is not None:
+                    self.busy = True
+                    self._stop_evt.clear()
+                    self._preempt = False
+                    self._hold.clear()
+            if text is None:
+                if not self.inbox.ready.wait(0.15):
+                    self.per.prewarm(self.per.target_window())
                 continue
-            self.busy = True
-            self._stop_evt.clear()
-            self._preempt = False
-            self._hold.clear()
             prior = ""
             preset = None
             undo = None
@@ -686,11 +796,11 @@ class Agent(threading.Thread):
                                                        "cloud": self._used_cloud, "pre": self._pre,
                                                        "tokens": [c for c in typed if len(c) >= 2]}])[-6:]
                 self._last_task, self._last_done_at = (f"{prior}；{text}" if prior else text), time.monotonic()
-                self.busy = False
                 with self._lock:
+                    self.busy = False
                     left, self._additions = self._additions, []
-                for t in left:
-                    self.inbox.put((t[12:], self._last_task) if t.startswith("CORRECTION: ") else t)
+                    for t in left:
+                        self.inbox.put((t[12:], self._last_task) if t.startswith("CORRECTION: ") else t)
                 self._set_state("listening")
 
     # ------------------------------------------------------------------ helpers
@@ -911,6 +1021,20 @@ class Agent(threading.Thread):
             return "stopped"
         if self._preempt:
             return "preempted"
+        # A new utterance may be a stop or a correction. Do not act while the
+        # recognizer is still decoding it. Do not block the GUI or read-only answers.
+        while self._speech_gate.is_set() and not self._early:
+            if self._stop_evt.wait(.02) or self._quit.is_set():
+                return "stopped"
+            if self._preempt:
+                return "preempted"
+            if time.monotonic() - self._speech_at > 32:
+                self.emit({"type": "say", "text": "语音还没有结束，已停止操作。"})
+                return "stopped"
+        if self._preempt:
+            return "preempted"
+        if self._stop_evt.is_set():
+            return "stopped"
         if not self._hold.is_set() and not self._user_touched():
             return "ok"
         if self.state != "paused":                 # (a spoken "wait" has already said so)
@@ -928,6 +1052,8 @@ class Agent(threading.Thread):
             self._in_pause = False
         if self._stop_evt.is_set():
             return "stopped"
+        if self._preempt:
+            return "preempted"
         self._task_started = time.monotonic()
         self._baseline()
         self._set_state("working")
@@ -945,6 +1071,8 @@ class Agent(threading.Thread):
         return True
 
     def _ask(self, what: str, rect: tuple | None = None) -> bool:
+        if self._stop_evt.is_set() or self._preempt or self._quit.is_set():
+            return False
         self._confirm_evt.clear()
         self._confirm_ans = False
         timed = self.cfg.review == "timed"
@@ -958,7 +1086,7 @@ class Agent(threading.Thread):
             while not self._confirm_evt.wait(0.1):
                 if self._stop_evt.is_set() or self._quit.is_set():
                     break
-        ok = self._confirm_ans and not self._stop_evt.is_set()
+        ok = self._confirm_ans and not (self._stop_evt.is_set() or self._preempt or self._quit.is_set())
         self.emit({"type": "confirm_end", "ok": ok})
         self._task_started = time.monotonic()
         self._baseline()
@@ -972,11 +1100,11 @@ class Agent(threading.Thread):
             if self._nav is not None:
                 hwnd, old = self._nav
                 self._nav = None
-                end = time.monotonic() + 6.0       # the title changes when the new page is there
-                while time.monotonic() < end and not self._stop_evt.is_set():
+                end = time.monotonic() + (1.6 if self.cfg.action_speed == "fast" else 4.0)
+                while time.monotonic() < end and not (self._stop_evt.is_set() or self._preempt or self._hold.is_set()):
                     now = P.window_title(hwnd)
                     if now and now != old and not now.startswith(("新标签页", "New Tab", "无标题", "Untitled", "about:blank")):
-                        time.sleep(0.25)
+                        self._sleep(0.12 if self.cfg.action_speed == "fast" else 0.25)
                         break
                     time.sleep(0.06)
             if not self._sleep(0.06):
@@ -1004,12 +1132,28 @@ class Agent(threading.Thread):
             sx, sy = self.input.cursor()
             steps = max(1, int(glide / 0.012))
             for i in range(1, steps + 1):
+                if self._stop_evt.is_set() or self._preempt or self._hold.is_set():
+                    return False
                 t = i / steps
                 t = t * t * (3 - 2 * t)
                 self.input.move(int(sx + (x - sx) * t), int(sy + (y - sy) * t))
                 time.sleep(0.012)
             return not self._stop_evt.is_set()
         return self._sleep(glide)
+
+    def _click_ready(self, snap, element=None):
+        # Review and pointer travel take time. Re-check immediately before dispatch.
+        state = self._alive()
+        if state != "ok":
+            return "stale" if state == "resumed" else state
+        current = user32.GetForegroundWindow()
+        if current and current != snap.hwnd and P.window_pid(current) != self.per.self_pid:
+            self._note = "The foreground window changed before clicking. Look again."
+            return "stale"
+        if element is not None and not self.per.still_there(element):
+            self._note = "The target moved before clicking. Look again."
+            return "stale"
+        return "ok"
 
     def _front(self, hwnd: int) -> bool:
         if not hwnd:
@@ -1056,7 +1200,8 @@ class Agent(threading.Thread):
             if c.op in CLICKS and self.snap:
                 el = self.snap.resolve(c.name, c.target)
                 name = el.name if el else c.name
-            self._journal.append((c.op, name, P.process_name(P.window_pid(fg)) if fg else ""))
+            if not self._guide_only:
+                self._journal.append((c.op, name, P.process_name(P.window_pid(fg)) if fg else ""))
         self._prev_op = c.op
         self._fg_mark = user32.GetForegroundWindow() or 0
         return res
@@ -1114,6 +1259,35 @@ class Agent(threading.Thread):
             self._note = "The user took over for a moment; the screen may have changed."
             return "stale"
         snap = self.snap
+        if self._guide_only:
+            if c.op in CLICKS:
+                c = Command("point", name=c.name, target=c.target)
+            elif c.op in ("tap", "dtap", "rtap"):
+                pos = self._to_screen(*c.xy)
+                if pos is None:
+                    return "stale"
+                x, y = pos
+                self.emit({"type": "annotate", "rect": [x-22, y-18, x+22, y+18], "text": "这里"})
+                self._acted()
+                return "ok"
+            elif c.op not in {"point", "say", "see", "look", "done", "clear"}:
+                self.emit({"type": "say", "text": "没定位到目标，已保持画面不动。"})
+                return "stopped"
+        if self._draft_only:
+            # An explicit draft-only constraint outranks a proposed confirmation.
+            blocked = ((c.op == "confirm" and _SEND.search(c.text)) or
+                       (c.op == "key" and c.text in ("enter", "ctrl+enter", "alt+s")))
+            if c.op in (*CLICKS, "drag") and snap:
+                el = snap.resolve(c.name,c.target)
+                blocked = bool(_SEND.search(el.name if el else c.name))
+            if c.op in ("tap","rtap","dtap","swipe"):
+                pos = self._to_screen(*c.xy[:2])
+                targets = [e for e in snap.elements if pos and e.kind != "text"
+                           and e.rect[0] <= pos[0] < e.rect[2] and e.rect[1] <= pos[1] < e.rect[3]] if snap else []
+                blocked = not targets or any(_SEND.search(e.name) for e in targets)
+            if blocked:
+                self.emit({"type":"say","text":"已按要求停在发送前。"})
+                return "stopped"
         named = ""
         if c.op in (*CLICKS, "drag") and snap:
             e0 = snap.resolve(c.name, c.target)
@@ -1142,6 +1316,7 @@ class Agent(threading.Thread):
         if op == "saveas":
             return self._save_as(c.text)
         if op == "say":
+            self._acted()
             self.emit({"type": "say", "text": c.text, **self._subject(c.text)})
             self._told = [(t, s) for t, s in self._told if time.monotonic() - t < 300][-4:] + [(time.monotonic(), c.text)]
             return "ok"
@@ -1239,14 +1414,25 @@ class Agent(threading.Thread):
             # several taps planned from one picture may run in a row, as long as the same window
             # is still in front; anything that opens another window ends the batch
             cur = user32.GetForegroundWindow()
-            if self._dirty and cur and cur != snap.hwnd and P.window_pid(cur) != self.per.self_pid:
+            if cur and cur != snap.hwnd and P.window_pid(cur) != self.per.self_pid:
                 self._note = "A different window is in front now; look again before tapping."
                 return "stale"
             if not self._dirty:
                 self._front(snap.hwnd)
             x, y = pts[0]
+            # A pixel click must not bypass review just because it didn't use an element ID.
+            risk = next((e.name for e in snap.elements if e.kind != "text" and RISKY.search(e.name)
+                         and e.rect[0] <= x < e.rect[2] and e.rect[1] <= y < e.rect[3]), self._risk)
+            if risk and not self._approved:
+                if not self._ask(f"在这里执行「{risk}」", (x-22, y-18, x+22, y+18)):
+                    self.emit({"type": "say", "text": "已取消"})
+                    return "stopped"
+            self._approved = False
             if not self._glide_to(x, y):
-                return "stopped"
+                return "preempted" if self._preempt else "stopped"
+            checked = self._click_ready(snap)
+            if checked != "ok":
+                return checked
             own = self.cfg.pointer != "system"
             if op == "swipe":
                 self.emit({"type": "cursor", "x": pts[1][0], "y": pts[1][1], "ms": 200})
@@ -1285,7 +1471,10 @@ class Agent(threading.Thread):
             # neither a long glide nor a long pause
             run = self._prev_op in CLICKS and op != "drag"
             if not self._glide_to(x, y, self.glide_next if run else self.glide):
-                return "stopped"
+                return "preempted" if self._preempt else "stopped"
+            checked = self._click_ready(snap, e)
+            if checked != "ok":
+                return checked
             own = self.cfg.pointer != "system"
             if op == "drag":
                 e2 = snap.resolve(c.name2, c.target2)
@@ -1331,9 +1520,15 @@ class Agent(threading.Thread):
                 return "stale"
             if not self._dirty and snap:
                 self._front(snap.hwnd)
-            if c.text in ("shift+delete",) and not self._approved and not self._ask("永久删除"):
-                return "stopped"
             fg = user32.GetForegroundWindow() or 0
+            if not self._approved:
+                risk = "永久删除" if c.text == "shift+delete" else ""
+                if c.text in ("enter", "ctrl+enter", "alt+s", "delete") and self._risk:
+                    risk = risk or self._risk
+                if risk:
+                    if not self._ask(f"按 {c.text} 执行「{risk}」"):
+                        return "stopped"
+                    self._approved = True
             if (c.text in ("enter", "ctrl+enter", "alt+s") and fg and self._typed and self._typed_in == fg
                     and P.process_name(P.window_pid(fg)).lower() in CHAT_APPS and not self._approved
                     and not is_search_box(self.per.focused_name())):
@@ -1343,8 +1538,16 @@ class Agent(threading.Thread):
                     self.emit({"type": "say", "text": "没有发送，草稿还在输入框里"})
                     return "stopped"
                 self._approved = False
-            if c.text == "enter" and fg and P.process_name(P.window_pid(fg)).lower().removesuffix(".exe") in BROWSERS:
-                self._nav = (fg, P.window_title(fg))    # Enter in a browser usually loads a page
+            self._approved = False
+            if self._stop_evt.is_set() or self._preempt:
+                return "preempted" if self._preempt else "stopped"
+            if fg and user32.GetForegroundWindow() != fg:
+                self._note = "The target changed before the key could be pressed. Look again."
+                return "stale"
+            if (c.text == "enter" and fg and self._prev_op == "type"
+                    and P.process_name(P.window_pid(fg)).lower().removesuffix(".exe") in BROWSERS
+                    and (is_search_box(self.per.focused_name()) or re.match(r"^(?:https?://|www\.)", self._typed, re.I))):
+                self._nav = (fg, P.window_title(fg))
             self.input.combo(c.text)
             self._acted()
             self._dirty = True
@@ -1466,6 +1669,7 @@ class Agent(threading.Thread):
     # ------------------------------------------------------------------ one task
     def _run_task(self, text: str, prior: str = "", preset: list | None = None, undo: dict | None = None) -> None:
         self._t0 = time.perf_counter()
+        self._nav = None
         self._journal = []
         self._typed, self._typed_in = "", 0
         self._task_started = time.monotonic()
@@ -1479,20 +1683,29 @@ class Agent(threading.Thread):
         self._hard = self.cfg.think == "on"
         self._from_model = False
         self._used_cloud = self.cloud
+        self._guide_only = guide_only(text) and undo is None
+        self._draft_only = bool(_DRAFT_ONLY.search(text)) and undo is None
+        hazard = RISKY.search(text)
+        self._risk = hazard.group(0) if hazard else ""
+        self._want_see = (self.cloud and self.vision_mode != "off"
+                          and (self._guide_only or visual_action(text)))
         self._reading = bool(re.search(r"什么|哪|谁|几|多少|怎么样|是否|是不是|有没有|吗|呢|[?？]|告诉我|读一下|念一下|看看|看一下|查一下|"
                                        r"\b(?:what|which|who|when|where|how|tell me|read)\b", text, re.I))
         self._taskbar_task = bool(re.search(r"任务栏|开始菜单|开始按钮|点击开始|托盘|通知|音量|时钟|几点|时间|日期|几号|星期|taskbar|start menu|tray|clock|what time", text, re.I))
         self.emit({"type": "task", "text": text})
-        self.snap = self.per.snapshot()
+        for k in self._clock:
+            self._clock[k] = 0.0
+        # Only exact, self-contained shortcuts bypass the accessibility scan.
+        quick = (undo is None and not prior and preset is None
+                 and any(p.match(text) and all(c.op in {"key", "maximize", "minimize"} for c in cmds)
+                         for p, cmds in SIMPLE))
+        self.snap = self.per.foreground() if quick else self._snapshot()
         self._pre = (self._blob(self.snap), self._items(self.snap), self.snap.process.lower() if self.snap else "")
         self._settled = False
         steps = 0
         path = "fast"
         outcome = "done"
 
-        for k in self._clock:
-            self._clock[k] = 0.0
-        self._settled = False
         note_undo = ""
         if undo is not None:
             if not undo:
@@ -1528,6 +1741,12 @@ class Agent(threading.Thread):
                                  "that what it added is gone and the rest is as before; press `key ctrl+z` again if some of it is still "
                                  "there, `key ctrl+y` if you went too far. Then say 已回退上一步 with the `say` command, and `done`.")
                     self._last_cloud = True        # counting undo steps by looking is work for the stronger model
+        elif self._guide_only:
+            e = guide_target(text, self.snap.elements)
+            if e is not None:
+                cmds, done, rest = [Command("point", name=e.name, target=e.id)], [text], ""
+            else:
+                cmds, done, rest = [], [], text
         elif preset is not None:
             cmds, done, rest = preset, [text], ""
         elif prior:
@@ -1568,6 +1787,8 @@ class Agent(threading.Thread):
             outcome = "stopped"
         elif cmds and not held:
             path = "model"                         # the shortcut did not hold; the model takes the whole request
+            if quick and not self._dirty:
+                self.snap = self._snapshot()
             outcome = self._model_loop(text)
             steps = self._steps
         elif rest:
@@ -1627,8 +1848,12 @@ class Agent(threading.Thread):
         if self._can_shift() and ((prior and self._last_cloud) or warm):
             self._shift("follow")                  # the cloud model has been working in this program: same hands
         if self.cfg.brain == "cloud" and self.long_brain is not None and (
-                len(split_clauses(rest or text)) >= 3 or len(rest or text) >= 40):
-            self.brain, self._budget = self.long_brain, 2 * self.cfg.max_steps
+                len(split_clauses(rest or text)) >= 3 or len(rest or text) >= 40 or self._risk or prior
+                or re.search(r"两列|三列|表头|第[一二三四五六七八九十0-9]+行|跨应用|只保存草稿", rest or text)):
+            self.brain = self.long_brain
+        if self._guide_only:
+            note += " Guide only. Use point, or tap once to indicate the spot on the attached image. No actions."
+            self._budget = min(2, self._budget)
         self._from_model = True
         recent: list[str] = []
         messages = [self._user_msg(text, self.snap, extra0, note=note)]
@@ -1639,15 +1864,27 @@ class Agent(threading.Thread):
         unread = False                     # an answer of the local model has been sent back once for a misread number
         trouble = False                    # the last step went wrong: think before the next one
         handed = "Another, smaller model wrote the replies above and did not get the task done. Look at what is on the screen now and finish the task yourself."
+        primary = self.brain
         while self._steps < self._budget:
             self._steps += 1
+            self._approved = False
             lines: list[str] = []
             outcome = None
             self._note = ""
             self._prev_op = ""
             self._shape_at_click = None
-            self.emit({"type": "thinking", "cloud": self.cloud})
-            gen = self.brain.stream(messages, think=self._hard or (trouble and self.cfg.think != "off"))
+            if self._stop_evt.is_set():
+                return "stopped"
+            pictured = bool(messages[-1].get("images"))
+            if self.cfg.brain == "cloud":
+                self.brain = self.picture_brain if pictured and self.picture_brain else primary
+            self.emit({"type": "thinking", "cloud": self.cloud, "step": self._steps,
+                       "long_model": int(self.brain is self.long_brain),
+                       "picture_model": int(self.brain is self.picture_brain), "picture": int(pictured)})
+            think = self._hard or (trouble and self.cfg.think != "off")
+            gen = (self.brain.live(messages, think=think,
+                                   cancelled=lambda: self._stop_evt.is_set() or self._preempt)
+                   if self.cloud else self.brain.stream(messages, think=think))
             waited = time.perf_counter()
             dropped: list[str] = []
             self._waiting_since = time.monotonic()
@@ -1718,11 +1955,13 @@ class Agent(threading.Thread):
                 self._shift("gave_up")
                 self._note = handed
                 lines = lines or ["look"]
+            if lines and not outcome and not self._additions and all(line.startswith(("say ", "point ")) for line in lines):
+                return "done"  # a complete answer without a trailing done doesn't need another round-trip
             if not lines:
                 # a cloud relay now and then answers with nothing, or with text that is no command
                 # at all; the same request usually works the second time
                 blanks += 1
-                if self.cloud and blanks <= 2 and not self._stop_evt.is_set():
+                if self.cloud and blanks <= 1 and not self._stop_evt.is_set():
                     continue
                 if self._can_shift():
                     self._shift("blank")
@@ -1744,10 +1983,10 @@ class Agent(threading.Thread):
                 self._shift("stuck" if strikes >= 2 or repeats >= 2 else "long")
                 self._note = (self._note + " " if self._note else "") + handed
                 repeats, strikes, last_batch, trouble, recent = 0, 0, None, False, []
-            if repeats >= 2:
+            if repeats >= 2 or (self.cloud and repeats and batch in ("see", "look") and not self._additions):
                 self.emit({"type": "say", "text": "卡住了，先停在这里"})
                 return "fail"
-            if not self._settled:              # `open` and `switch` have already waited for their window
+            if self._dirty and not self._settled:
                 self._settle()
             self.snap = self._snapshot()
             self._dirty = False

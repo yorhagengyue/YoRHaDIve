@@ -61,9 +61,9 @@ Rules:
 - "The second one", "the third": count the matching rows from the top of the listing and use that row's number.
 - On a calculator, `click` each digit of a number in the order the task writes it (99 is two clicks on nine), then the operator, then the next number, then equals.
 - Never invent elements. If what you need is not listed, scroll, open the right app, or `say` what is missing and `done`.
-- Answer a question only with what is written in the listing (the part further down the window counts). If the answer is not there, go to where it is (open the page, scroll) and `look`; never guess a number, a name or a date.
+- For screen questions use the latest attached picture and listing. For visual details missing from the listing, use `see`. If the user only asks what is visible, answer once or state what is not visible with `say` and `done`. Do not navigate away to find it. Never guess numbers, names or dates.
 - If the task is already complete, reply `done`. Keep `say` text short, in the user's language.
-- If the words are not a request to do something on this computer and not a question about it (small talk, someone talking to another person), reply `done` and nothing else.
+{DIALOGUE}
 {SELF}{CLOUD}
 
 Example
@@ -154,9 +154,16 @@ CLOUD_RULES = """- Every reply costs the user seconds of waiting, so carry out a
 """
 
 
-def system_prompt(vision: bool = False, cloud: bool = False) -> str:
+def system_prompt(vision: bool = False, cloud: bool = False, ignore_chatter: bool = True) -> str:
     from .selfset import for_model
-    return (_TEMPLATE.replace("{VISION}\n", VISION_COMMANDS if vision else "").replace("{SELF}", for_model())
+    dialogue = ("- If the words are not a request to do something on this computer and not a question about it "
+                "(small talk, someone talking to another person), reply `done` and nothing else."
+                if ignore_chatter else
+                "- The user is talking to you. Answer conversational questions with say, then done. "
+                "For unclear requests ask a short clarifying question with say and stop. "
+                "Only operate the computer when the user requests an action.")
+    return (_TEMPLATE.replace("{DIALOGUE}", dialogue).replace("{VISION}\n", VISION_COMMANDS if vision else "")
+            .replace("{SELF}", for_model())
             .replace("{CLOUD}\n", CLOUD_RULES if cloud else ""))
 
 
@@ -165,11 +172,11 @@ SYSTEM = system_prompt(False)
 
 class Brain:
     def __init__(self, host: str, model: str, num_ctx: int = 8192, vision: bool = False,
-                 think: bool = False) -> None:
+                 think: bool = False, ignore_chatter: bool = True) -> None:
         self.host = host.rstrip("/")
         self.model = model
         self.num_ctx = num_ctx
-        self.system = system_prompt(vision)
+        self.system = system_prompt(vision, ignore_chatter=ignore_chatter)
         # a short thinking phase before the commands; costs about a second, buys accuracy on small models
         self.think = think
         self.budget = 1500 if think else 260

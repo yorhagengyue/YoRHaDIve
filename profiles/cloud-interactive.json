@@ -1,0 +1,19 @@
+{
+  "brain": "cloud",
+  "cloud_model": "gpt-5.4-mini",
+  "cloud_model_long": "gpt-6.1-terra",
+  "cloud_picture_model": "claude-sonnet-4-6",
+  "cloud_answer_model": "gpt-4.1-mini",
+  "direct_answers": true,
+  "answer_edge": 1440,
+  "cloud_vision": "auto",
+  "cloud_vision_max_edge": 1600,
+  "scene_seconds": 12,
+  "review": "ask",
+  "action_speed": "fast",
+  "ignore_chatter": false,
+  "hotkey_open": "ctrl+alt+shift+l",
+  "hotkey_mode": "ctrl+alt+shift+d",
+  "adaptive_endpoint": true,
+  "cloud_answer_fallback": "kimi-k3.1-pro"
+}

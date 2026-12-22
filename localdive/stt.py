@@ -27,6 +27,8 @@ class Stt:
         args = [self.cfg.stt_python, "-u", str(WORKER), "--model", self.cfg.stt_model,
                 "--device", self.cfg.stt_device, "--language", self.cfg.stt_language,
                 "--hotwords", self.cfg.stt_hotwords, "--silence-ms", str(self.cfg.silence_ms)]
+        if self.cfg.adaptive_endpoint:
+            args.append("--adaptive-endpoint")
         if self.cfg.mic_device:
             args += ["--mic", self.cfg.mic_device]
         if self.wav:
@@ -34,14 +36,16 @@ class Stt:
         if self.muted:
             args.append("--start-muted")
         DATA.mkdir(parents=True, exist_ok=True)
-        err = open(DATA / "stt_stderr.log", "w", encoding="utf-8")  # noqa: SIM115 - lives as long as the process
-        self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
-                                     creationflags=0x08000000, text=True, encoding="utf-8", bufsize=1)
-        threading.Thread(target=self._read, daemon=True, name="stt-reader").start()
+        with open(DATA / "stt_stderr.log", "w", encoding="utf-8") as err:
+            self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                                         creationflags=0x08000000, text=True, encoding="utf-8", bufsize=1)
+        threading.Thread(target=self._read, args=(self.proc,), daemon=True, name="stt-reader").start()
 
-    def _read(self) -> None:
-        assert self.proc and self.proc.stdout
-        for line in self.proc.stdout:
+    def _read(self, proc) -> None:
+        assert proc.stdout
+        for line in proc.stdout:
+            if self.proc is not proc:
+                break
             line = line.strip()
             if not line.startswith("{"):
                 continue
@@ -49,7 +53,8 @@ class Stt:
                 self.emit(json.loads(line))
             except ValueError:
                 continue
-        self.emit({"type": "closed", "code": self.proc.poll()})
+        if self.proc is proc:
+            self.emit({"type": "closed", "code": proc.poll()})
 
     def _send(self, word: str) -> None:
         if self.proc and self.proc.stdin and self.proc.poll() is None:
@@ -75,8 +80,15 @@ class Stt:
 
     def close(self) -> None:
         self._send("quit")
-        if self.proc:
+        proc = self.proc
+        if proc:
             try:
-                self.proc.wait(timeout=2)
+                proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
-                self.proc.kill()
+                proc.kill()
+                proc.wait(timeout=2)
+            self.proc = None
+            if proc.stdin:
+                proc.stdin.close()
+            if proc.stdout:
+                proc.stdout.close()

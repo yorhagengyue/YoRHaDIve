@@ -523,6 +523,13 @@ class Perception:
             time.sleep(0.12)
 
     # -- snapshot -------------------------------------------------------------
+    def foreground(self) -> Snapshot:
+        """Just the window for an exact keyboard shortcut. No UIA enumeration."""
+        hwnd = self.target_window()
+        if not hwnd:
+            return Snapshot(0, "", "", (0, 0, 0, 0), [], 0.0)
+        return Snapshot(hwnd, window_title(hwnd), process_name(window_pid(hwnd)), window_rect(hwnd), [], 0.0)
+
     def snapshot(self, hwnd: int | None = None, with_text: bool = True) -> Snapshot:
         t0 = time.perf_counter()
         hwnd = hwnd or self.target_window()
@@ -682,44 +689,10 @@ class Perception:
         needed to turn a point in the picture back into a screen pixel. hwnd 0 = the whole of the
         monitor that is in use (the one holding the window in front), not every monitor glued together:
         two monitors side by side would shrink everything to half size in the picture."""
-        import base64
-        import io
-
         import mss
-        from PIL import Image
         if self._grab is None:
             self._grab = mss.MSS()
-        if hwnd:
-            l, t, r, b = window_rect(hwnd)
-        else:
-            mons = self._grab.monitors[1:] or self._grab.monitors[:1]
-            mon = next((m for m in mons if m["left"] == 0 and m["top"] == 0), mons[0])    # primary
-            fg = user32.GetForegroundWindow()
-            if fg and window_pid(fg) != self.self_pid:
-                fl, ft, fr, fb = window_rect(fg)
-                cx, cy = (fl + fr) // 2, (ft + fb) // 2
-                mon = next((m for m in mons if m["left"] <= cx < m["left"] + m["width"]
-                            and m["top"] <= cy < m["top"] + m["height"]), mon)
-            l, t = mon["left"], mon["top"]
-            r, b = l + mon["width"], t + mon["height"]
-        w, h = r - l, b - t
-        if w < 8 or h < 8:
-            return None
-        try:
-            raw = self._grab.grab({"left": l, "top": t, "width": w, "height": h})
-        except Exception:  # noqa: BLE001 - a window on a disconnected monitor, a secure desktop, ...
-            return None
-        img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
-        scale = min(1.0, max_edge / max(w, h))
-        if scale < 1.0:
-            img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.LANCZOS)
-        buf = io.BytesIO()
-        if jpeg:
-            img.save(buf, "JPEG", quality=88)
-        else:
-            img.save(buf, "PNG")
-        return {"b64": base64.b64encode(buf.getvalue()).decode(), "w": img.width, "h": img.height,
-                "left": l, "top": t, "win_w": w, "win_h": h, "mime": "image/jpeg" if jpeg else "image/png"}
+        return grab_frame(self._grab, hwnd, max_edge, jpeg)
 
     def scroll_point(self, hwnd: int) -> tuple[int, int]:
         """Where to put the wheel: the middle of the largest scrollable area, else the window centre."""
@@ -871,3 +844,48 @@ class Perception:
         except (comtypes.COMError, ValueError):
             f = ()
         return (hwnd, window_title(hwnd), f)
+
+def grab_frame(grab, hwnd: int, max_edge: int, jpeg: bool) -> dict | None:
+    """Use an MSS handle owned by the calling thread. Doesn't instantiate UI Automation."""
+    import base64
+    import io
+
+    from PIL import Image
+    if hwnd:
+        l, t, r, b = window_rect(hwnd)
+    else:
+        mons = grab.monitors[1:] or grab.monitors[:1]
+        mon = next((m for m in mons if m["left"] == 0 and m["top"] == 0), mons[0])    # primary
+        fg = user32.GetForegroundWindow()
+        if fg and window_pid(fg) != os.getpid():
+            fl, ft, fr, fb = window_rect(fg)
+            cx, cy = (fl + fr) // 2, (ft + fb) // 2
+            mon = next((m for m in mons if m["left"] <= cx < m["left"] + m["width"]
+                        and m["top"] <= cy < m["top"] + m["height"]), mon)
+        l, t = mon["left"], mon["top"]
+        r, b = l + mon["width"], t + mon["height"]
+    w, h = r - l, b - t
+    if w < 8 or h < 8:
+        return None
+    try:
+        raw = grab.grab({"left": l, "top": t, "width": w, "height": h})
+    except Exception:  # noqa: BLE001 - a window on a disconnected monitor, a secure desktop, ...
+        return None
+    img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
+    scale = min(1.0, max_edge / max(w, h))
+    if scale < 1.0:
+        img = img.resize((max(1, int(w * scale)), max(1, int(h * scale))), Image.Resampling.LANCZOS, reducing_gap=2.0)
+    buf = io.BytesIO()
+    if jpeg:
+        img.save(buf, "JPEG", quality=88)
+    else:
+        img.save(buf, "PNG")
+    frame = {"b64": base64.b64encode(buf.getvalue()).decode(), "w": img.width, "h": img.height,
+             "left": l, "top": t, "win_w": w, "win_h": h, "mime": "image/jpeg" if jpeg else "image/png"}
+    if not hwnd and jpeg:
+        # MSS omits the cursor. Keep its position in image pixels for pointer questions.
+        pt = wintypes.POINT()
+        if user32.GetCursorPos(ctypes.byref(pt)) and l <= pt.x < r and t <= pt.y < b:
+            frame["pointer"] = (int((pt.x-l)*img.width/w), int((pt.y-t)*img.height/h))
+        frame["thumbnail"] = img.convert("L").resize((64, 36)).tobytes()
+    return frame

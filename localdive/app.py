@@ -16,6 +16,7 @@ from . import selfset
 from .actions import parse_combo
 from .agent import Agent
 from .config import DATA, Config
+from .instance import ControlServer, instance_lock
 from .stt import Stt
 from .ui import glass
 from .ui import widgets as W
@@ -58,6 +59,7 @@ class App(QObject):
     def __init__(self, qt: QApplication, cfg: Config, args: argparse.Namespace) -> None:
         super().__init__()
         self.qt, self.cfg, self.args = qt, cfg, args
+        self.closing = False
         self.bridge = Bridge()
         self.bridge.agent.connect(self.on_agent)
         self.bridge.stt.connect(self.on_stt)
@@ -66,6 +68,7 @@ class App(QObject):
         glass.set_style(cfg.glass, cfg.glass_tone, cfg.overlay_in_captures)
         W.set_scale(cfg.text_scale)
         self.panel = Panel()
+        self.panel.muted = not cfg.start_listening
         self.panel.rescale()
         self.panel.anchor = cfg.panel_anchor
         self.recorder: Recorder | None = None
@@ -80,6 +83,7 @@ class App(QObject):
         self._esc_at = 0.0
         self._log = open(DATA / "session.log", "a", encoding="utf-8") if args.log else None  # noqa: SIM115
 
+        self._timings = (DATA / "timings.log").open("w", encoding="utf-8") if args.timings else None
         self.panel.stop_clicked.connect(self.on_stop_clicked)
         self.panel.chip_clicked.connect(self.on_chip)
         self.callouts: dict[str, Callout] = {}     # at most one of each kind: say, confirm, paused
@@ -88,6 +92,7 @@ class App(QObject):
         self._beat = 0                 # moves on whenever something happens, so a delayed note can tell it is stale
         self.panel.orb_clicked.connect(self.on_orb)
         self.panel.minimize_clicked.connect(lambda: self.set_open(False))
+        self.panel.quit_clicked.connect(self.quit)
         self.bar.submitted.connect(lambda t: self.agent.submit(t, "typed"))
         self.bar.closed.connect(lambda: self.set_typing(False))
 
@@ -118,7 +123,7 @@ class App(QObject):
     # -- menu -----------------------------------------------------------------
     def _menu(self) -> QMenu:
         m = QMenu()
-        act = QAction(f"Open / minimize ({self.cfg.hotkey_open})", m)
+        act = QAction(f"展开或收起面板  ({self.cfg.hotkey_open})", m)
         act.triggered.connect(lambda: self.set_open(not self.open))
         m.addAction(act)
         m.addSeparator()
@@ -136,7 +141,22 @@ class App(QObject):
                 group.addAction(a)
                 sub.addAction(a)
         m.addSeparator()
-        q = QAction("Quit", m)
+        models = m.addMenu("当前模型")
+        for label, model in self.cfg.model_routes():
+            models.addAction(f"{label}    {model}").setEnabled(False)
+        if self.cfg.brain == "cloud" and self.cfg.direct_answers:
+            direct = QAction("Gemini 直连问答（文字和按需截图，失败时用中转站）", m, checkable=True)
+            direct.setChecked(bool(self.cfg.gemini_answers))
+            direct.setEnabled(self.agent.answers.has_google_key or self.cfg.gemini_answers)
+            direct.triggered.connect(lambda enabled: self._set("gemini_answers", enabled))
+            m.addAction(direct)
+        if self.cfg.brain == "cloud" and self.cfg.direct_answers and self.cfg.cloud_vision != "off":
+            memory = QAction("聆听时保留最近 12 秒画面（仅内存）", m, checkable=True)
+            memory.setChecked(bool(self.cfg.scene_seconds))
+            memory.triggered.connect(lambda enabled: self._set("scene_seconds", 12 if enabled else 0))
+            m.addAction(memory)
+        m.addSeparator()
+        q = QAction("彻底退出 LocalDive", m)
         q.triggered.connect(self.quit)
         m.addAction(q)
         self._menu_ref = m
@@ -151,6 +171,9 @@ class App(QObject):
     def _on_setting(self, ev: dict) -> None:
         """The agent changed one of its own settings: make the parts that live here follow."""
         ch = ev.get("changes") or {}
+        if {"brain", "cloud_vision", "overlay_in_captures", "scene_seconds", "direct_answers"} & set(ch):
+            self.agent.answers.cancel(clear=True)
+            self.sync_scenes()
         if "text_scale" in ch:
             W.set_scale(ch["text_scale"])
             self.panel.rescale()
@@ -174,6 +197,10 @@ class App(QObject):
         if "stt" in kinds and not self.args.no_stt:
             self.stt.restart()
         note = ev.get("text", "")
+        if "scene_seconds" in ch:
+            note = (f"已开启最近 {ch['scene_seconds']} 秒画面回看" if ch["scene_seconds"] else "已关闭回看并清空画面")
+        if "gemini_answers" in ch:
+            note = "问答直连 Google，语音仍在本机转录" if ch["gemini_answers"] else "已切回中转站问答"
         if "app" in kinds:
             note += "（重启后生效）"
         if ch.get("brain") in ("cloud", "auto"):
@@ -222,7 +249,7 @@ class App(QObject):
                 vk = c
         if vk and user32.RegisterHotKey(None, ident, mods, vk):
             self._registered.add(ident)
-        elif ident == HK_OPEN:
+        elif ident in (HK_OPEN, HK_MODE):
             self.panel.set_line(f"快捷键 {combo} 被别的程序占用了", "error", seconds=8)
 
     def on_hotkey(self, ident: int) -> None:
@@ -243,7 +270,7 @@ class App(QObject):
         down = bool(user32.GetAsyncKeyState(0x1B) & 0x8000)
         if down and not self._esc_down and self.open:
             now = time.monotonic()
-            if now - self._esc_at < 1.0 and self.agent.busy and self.agent.state != "confirm":
+            if now - self._esc_at < 1.0 and (self.agent.busy or self.agent.answers.active) and self.agent.state != "confirm":
                 self.agent.stop()
                 self.agent.resume()
                 self._stopped_note()
@@ -254,6 +281,12 @@ class App(QObject):
             self.agent.watch()
 
     # -- open / minimise / typing ---------------------------------------------
+    def sync_scenes(self) -> None:
+        listening = self.open and not self.panel.muted and not self.bar.isVisible()
+        if not listening:
+            self.agent.hearing(False)
+        self.agent.answers.scenes.listening(listening and not self.args.no_stt and not self.args.wav)
+
     def set_open(self, on: bool) -> None:
         self.open = on
         if on:
@@ -266,6 +299,14 @@ class App(QObject):
             self.panel.hide()
             self._hotkey(HK_MODE, "", on=False)
             self.stt.set_muted(True)
+            self.agent.stop()
+            self.agent.answers.cancel(clear=True)
+            for kind in ("say", "paused", "confirm"):
+                self._close_callout(kind, fade=False)
+            for note in list(self.notes):
+                note.close()
+            self.notes.clear()
+        self.sync_scenes()
 
     def set_typing(self, on: bool) -> None:
         self.panel.typing_open = on
@@ -275,6 +316,7 @@ class App(QObject):
         else:
             self.bar.hide()
             self.stt.set_muted(self.panel.muted)
+        self.sync_scenes()
         self.panel.update()
 
     def on_orb(self) -> None:
@@ -284,13 +326,31 @@ class App(QObject):
         self.panel.muted = not self.panel.muted
         if not self.bar.isVisible():
             self.stt.set_muted(self.panel.muted)
+        self.sync_scenes()
         self.panel.update()
 
     # -- events ---------------------------------------------------------------
     def _write(self, source: str, ev: dict) -> None:
-        if self._log and ev.get("type") not in ("level", "cursor"):
+        if self._log and ev.get("type") not in ("level", "cursor", "answer_preview"):
             self._log.write(json.dumps({"t": round(time.time(), 3), "src": source, **ev}, ensure_ascii=False) + "\n")
             self._log.flush()
+        if self._timings and ev.get("type") in {
+            "ready", "speech_start", "partial", "final", "dropped", "waiting_more",
+            "ignored", "task", "task_done", "error", "closed", "thinking", "say", "queued",
+            "paused", "state", "confirm", "confirm_end", "stopped", "answer_start", "answer_end", "answer_cancel",
+        }:
+            # Keep the timing trace useful without logging transcripts, commands or screen text.
+            keys = ("ms", "audio_s", "endpoint_ms", "first_action_ms", "ms_model", "ms_exec",
+                    "ms_settle", "ms_snap", "n", "step", "steps", "long_model", "picture", "picture_model",
+                    "turn", "visual", "capture_ms", "first_ms", "pictures", "failed", "fallback", "google")
+            metrics = {k: ev[k] for k in keys if type(ev.get(k)) in (int, float)}
+            if ev["type"] == "thinking":
+                metrics["cloud"] = int(bool(ev.get("cloud")))
+            if ev["type"] == "state":
+                metrics["paused"] = int(ev.get("state") == "paused")
+            row = {"t": round(time.time(), 3), "src": source, "type": ev["type"], **metrics}
+            self._timings.write(json.dumps(row) + "\n")
+            self._timings.flush()
 
     # -- words on screen ---------------------------------------------------------
     # Where they go: next to what they are about. What the agent is doing travels with its pointer;
@@ -313,7 +373,7 @@ class App(QObject):
             l, t, r, b = ev["win"]
             cx = (l + r) // 2
             return cx - 6, t + 40, cx + 6, t + 52
-        if self.pointer.isVisible():
+        if self.pointer.isVisible() and not ev.get("under_panel"):
             px, py = self._physical(self.pointer.tip_global().x(), self.pointer.tip_global().y())
             return px - 8, py - 8, px + 8, py + (86 if below_tag else 8)
         # nothing it is about: under the panel, below the place of the one line so the two never cover each other
@@ -323,6 +383,8 @@ class App(QObject):
 
     def _callout(self, kind: str, text: str, anchor: tuple[int, int, int, int], chips=(), hint: str = "",
                  seconds: float | None = None) -> None:
+        if not self.open:
+            return
         self._close_callout(kind, fade=False)
         box = Callout(text, anchor, chips=chips, hint=hint, seconds=seconds, kind=kind)
         box.chip_clicked.connect(self.on_chip)
@@ -339,7 +401,7 @@ class App(QObject):
             ring.close()
 
     def on_stop_clicked(self) -> None:
-        if self.agent.busy:
+        if self.agent.busy or self.agent.answers.active:
             self.agent.stop()
             self.agent.resume()                    # a paused task only notices the stop once it wakes
             self._stopped_note()
@@ -372,10 +434,45 @@ class App(QObject):
         elif what == "thinking":
             self.panel.set_activity("云端在想" if cloud else "在想")
 
+    def _show_answer(self, text: str, ev: dict) -> None:
+        if self.agent.busy and self.agent.state == "paused":
+            # A question must not cover the only controls that let the user
+            # resume or stop the underlying task.
+            self._close_callout("say", fade=False)
+            self._callout("paused", text, self._anchor({"under_panel": True}),
+                          chips=[("继续", "resume"), ("停止", "stop")], hint="上一步已暂停")
+        else:
+            self._callout("say", text, self._anchor(ev))
+
     def on_agent(self, ev: dict) -> None:
-        self._write("agent", ev)
+        if self.closing:
+            return
         kind = ev["type"]
-        if kind == "state":
+        if kind.startswith("answer_") and ev["turn"] != self.agent.answers.epoch:
+            return
+        self._write("agent", ev)
+        if kind == "answer_start":
+            self._beat += 1
+            self._close_callout("say", fade=False)
+            if not self.agent.busy:
+                self.panel.set_state("working")
+                self.panel.set_activity("在看屏幕" if ev["visual"] else "在想")
+            self.panel.set_line(self._heard_text, "heard", seconds=8.0)
+        elif kind == "answer_preview":
+            self.panel.set_line(ev["text"], "heard", seconds=8.0)
+        elif kind in ("answer_end", "answer_cancel"):
+            self._beat += 1
+            self.panel.clear_line(("heard",))
+            if not self.agent.busy:
+                self.panel.set_activity("")
+                self.panel.set_state("listening")
+            if kind == "answer_end":
+                self._show_answer(ev["text"], {"under_panel": True})
+                if self.args.exit_after:
+                    self._done = getattr(self, "_done", 0) + 1
+                    if self._done >= self.args.exit_after:
+                        QTimer.singleShot(1500, self.quit)
+        elif kind == "state":
             state = ev["state"]
             self.panel.set_state(state)
             confirming = state == "confirm"
@@ -387,6 +484,10 @@ class App(QObject):
                 self._close_callout("paused")
                 self.pointer.release()
         elif kind == "heard":
+            if not self.agent.busy and not self.agent.answers.active and self.panel.state == "working":
+                self.panel.set_activity("")
+                self.panel.set_state("listening")
+            self._close_callout("say", fade=False)
             self._heard_text = ev["text"]
             if ev.get("source") == "joined":       # the sentence went on: show all of it so far
                 self.panel.set_line(ev["text"], "heard", seconds=2.5)
@@ -420,7 +521,7 @@ class App(QObject):
             self._beat += 1
             self.panel.clear_line(("heard",))
             self.pointer.set_label("")             # the answer takes the place of "what I am doing"
-            self._callout("say", ev["text"], self._anchor(ev))
+            self._show_answer(ev["text"], ev)
         elif kind == "confirm":
             self._beat += 1
             self.panel.clear_line(("heard",))
@@ -434,7 +535,8 @@ class App(QObject):
                 QTimer.singleShot(2200, lambda: self.agent.answer(self.args.auto_answer == "yes"))
         elif kind == "paused":
             self.pointer.hold()
-            self._callout("paused", "你在操作，我先停在这里" if ev.get("why") == "user" else "好，停在这里等你",
+            reason = {"user": "你在操作，我先停在这里", "question": "上一步已暂停"}.get(ev.get("why"), "好，停在这里等你")
+            self._callout("paused", reason,
                           self._anchor({"at": ev.get("at")} if ev.get("at") else {}, below_tag=True),
                           chips=[("继续", "resume"), ("停止", "stop")], hint="说出来也行")
         elif kind == "ignored":
@@ -469,7 +571,7 @@ class App(QObject):
         elif kind == "error":
             self.panel.set_line(ev["text"], "error", seconds=9.0)
         elif kind == "ready":
-            self.panel.set_line("说话就行  ·  Ctrl+D 打字  ·  连按两下 Esc 停", "hint", seconds=7.0)
+            self.panel.set_line(f"说话就行  ·  {self.cfg.hotkey_mode.title()} 打字  ·  连按两下 Esc 停", "hint", seconds=7.0)
         elif kind == "task_done":
             self._beat += 1
             self.panel.set_activity("")
@@ -480,34 +582,59 @@ class App(QObject):
                     QTimer.singleShot(1500, self.quit)
 
     def on_stt(self, ev: dict) -> None:
+        if self.closing:
+            return
         self._write("stt", ev)
         kind = ev["type"]
         if kind == "level":
             self.panel.level = ev["v"]
         elif kind == "speech_start":
+            if not self.open or self.panel.muted or self.bar.isVisible():
+                return
             self.agent.hearing(True)
             self.agent._early = self.agent._early_seen = ""     # a new sentence starts clean
         elif kind == "partial":
-            if ev.get("text"):
+            if ev.get("text") and self.open and not self.panel.muted and not self.bar.isVisible():
                 self.panel.set_line(ev["text"], "heard", seconds=3.0)   # so the speaker sees it is being heard
                 self.agent.preview(ev["text"])
         elif kind == "final":
+            if not self.open or self.panel.muted or self.bar.isVisible():
+                self.agent.hearing(False)
+                return
             self.panel.clear_line(("heard",))
             self.agent.submit(ev["text"], "voice")
         elif kind == "dropped":
             self.agent.hearing(False)
             self.panel.clear_line(("heard",))
-        elif kind == "error":
-            self.panel.set_line(ev["text"], "error", seconds=10.0)
+        elif kind in ("error", "closed"):
+            self.agent.hearing(False)
+            if kind == "error":
+                self.panel.set_line(ev["text"], "error", seconds=10.0)
 
-    def quit(self) -> None:
+    def shutdown(self) -> None:
+        if self.closing:
+            return
+        self.closing = True
+        self._poll.stop()
+        self.open = False
+        self.qt.removeNativeEventFilter(self.filter)
+        for ident in list(self._registered):
+            self._hotkey(ident, "", on=False)
+        self.tray.hide()
+        for window in self._overlays():
+            if window is not None:
+                window.hide()
+        self.stt.set_muted(True)
+        self.agent.quit()
+        self.stt.close()
         if self.recorder is not None:
             self.record(False)
-        for ident in list(self._registered):
-            user32.UnregisterHotKey(None, ident)
-        self.stt.close()
-        self.agent.quit()
-        self.tray.hide()
+        for log in (self._log, self._timings):
+            if log:
+                log.close()
+
+    def quit(self) -> None:
+        self.shutdown()
         self.qt.quit()
 
 
@@ -523,12 +650,18 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--set", action="append", default=[], help="override a setting for this run: key=value")
     ap.add_argument("--anchor", default="", help="left | center | right")
     ap.add_argument("--log", action="store_true", help="append events to data/session.log")
+    ap.add_argument("--timings", action="store_true", help="write timings only for this run to data/timings.log")
     ap.add_argument("--script", default="", help="test: a file of timed things a person says and does")
     ap.add_argument("--record", default="", help="record the screen, overlay included, to this mp4 until the app quits")
     args = ap.parse_args(argv)
     DATA.mkdir(parents=True, exist_ok=True)
     qt = QApplication(sys.argv[:1])
     qt.setQuitOnLastWindowClosed(False)
+    # Never let a double launch register the hotkeys twice or compete for the mic.
+    lock = instance_lock()
+    if not lock.tryLock(0):
+        print("LocalDive 已在运行，或无法取得启动锁。", file=sys.stderr)
+        return 1
     cfg = Config.load()
     for item in args.set:
         key, _, value = item.partition("=")
@@ -538,6 +671,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.muted:
         cfg.start_listening = False
     app = App(qt, cfg, args)
+    qt.aboutToQuit.connect(app.shutdown)
+    control = ControlServer(app)
     if args.muted:
         app.panel.muted = True
     if args.anchor:
@@ -570,7 +705,8 @@ def main(argv: list[str] | None = None) -> int:
             waited = [0]
 
             def fire() -> None:
-                idle = not app.agent.busy and app.agent.inbox.empty() and app.agent.state == "listening"
+                idle = (not app.agent.busy and not app.agent.answers.active and app.agent.inbox.empty()
+                        and app.agent.state == "listening")
                 if kind.endswith("@paused") and app.agent.state != "paused":
                     waited[0] += 1
                     if waited[0] > 60:             # it never stopped: nothing to say "go on" to
@@ -605,4 +741,9 @@ def main(argv: list[str] | None = None) -> int:
                 QTimer.singleShot(900, lambda: app.agent.submit(pending.pop(0), "typed") if pending else None)
 
         app.bridge.agent.connect(feed)
-    return qt.exec()
+    try:
+        return qt.exec()
+    finally:
+        app.shutdown()
+        control.close()
+        lock.unlock()

@@ -146,6 +146,7 @@ class Panel(QWidget):
     stop_clicked = Signal()
     orb_clicked = Signal()
     minimize_clicked = Signal()
+    quit_clicked = Signal()
     chip_clicked = Signal(str)             # the small button on the line was pressed
     moved = Signal()
 
@@ -313,7 +314,11 @@ class Panel(QWidget):
         return QRectF(r.right() - 25, r.top() + (r.height() - 18) / 2, 18, 18)
 
     def _close_rect(self) -> QRectF:
-        return QRectF(self.W / 2 + self.ORB_R - 4, self.ORB_Y - self.ORB_R - 4, 16, 16)
+        return QRectF(self.W / 2 + self.ORB_R - 3, self.ORB_Y - self.ORB_R - 4, 20, 20)
+
+    def _minimize_rect(self) -> QRectF:
+        close = self._close_rect()
+        return QRectF(self.W - close.right(), close.top(), close.width(), close.height())
 
     def _orb_hit(self, pos: QPoint) -> bool:
         return math.hypot(pos.x() - self.W / 2, pos.y() - self.ORB_Y) <= self.ORB_R + 2
@@ -367,11 +372,15 @@ class Panel(QWidget):
 
         if self.hover:
             c = self._close_rect()
+            mini = self._minimize_rect()
             p.setPen(Qt.PenStyle.NoPen)
             p.setBrush(QColor(40, 42, 54, 215))
+            p.drawEllipse(mini)
+            p.setBrush(QColor(190, 47, 55, 244))
             p.drawEllipse(c)
             p.setPen(QPen(QColor(255, 255, 255), 1.5))
-            m = 5.0
+            m = 6.0
+            p.drawLine(QPointF(mini.left() + 5, mini.center().y()), QPointF(mini.right() - 5, mini.center().y()))
             p.drawLine(QPointF(c.left() + m, c.top() + m), QPointF(c.right() - m, c.bottom() - m))
             p.drawLine(QPointF(c.right() - m, c.top() + m), QPointF(c.left() + m, c.bottom() - m))
 
@@ -414,10 +423,17 @@ class Panel(QWidget):
         self.update()
 
     def mousePressEvent(self, e) -> None:
+        if e.button() != Qt.MouseButton.LeftButton:
+            return
         self._press = e.globalPosition().toPoint() - self.pos()
         self._dragged = False
 
     def mouseMoveEvent(self, e) -> None:
+        pos = e.position()
+        hint = ("退出 LocalDive，释放麦克风和快捷键" if self._close_rect().contains(pos) else
+                "收起面板，保留托盘图标" if self._minimize_rect().contains(pos) else "")
+        if hint != self.toolTip():
+            self.setToolTip(hint)
         if self._press is not None and e.buttons() & Qt.MouseButton.LeftButton:
             new = e.globalPosition().toPoint() - self._press
             if (new - self.pos()).manhattanLength() > 3 or self._dragged:
@@ -426,6 +442,8 @@ class Panel(QWidget):
                 self.moved.emit()
 
     def mouseReleaseEvent(self, e) -> None:
+        if e.button() != Qt.MouseButton.LeftButton or self._press is None:
+            return
         pos = e.position().toPoint()
         if self._dragged:
             g = QGuiApplication.primaryScreen().availableGeometry()
@@ -436,7 +454,9 @@ class Panel(QWidget):
             self.chip_clicked.emit(self._chip_rect[1])
         elif self._stop_rect().adjusted(-4, -4, 4, 4).contains(pos):
             self.stop_clicked.emit()
-        elif self.hover and self._close_rect().adjusted(-3, -3, 3, 3).contains(pos):
+        elif self.hover and self._close_rect().contains(pos) and self._close_rect().contains(self._press):
+            self.quit_clicked.emit()
+        elif self.hover and self._minimize_rect().contains(pos):
             self.minimize_clicked.emit()
         elif self._orb_hit(pos):
             self.orb_clicked.emit()
