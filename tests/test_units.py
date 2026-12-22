@@ -1,5 +1,6 @@
 """Quick checks that need no model, no screen and no microphone.  python tests/test_units.py"""
 import sys
+import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -246,9 +247,9 @@ eq("own speed word inside a request", _own("快一点打开计算器"), None)
 eq("own bigger text", _own("字大一点"), ["set text_scale 1.15"])
 eq("own text by number", _own("字号改成1.3"), ["set text_scale 1.3"])
 eq("own glass clearer", _own("玻璃再透一点"), ["set glass clear"])
-eq("own cloud", _own("换成云端模型"), ["set brain cloud"])
-eq("own local only", _own("只用本地"), ["set brain local"])
-eq("own auto", _own("你自己选模型"), ["set brain auto"])
+eq("own resume", _own("恢复 Codex"), ["set codex_paused False"])
+eq("own pause", _own("只用本地"), ["set codex_paused True"])
+eq("no automatic model switching", _own("你自己选模型"), None)
 eq("own preset", _own("切到演示模式"), ["preset 演示"])
 eq("own preset alias", selfset.preset("demo", _c), selfset.PRESETS["演示"])
 eq("own system dark mode is not ours", _own("深色模式"), None)
@@ -302,5 +303,11 @@ eq("prompt text-only has no tap", "tap X Y" in system_prompt(False), False)
 eq("prompt vision has tap", "tap X Y" in system_prompt(True), True)
 eq("prompt placeholder gone", "{VISION}" in system_prompt(False) + system_prompt(True), False)
 
-print("units:", "ALL PASSED" if not fails else f"{fails} FAILED")
-sys.exit(1 if fails else 0)
+
+class UnitCases(unittest.TestCase):
+    def test_command_and_dialogue_examples(self):
+        self.assertEqual(fails, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -19,7 +19,7 @@ def main(argv: list[str]) -> int:
     for a in list(argv):
         if a.startswith("--") and "=" in a:
             k, v = a[2:].split("=", 1)
-            if hasattr(cfg, k):
+            if k in vars(cfg):
                 cur = getattr(cfg, k)
                 setattr(cfg, k, type(cur)(v) if not isinstance(cur, bool) else v.lower() == "true")
             argv.remove(a)
@@ -32,8 +32,8 @@ def main(argv: list[str]) -> int:
         stamp = f"{(time.perf_counter() - t_submit[0]) * 1000:7.0f}ms" if t_submit[0] else "       -"
         if kind == "ready":
             ready.set()
-        elif kind == "task_done":
-            print(stamp, "DONE", {k: v for k, v in ev.items() if k != "type"}, flush=True)
+        elif kind in ("task_done", "answer_end") or (kind in ("say", "setting", "error") and not agent.busy):
+            print(stamp, kind, {k: v for k, v in ev.items() if k != "type"}, flush=True)
             done.set()
         elif kind == "confirm":
             print(stamp, "CONFIRM?", ev["text"], "-> auto-answering no (test run)", flush=True)

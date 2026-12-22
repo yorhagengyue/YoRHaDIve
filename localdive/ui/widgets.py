@@ -430,7 +430,7 @@ class Panel(QWidget):
 
     def mouseMoveEvent(self, e) -> None:
         pos = e.position()
-        hint = ("退出 LocalDive，释放麦克风和快捷键" if self._close_rect().contains(pos) else
+        hint = ("退出 YoRHaDIve，释放麦克风和快捷键" if self._close_rect().contains(pos) else
                 "收起面板，保留托盘图标" if self._minimize_rect().contains(pos) else "")
         if hint != self.toolTip():
             self.setToolTip(hint)

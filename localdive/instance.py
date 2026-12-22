@@ -7,7 +7,7 @@ import os
 from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
-from .config import DATA, ROOT
+from .config import Config, DATA, MODEL_ID, ROOT
 
 
 def endpoint():
@@ -32,9 +32,31 @@ def locked():
     return False
 
 
+def choose_model(model: str) -> bool:
+    """Only the instance holding the launch lock can write the selection."""
+    from .codex import cached_models
+
+    if model not in cached_models():
+        return False
+    DATA.mkdir(exist_ok=True, parents=True)
+    lock = instance_lock()
+    if not lock.tryLock(0):
+        return request("model:" + model, timeout=600) == "selected"
+    try:
+        cfg = Config.load()
+        cfg.codex_model = model
+        cfg.save()
+        return True
+    except OSError:
+        return False
+    finally:
+        lock.unlock()
+
+
 def request(action="status", timeout=180):
     """No reply from a busy instance does not mean the app has exited."""
-    if action not in ("status", "stop", "show"):
+    if action not in ("status", "stop", "show") and not (
+            action.startswith("model:") and MODEL_ID.fullmatch(action[6:])):
         raise ValueError(action)
     socket = QLocalSocket()
     try:
@@ -44,7 +66,7 @@ def request(action="status", timeout=180):
             socket.flush()
             if socket.canReadLine() or socket.waitForReadyRead(timeout):
                 reply = bytes(socket.readLine(48)).strip()
-                if reply in (b"running", b"hidden", b"muted", b"typing", b"stopping", b"starting"):
+                if reply in (b"running", b"hidden", b"muted", b"typing", b"stopping", b"starting", b"selected", b"rejected"):
                     return reply.decode("ascii")
         return "busy" if locked() else "off"
     finally:
@@ -61,12 +83,12 @@ class ControlServer(QLocalServer):
         self.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self.newConnection.connect(self._accept)
         if not self.listen(endpoint()):
-            raise RuntimeError("LocalDive 无法打开本机开关通道")
+            raise RuntimeError("YoRHaDIve 无法打开本机开关通道")
 
     def _accept(self):
         while self.hasPendingConnections():
             peer = self.nextPendingConnection()
-            peer.setReadBufferSize(48)
+            peer.setReadBufferSize(128)
             peer.disconnected.connect(peer.deleteLater)
             timer = QTimer(peer)
             timer.setSingleShot(True)
@@ -82,7 +104,15 @@ class ControlServer(QLocalServer):
             self._reply(peer)
 
     def _reply(self, peer):
-        cmd = bytes(peer.readLine(48)).strip()
+        cmd = bytes(peer.readLine(128)).strip()
+        if cmd.startswith(b"model:"):
+            model = cmd[6:].decode("ascii", errors="replace")
+            ok = (not self.stopping and not self.app.closing and MODEL_ID.fullmatch(model)
+                  and self.app.agent.select_model(model))
+            peer.write(b"selected\n" if ok else b"rejected\n")
+            peer.flush()
+            peer.disconnectFromServer()
+            return
         if cmd not in (b"status", b"show", b"stop"):
             peer.abort()
             return

@@ -82,11 +82,11 @@ def main() -> int:
     only = sys.argv[1] if len(sys.argv) > 1 else ""
     here = (900, 500, 1100, 540)
     tiles = [
-        ("顶部：刚启动", lambda: panel(lambda p: (p.set_state("listening"), p.set_line("说话就行  ·  Ctrl+D 打字  ·  连按两下 Esc 停", "hint", seconds=INF)))),
-        ("顶部：等模型时显示听到的话", lambda: panel(lambda p: (p.set_state("working"), p.set_activity("云端在想"), p.set_line("这个文件夹里有几个项目", "heard", seconds=INF)))),
+        ("顶部：刚启动", lambda: panel(lambda p: (p.set_state("listening"), p.set_line("说话就行  ·  Ctrl+Alt+Shift+D 打字  ·  连按两下 Esc 停", "hint", seconds=INF)))),
+        ("顶部：等模型时显示听到的话", lambda: panel(lambda p: (p.set_state("working"), p.set_activity("Codex 在想"), p.set_line("这个文件夹里有几个项目", "heard", seconds=INF)))),
         ("顶部：半句话，等后文", lambda: panel(lambda p: (p.set_state("listening"), p.set_line("新建八个文件夹 …", "heard", seconds=INF)))),
-        ("顶部：听到了但没当指令", lambda: panel(lambda p: (p.set_state("listening"), p.set_line("今天中午吃什么好呢", "faint", chip=("照做", "do_it"), seconds=INF)))),
-        ("顶部：出错", lambda: panel(lambda p: (p.set_state("listening"), p.set_line("云端模型：.env 里没有密钥", "error", seconds=INF)))),
+        ("顶部：当前模型", lambda: panel(lambda p: (p.set_state("listening"), p.set_line("Codex · gpt-6.3-astra · low", "hint", seconds=INF)))),
+        ("顶部：出错", lambda: panel(lambda p: (p.set_state("listening"), p.set_line("请先用 ChatGPT 登录本机 Codex", "error", seconds=INF)))),
         ("顶部：暂停，后面还排着一件", lambda: panel(lambda p: (p.set_state("paused"), setattr(p, "queue", 1)))),
         ("光标旁：正在点什么", lambda: pointer("点「保存」")),
         ("光标旁：一串里做到第几个", lambda: pointer("输入「橙子」   3/8")),

@@ -83,8 +83,6 @@ def monitor2(r: Real) -> None:
 
 
 def mic() -> None:
-    import json
-    import threading
     import winsound
     from localdive.stt import Stt
     wavs = sorted((ROOT / "data" / "talk_audio").glob("*.wav"))[:4]
@@ -153,8 +151,7 @@ def main() -> int:
     if "mic" in parts:
         mic()
     if {"monitor2", "chat"} & set(parts):
-        cfg = Config()
-        cfg.brain = "local"
+        cfg = Config.load()
         cfg.save = lambda: None
         r = Real(cfg)
         r.agent.start()

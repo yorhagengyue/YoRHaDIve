@@ -1,0 +1,13 @@
+{
+  "codex_model": "gpt-6.3-astra",
+  "answer_edge": 1440,
+  "vision": "auto",
+  "vision_max_edge": 1600,
+  "scene_seconds": 12,
+  "review": "ask",
+  "action_speed": "fast",
+  "ignore_chatter": false,
+  "hotkey_open": "ctrl+alt+shift+l",
+  "hotkey_mode": "ctrl+alt+shift+d",
+  "adaptive_endpoint": true
+}

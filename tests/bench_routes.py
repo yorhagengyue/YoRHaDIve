@@ -1,6 +1,5 @@
-"""Compare the app's actual streaming clients using synthetic prompts. No desktop actions.
-Examples: python tests/bench_routes.py --suite screen --name trial qwen3.8-flash
-          python tests/bench_routes.py --suite plan --name second model-a model-b
+"""Score completed Codex plans on synthetic inputs without executing commands.
+Example: python tests/bench_routes.py --suite screen --name trial gpt-6.3-astra
 An existing run is resumed. Never mix different client/prompt versions under one run name.
 """
 
@@ -18,11 +17,25 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from localdive.cloud import CloudBrain
+from localdive.brain import system_prompt
+from localdive.codex import CodexBrain, CodexRuntime
 from localdive.commands import parse, whole_commands
-from localdive.config import DATA, load_env
-from bench_cases import CASES, effective
-from bench_models import context
+from localdive.config import Config, DATA
+from bench_cases import CASES, Case, effective
+
+
+def context(c: Case) -> list[dict]:
+    msgs: list[dict] = []
+    for user, reply in c.history:
+        msgs += [{"role": "user", "content": user}, {"role": "assistant", "content": reply}]
+    parts = []
+    if c.task:
+        parts.append(f"Task: {c.task}")
+    parts.append(f"Open apps: {c.apps}")
+    parts.append(f'Window in front: "{c.front}" ({c.process})')
+    parts.append("Elements:\n" + c.listing)
+    msgs.append({"role": "user", "content": "\n".join(parts)})
+    return msgs
 
 
 def compact_prompt():
@@ -49,7 +62,7 @@ def cases(suite):
             c = CASES[i]
             result.append((c.name, context(c), c.check))
     if suite in ("screen", "vision", "icons"):
-        from bench_cloud_vision import render, W, H, ASK
+        from vision_fixture import render, W, H, ASK
 
         png, rects = render()
         for name in (
@@ -76,7 +89,7 @@ def cases(suite):
                 ), "outside or extra"
 
             result.append(
-                ("icon:" + name, [dict(role="user", content=text, images=[base64.b64encode(png).decode()])], check)
+                ("icon:" + name, [dict(role="user", content=text, images=[base64.b64encode(png).decode()], image_mime="image/png")], check)
             )
     return result
 
@@ -88,7 +101,7 @@ def measure(client, case):
     lines, cmds = [], []
     row = dict(model=client.model, case=name, ok=False)
     try:
-        for line in whole_commands(client.stream(messages)):
+        for line in whole_commands(client.live(messages)):
             lines.append(line)
             cmd = parse(line)
             if cmd:
@@ -98,8 +111,7 @@ def measure(client, case):
         ok, why = check(effective(cmds))
         row.update(ok=bool(ok), reason="" if ok else str(why)[:100])
     except Exception as e:
-        code = re.search(r"cloud (\d+)", str(e))
-        row["error"] = code.group(1) if code else type(e).__name__
+        row["error"] = type(e).__name__
     row.update(client.last_stats)
     row.update(
         seconds=round(time.perf_counter() - start, 3),
@@ -135,31 +147,13 @@ def main():
     ap.add_argument("--suite", choices=("screen", "smoke", "plan", "vision", "icons", "workflow"), default="screen")
     ap.add_argument("--jobs", type=int, default=3)
     ap.add_argument("--repeat", type=int, default=1)
-    ap.add_argument("--all-chat", action="store_true")
-    ap.add_argument("--refresh", action="store_true", help="fetch fresh model IDs before --all-chat")
     ap.add_argument("--compact", action="store_true")
     args = ap.parse_args()
     if not re.fullmatch(r"[\w.-]+", args.name):
         ap.error("Invalid run name")
-    env = load_env()
     DATA.mkdir(exist_ok=True)
     path = DATA / f"bench-{args.name}.jsonl"
     models = args.models
-    if args.all_chat:
-        catalog = DATA / "models-available.json"
-        if args.refresh or not catalog.exists():
-            import httpx
-
-            response = httpx.get(
-                env["LD_CLOUD_BASE"].rstrip("/") + "/v1/models",
-                headers={"Authorization": "Bearer " + env["LD_CLOUD_KEY"]},
-                timeout=12,
-            )
-            response.raise_for_status()
-            ids = sorted(set(m["id"] for m in response.json()["data"]))
-            catalog.write_text(json.dumps(ids, ensure_ascii=False, indent=2), "utf-8")
-        ids = json.loads(catalog.read_text("utf-8"))
-        models = [m for m in ids if not re.search(r"image|video|embedding|muse-(?!chat)|auto-review", m)]
     rows = [json.loads(line) for line in path.read_text("utf-8").splitlines()] if path.exists() else []
     finished = {(r["model"], r["case"], r["rep"]) for r in rows}
     if not models:
@@ -172,13 +166,12 @@ def main():
         todo = [(rep, c) for rep in range(args.repeat) for c in targets if (model, c[0], rep) not in finished]
         if not todo:
             return
-        b = CloudBrain(
-            env["LD_CLOUD_BASE"], env["LD_CLOUD_KEY"], model, vision=True, max_tokens=256, ignore_chatter=False
-        )
-        if args.compact:
-            b.system = compact_prompt()
-        b.warm()
+        cfg = Config.load()
+        cfg.codex_model = model
+        runtime = CodexRuntime(cfg)
+        b = CodexBrain(runtime, compact_prompt() if args.compact else system_prompt(vision=True))
         try:
+            runtime.refresh()
             for rep, c in todo:
                 row = measure(b, c)
                 row["rep"] = rep
@@ -187,10 +180,10 @@ def main():
                     with path.open("a", encoding="utf-8") as f:
                         f.write(json.dumps(row, ensure_ascii=False) + "\n")
                     print(model, c[0], row.get("error", row["ok"]), row["first_cmd"], flush=True)
-                if row.get("error") in ("401", "402", "403", "404", "429"):
+                if row.get("error") == "CodexError":
                     break
         finally:
-            b.client.close()
+            runtime.close()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(5, args.jobs)) as pool:
         list(pool.map(run, dict.fromkeys(models)))

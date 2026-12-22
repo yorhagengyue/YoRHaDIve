@@ -12,21 +12,19 @@ from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
-import httpx
-
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from localdive.agent import Agent
 from localdive.answers import Scenes, guide_only, guide_target, question_kind
 from localdive.app import App
-from localdive.cloud import CloudBrain, visible_line
+from localdive.codex import CodexError, STARTER_MODELS, visible_line
 from localdive.commands import Command
 from localdive.config import Config
 from localdive.fastpath import FastPath
 from localdive.perception import Element, Snapshot
 
 
-PROFILE = json.loads((ROOT / "profiles" / "cloud-interactive.json").read_text(encoding="utf-8"))
+PROFILE = json.loads((ROOT / "profiles" / "codex-astra.json").read_text(encoding="utf-8"))
 FRAME = dict(w=640, h=480, win_w=640, win_h=480, top=0, left=0, b64="test", mime="image/jpeg")
 
 
@@ -46,13 +44,10 @@ def output(*lines):
     return stream
 
 
-def fake_agent(emit):
-    cfg = Config(**PROFILE)
-    with patch(
-        "localdive.agent.load_env",
-        return_value={"LD_CLOUD_BASE": "https://example.invalid", "LD_CLOUD_KEY": "test"},
-    ):
-        a = Agent(cfg, emit)
+def fake_agent(emit, cfg=None):
+    a = Agent(cfg or Config(**PROFILE), emit)
+    if cfg is None:
+        a._codex.models = STARTER_MODELS
     a.per = Mock(self_pid=-1)
     a.per.below_the_fold.return_value = []
     a.per.screenshot.return_value = FRAME.copy()
@@ -148,15 +143,15 @@ class Routing(unittest.TestCase):
         self.assertEqual(s.frames_for("visual"), [dict(b64="now")])
         s.listening(False)
         self.assertFalse(s.frames)
-        cfg.brain = "local"
+        cfg.codex_paused = True
         s.listening(True)
         self.assertIsNone(s.stop)
         self.assertEqual(s.frames_for("visual"), [])
-        cfg.brain = "cloud"
-        cfg.cloud_vision = "off"
+        cfg.codex_paused = False
+        cfg.vision = "off"
         s.listening(True)
         self.assertIsNone(s.stop)
-        cfg.cloud_vision = "auto"
+        cfg.vision = "auto"
         cfg.overlay_in_captures = True
         s.listening(True)
         self.assertIsNone(s.stop)
@@ -197,50 +192,6 @@ class Routing(unittest.TestCase):
         self.assertEqual(visible_line('type "<think>"', False), ('type "<think>"', False))
 
 
-class CloudTests(unittest.TestCase):
-    def test_blocked_request_cancel_and_timeout(self):
-        b = CloudBrain("https://example.invalid", "test", "mock")
-        self.addCleanup(b.client.close)
-        gate, started = Event(), Event()
-
-        def blocked(*a, **kw):
-            started.set()
-            gate.wait(2)
-            yield "click 1"
-
-        b.stream = blocked
-        result = []
-        job = Thread(target=lambda: result.extend(b.live([])), daemon=True)
-        job.start()
-        self.assertTrue(started.wait(1))
-        b.cancel()
-        job.join(0.3)
-        self.assertFalse(job.is_alive())
-        self.assertFalse(result)
-        with self.assertRaises(TimeoutError):
-            list(b.live([], timeout=0.08))
-        b.stream = output("say ok")
-        self.assertEqual(list(b.live([])), ["say ok"])
-        gate.set()
-        self.assertFalse(result)
-
-    def test_preview_does_not_reveal_thought_or_trigger_commands(self):
-        def handler(request):
-            parts = ["<th", "ink>\n", "click 1\n", "</think>\n", "答", "案是", "317。"]
-            stream = (
-                "".join("data: " + json.dumps({"choices": [{"delta": {"content": p}}]}) + "\n\n" for p in parts)
-                + "data: [DONE]\n\n"
-            )
-            return httpx.Response(200, content=stream.encode())
-
-        with httpx.Client(transport=httpx.MockTransport(handler)) as session:
-            b = CloudBrain("https://example.invalid", "test", "mock", client=session)
-            preview = []
-            self.assertEqual(list(b.live([], preview=preview.append)), ["答案是317。"])
-            self.assertIn("答案是", preview)
-            self.assertFalse(any("click" in x or "think" in x for x in preview))
-
-
 class AgentTests(unittest.TestCase):
     def setUp(self):
         self.ev = []
@@ -254,17 +205,10 @@ class AgentTests(unittest.TestCase):
             hook = patch(target, return_value=value)
             hook.start()
             self.addCleanup(hook.stop)
-        self.addCleanup(self.a.cloud_brain.client.close)
         self.addCleanup(self.a.quit)
-        for b in [
-            self.a.cloud_brain,
-            self.a.long_brain,
-            self.a.picture_brain,
-            self.a.answers.client,
-            self.a.answers.fallback,
-        ]:
-            self.assertIs(b.client, self.a.cloud_brain.client)
-            b.stream = output("done")
+        self.assertIs(self.a.brain.runtime, self.a.answers.client.runtime)
+        self.a.brain.live = output("done")
+        self.a.answers.client.live = output("done")
 
     def of(self, kind):
         return [e for e in self.ev if e["type"] == kind]
@@ -278,7 +222,7 @@ class AgentTests(unittest.TestCase):
             finished.set()
             yield "过期了"
 
-        self.a.answers.client.stream = delayed
+        self.a.answers.client.live = delayed
         self.a.submit("左边是什么")
         self.assertTrue(started.wait(1))
         self.a.hearing(True)
@@ -303,7 +247,7 @@ class AgentTests(unittest.TestCase):
                 yield "tap 20 30"
 
         a = self.a
-        a.answers.client.stream = stream
+        a.answers.client.live = stream
         a.submit("左边是什么")
         self.assertTrue(old_started.wait(1))
         a.submit("右边是什么")
@@ -322,12 +266,14 @@ class AgentTests(unittest.TestCase):
 
         def blocked(*args, **kwargs):
             started.set()
-            release.wait(4)
+            while not release.wait(0.01):
+                if kwargs["cancelled"]():
+                    return
             yield 'click "付款" #0'
 
-        a.cloud_brain.stream = blocked
-        a.answers.client.stream = output("画面里有五个按钮。")
-        a._warm_brain = lambda: None
+        a.brain.live = blocked
+        a.answers.client.live = output("画面里有五个按钮。")
+        a.refresh_models = lambda: None
         a.launcher = Mock()
         a._execute = Mock(side_effect=AssertionError("old action must not reach the executor"))
         with patch("localdive.agent.P.Perception", return_value=a.per), patch("localdive.agent.FastPath") as fast:
@@ -359,7 +305,7 @@ class AgentTests(unittest.TestCase):
         a = self.a
         a.busy = True
         a.state = "working"
-        a.answers.client.stream = output("317")
+        a.answers.client.live = output("317")
         a.submit("你能看到我的屏幕吗")
         wait_for(lambda: self.of("answer_end"))
         self.assertEqual(a.state, "paused")
@@ -375,26 +321,25 @@ class AgentTests(unittest.TestCase):
         a.submit("停")
         self.assertTrue(a._stop_evt.is_set())
 
-    def test_answer_fallback_and_replay(self):
+    def test_answer_replay_and_failure_stays_read_only(self):
         a = self.a
-        a.answers.client.stream = Mock(side_effect=RuntimeError("cloud 503: down"))
-        a.answers.fallback.stream = Mock(side_effect=output("317"))
+        a.answers.client.live = Mock(side_effect=output("317"))
         a.submit("屏幕上的数字是多少")
         wait_for(lambda: self.of("answer_end"))
         self.assertEqual(self.of("answer_end")[-1]["text"], "317")
-        self.assertEqual(self.of("answer_end")[-1]["fallback"], 1)
         a.submit("能再说一遍吗")
         self.assertEqual(self.of("say")[-1]["text"], "317")
         a.submit("我刚才问了什么")
         self.assertIn("屏幕上的数字是多少", self.of("say")[-1]["text"])
-        a.answers.client.stream.assert_called_once()
-        a.answers.fallback.stream.assert_called_once()
+        a.answers.client.live.assert_called_once()
         a.answers.scenes.grab.assert_called_once()
-        a.answers.client.stream = Mock(side_effect=RuntimeError("cloud 401: denied"))
+        a.answers.client.live = Mock(side_effect=CodexError("未登录"))
         a.submit("左边是什么")
         wait_for(lambda: len(self.of("answer_end")) == 2)
         self.assertTrue(self.of("answer_end")[-1]["failed"])
-        a.answers.fallback.stream.assert_called_once()
+        a.answers.client.live.assert_called_once()
+        self.assertTrue(a.inbox.empty())
+        self.assertFalse(a.input.mock_calls)
 
     def test_chat_is_private_and_has_context(self):
         a = self.a
@@ -404,7 +349,7 @@ class AgentTests(unittest.TestCase):
             seen.append(messages)
             yield "答案"
 
-        a.answers.client.stream = stream
+        a.answers.client.live = stream
         a.submit("今天午饭吃什么")
         wait_for(lambda: self.of("answer_end"))
         a.submit("那第二个呢")
@@ -413,14 +358,17 @@ class AgentTests(unittest.TestCase):
         a.answers.scenes.grab.assert_not_called()
         self.assertFalse(a.per.mock_calls)
         self.assertFalse(self.of("ignored"))
-        a.cfg.brain = "local"
-        a.switch_brain()
+        with patch.object(Config, "save"):
+            a.submit("暂停 Codex")
         self.assertFalse(a.answers.history)
-        self.assertFalse(a.answers.route("你看屏幕"))
+        a.submit("你看屏幕")
+        wait_for(lambda: len(self.of("answer_end")) == 3)
+        self.assertIn("已暂停", self.of("answer_end")[-1]["text"])
+        a.answers.scenes.grab.assert_not_called()
 
     def test_no_capture_no_guess(self):
         a = self.a
-        a.answers.client.stream = Mock(side_effect=AssertionError("network must stay off"))
+        a.answers.client.live = Mock(side_effect=AssertionError("network must stay off"))
         a.submit("我刚才在干什么")
         wait_for(lambda: self.of("answer_end"))
         self.assertIn("没有刚才", self.of("answer_end")[-1]["text"])
@@ -428,7 +376,7 @@ class AgentTests(unittest.TestCase):
         a.submit("这个是什么")
         wait_for(lambda: len(self.of("answer_end")) == 2)
         self.assertTrue(self.of("answer_end")[-1]["failed"])
-        a.answers.client.stream.assert_not_called()
+        a.answers.client.live.assert_not_called()
         self.assertTrue(a.inbox.empty())
 
     def test_actual_fast_path(self):
@@ -439,15 +387,15 @@ class AgentTests(unittest.TestCase):
         a.input.combo.assert_called_once_with("ctrl+c")
         self.assertEqual(self.of("task_done")[-1]["path"], "fast")
 
-    def test_route_reset_and_limit_stale_look(self):
+    def test_same_model_for_all_tasks_and_limit_stale_look(self):
         a = self.a
-        for text, brain in [("给第一行加入表头", a.long_brain), ("改个名字", a.cloud_brain)]:
+        planner = a.brain
+        for text in ["给第一行加入表头", "改个名字", "蓝色图标"]:
+            a._want_see = text == "蓝色图标"
             self.assertEqual(a._model_loop(text), "done")
-            self.assertIs(a.brain, brain)
-        a._want_see = True
-        self.assertEqual(a._model_loop("蓝色图标"), "done")
-        self.assertIs(a.brain, a.picture_brain)
-        a.cloud_brain.stream = output("look")
+            self.assertIs(a.brain, planner)
+            self.assertEqual(a.brain.model, a.answers.client.model)
+        a.brain.live = output("look")
         self.assertEqual(a._model_loop("改个名字"), "fail")
         self.assertEqual(a._steps, 2)
         self.assertEqual(a._clock["settle"], 0)
@@ -565,12 +513,38 @@ class AgentTests(unittest.TestCase):
         a._ask.assert_not_called()
         self.assertFalse(a.input.mock_calls)
 
-    def test_model_info_does_not_request_cloud_or_screenshot(self):
+    def test_switch_discards_stale_answers_without_starting_actions(self):
         a = self.a
-        a.answers.client.stream = Mock(side_effect=AssertionError("no cloud"))
+        started, release, finished = Event(), Event(), Event()
+
+        def delayed(*args, **kw):
+            started.set()
+            release.wait(2)
+            yield "过期的回答"
+            finished.set()
+
+        a.answers.client.live = delayed
+        a.submit("左边是什么")
+        self.assertTrue(started.wait(1))
+        with patch.object(Config, "save") as save:
+            a.submit("切换到 Terra")
+            save.assert_called_once()
+        release.set()
+        self.assertTrue(finished.wait(1))
+        self.assertFalse(self.of("answer_end"))
+        self.assertFalse(a.answers.history)
+        self.assertEqual(a.brain.model, "gpt-6.1-terra")
+        self.assertEqual(a.answers.client.model, a.brain.model)
+        self.assertFalse(a.select_model("not-in-catalog"))
+        self.assertEqual(a.brain.model, "gpt-6.1-terra")
+        self.assertTrue(a.inbox.empty())
+
+    def test_model_info_does_not_request_codex_or_screenshot(self):
+        a = self.a
+        a.answers.client.live = Mock(side_effect=AssertionError("no requests"))
         a.submit("你现在用的是什么模型")
-        self.assertTrue(all(m in self.of("say")[-1]["text"] for _, m in a.cfg.model_routes()))
-        a.answers.client.stream.assert_not_called()
+        self.assertIn(a.cfg.model_label, self.of("say")[-1]["text"])
+        a.answers.client.live.assert_not_called()
         a.answers.scenes.grab.assert_not_called()
 
     def test_numeric_trace_only(self):

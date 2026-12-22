@@ -19,6 +19,7 @@ from .config import DATA, Config
 from .instance import ControlServer, instance_lock
 from .stt import Stt
 from .ui import glass
+from .ui.models import model_menu
 from .ui import widgets as W
 from .ui.recorder import Recorder
 from .ui.widgets import Annotation, Callout, InputBar, Panel, Pointer, orb_pixmap
@@ -68,7 +69,8 @@ class App(QObject):
         glass.set_style(cfg.glass, cfg.glass_tone, cfg.overlay_in_captures)
         W.set_scale(cfg.text_scale)
         self.panel = Panel()
-        self.panel.muted = not cfg.start_listening
+        self.panel.muted = args.muted or not cfg.start_listening
+        self.stt.muted = self.panel.muted
         self.panel.rescale()
         self.panel.anchor = cfg.panel_anchor
         self.recorder: Recorder | None = None
@@ -101,7 +103,7 @@ class App(QObject):
         self._hotkey(HK_OPEN, cfg.hotkey_open)
 
         self.tray = QSystemTrayIcon(QIcon(orb_pixmap(64)), self)
-        self.tray.setToolTip("localdive")
+        self.tray.setToolTip(f"YoRHaDIve · {self.cfg.model_label}")
         self.tray.setContextMenu(self._menu())
         self.tray.activated.connect(lambda reason: self.set_open(not self.open)
                                     if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
@@ -127,36 +129,30 @@ class App(QObject):
         act.triggered.connect(lambda: self.set_open(not self.open))
         m.addAction(act)
         m.addSeparator()
-        for title, key, options in (
-                ("Brain", "brain", ("auto", "local", "cloud")),
-                ("Action speed", "action_speed", ("deliberate", "balanced", "fast")),
-                ("Pointer", "pointer", ("own", "system")),
-                ("Review before risky actions", "review", ("ask", "timed"))):
-            sub = m.addMenu(title)
+        model_menu(m, self.cfg, lambda: self.agent.models, self.agent.select_model,
+                   lambda: self.agent.refresh_models(notify=True))
+        paused = m.addAction("暂停 Codex 请求")
+        paused.setCheckable(True)
+        paused.setChecked(self.cfg.codex_paused)
+        paused.triggered.connect(lambda enabled: self._set("codex_paused", enabled))
+        m.addSeparator()
+        for key in ("action_speed", "pointer", "review", "vision"):
+            knob = selfset.KNOBS[key]
+            sub = m.addMenu(knob.name)
             group = QActionGroup(sub)
-            for opt in options:
-                a = QAction(opt.capitalize(), sub, checkable=True)
+            for opt, word in zip(knob.choices, knob.words):
+                a = QAction(word, sub, checkable=True)
                 a.setChecked(getattr(self.cfg, key) == opt)
                 a.triggered.connect(lambda _=False, k=key, o=opt: self._set(k, o))
                 group.addAction(a)
                 sub.addAction(a)
-        m.addSeparator()
-        models = m.addMenu("当前模型")
-        for label, model in self.cfg.model_routes():
-            models.addAction(f"{label}    {model}").setEnabled(False)
-        if self.cfg.brain == "cloud" and self.cfg.direct_answers:
-            direct = QAction("Gemini 直连问答（文字和按需截图，失败时用中转站）", m, checkable=True)
-            direct.setChecked(bool(self.cfg.gemini_answers))
-            direct.setEnabled(self.agent.answers.has_google_key or self.cfg.gemini_answers)
-            direct.triggered.connect(lambda enabled: self._set("gemini_answers", enabled))
-            m.addAction(direct)
-        if self.cfg.brain == "cloud" and self.cfg.direct_answers and self.cfg.cloud_vision != "off":
+        if self.cfg.vision != "off" and not self.cfg.codex_paused:
             memory = QAction("聆听时保留最近 12 秒画面（仅内存）", m, checkable=True)
             memory.setChecked(bool(self.cfg.scene_seconds))
             memory.triggered.connect(lambda enabled: self._set("scene_seconds", 12 if enabled else 0))
             m.addAction(memory)
         m.addSeparator()
-        q = QAction("彻底退出 LocalDive", m)
+        q = QAction("彻底退出 YoRHaDIve", m)
         q.triggered.connect(self.quit)
         m.addAction(q)
         self._menu_ref = m
@@ -171,8 +167,10 @@ class App(QObject):
     def _on_setting(self, ev: dict) -> None:
         """The agent changed one of its own settings: make the parts that live here follow."""
         ch = ev.get("changes") or {}
-        if {"brain", "cloud_vision", "overlay_in_captures", "scene_seconds", "direct_answers"} & set(ch):
+        if {"vision", "codex_paused", "overlay_in_captures", "scene_seconds"} & set(ch):
             self.agent.answers.cancel(clear=True)
+            self.sync_scenes()
+        if "codex_model" in ch:
             self.sync_scenes()
         if "text_scale" in ch:
             W.set_scale(ch["text_scale"])
@@ -199,16 +197,13 @@ class App(QObject):
         note = ev.get("text", "")
         if "scene_seconds" in ch:
             note = (f"已开启最近 {ch['scene_seconds']} 秒画面回看" if ch["scene_seconds"] else "已关闭回看并清空画面")
-        if "gemini_answers" in ch:
-            note = "问答直连 Google，语音仍在本机转录" if ch["gemini_answers"] else "已切回中转站问答"
-        if "app" in kinds:
-            note += "（重启后生效）"
-        if ch.get("brain") in ("cloud", "auto"):
-            note += "  ·  用云端时屏幕内容会发到中转站"
-        elif ch.get("overlay_in_captures") is True:
+        if "codex_paused" in ch:
+            note = "已暂停 Codex 请求" if ch["codex_paused"] else "已恢复 " + self.cfg.model_label
+        if ch.get("overlay_in_captures") is True:
             note += "  ·  玻璃改为从四周取色"
         if note:
             self.panel.set_line(note, "hint", seconds=4.5)
+        self.tray.setToolTip(f"YoRHaDIve · {self.cfg.model_label}")
         self.tray.setContextMenu(self._menu())
 
     def record(self, on: bool, path: str = "") -> None:
@@ -324,6 +319,8 @@ class App(QObject):
             self.agent.resume()
             return
         self.panel.muted = not self.panel.muted
+        if self.panel.muted:
+            self.agent.answers.cancel(clear=True)
         if not self.bar.isVisible():
             self.stt.set_muted(self.panel.muted)
         self.sync_scenes()
@@ -341,11 +338,9 @@ class App(QObject):
         }:
             # Keep the timing trace useful without logging transcripts, commands or screen text.
             keys = ("ms", "audio_s", "endpoint_ms", "first_action_ms", "ms_model", "ms_exec",
-                    "ms_settle", "ms_snap", "n", "step", "steps", "long_model", "picture", "picture_model",
-                    "turn", "visual", "capture_ms", "first_ms", "pictures", "failed", "fallback", "google")
+                    "ms_settle", "ms_snap", "n", "step", "steps", "picture", "turn",
+                    "visual", "capture_ms", "first_ms", "pictures", "failed", "reused")
             metrics = {k: ev[k] for k in keys if type(ev.get(k)) in (int, float)}
-            if ev["type"] == "thinking":
-                metrics["cloud"] = int(bool(ev.get("cloud")))
             if ev["type"] == "state":
                 metrics["paused"] = int(ev.get("state") == "paused")
             row = {"t": round(time.time(), 3), "src": source, "type": ev["type"], **metrics}
@@ -425,14 +420,14 @@ class App(QObject):
             self.panel.clear_line()
             self.agent.run_ignored()
 
-    def _late(self, token: int, what: str, cloud: bool = False) -> None:
+    def _late(self, token: int, what: str) -> None:
         """Things only worth saying when the wait has become long enough to wonder."""
         if token != self._beat or not self.agent.busy or self.agent.state != "working":
             return
         if what == "heard" and self._heard_text:
             self.panel.set_line(self._heard_text, "heard", seconds=8.0)
         elif what == "thinking":
-            self.panel.set_activity("云端在想" if cloud else "在想")
+            self.panel.set_activity("Codex 在想")
 
     def _show_answer(self, text: str, ev: dict) -> None:
         if self.agent.busy and self.agent.state == "paused":
@@ -511,7 +506,7 @@ class App(QObject):
             self.pointer.glide(int(ev["x"]), int(ev["y"]), 200, origin=self.panel.orb_center_global())
         elif kind == "thinking":
             self._beat += 1
-            QTimer.singleShot(650, lambda t=self._beat, c=bool(ev.get("cloud")): self._late(t, "thinking", c))
+            QTimer.singleShot(650, lambda t=self._beat: self._late(t, "thinking"))
             QTimer.singleShot(650, lambda t=self._beat: self._late(t, "heard"))
         elif kind == "cursor":
             self.pointer.glide(ev["x"], ev["y"], ev["ms"], origin=self.panel.orb_center_global())
@@ -561,11 +556,6 @@ class App(QObject):
             self.notes.clear()
         elif kind == "setting":
             self._on_setting(ev)
-        elif kind == "gear":
-            why = {"long": "步骤多", "judgement": "要读要判断", "eyes": "要看画面", "gave_up": "本地模型拿不准",
-                   "stuck": "本地模型卡住了", "blank": "本地模型没答上来", "follow": "接着刚才那件事"}.get(ev.get("why"), "")
-            self.panel.set_line((why + "，" if why else "") + "交给云端模型" if ev.get("to") == "cloud"
-                                else "云端连不上，改用本地模型", "hint", seconds=3.0)
         elif kind == "record":
             self.record(bool(ev.get("on")))
         elif kind == "error":
@@ -660,21 +650,17 @@ def main(argv: list[str] | None = None) -> int:
     # Never let a double launch register the hotkeys twice or compete for the mic.
     lock = instance_lock()
     if not lock.tryLock(0):
-        print("LocalDive 已在运行，或无法取得启动锁。", file=sys.stderr)
+        print("YoRHaDIve 已在运行，或无法取得启动锁。", file=sys.stderr)
         return 1
     cfg = Config.load()
     for item in args.set:
         key, _, value = item.partition("=")
-        if hasattr(cfg, key):
+        if key in vars(cfg):
             cur = getattr(cfg, key)
             setattr(cfg, key, value.lower() == "true" if isinstance(cur, bool) else type(cur)(value))
-    if args.muted:
-        cfg.start_listening = False
     app = App(qt, cfg, args)
     qt.aboutToQuit.connect(app.shutdown)
     control = ControlServer(app)
-    if args.muted:
-        app.panel.muted = True
     if args.anchor:
         app.panel.place(args.anchor)
     if args.script:

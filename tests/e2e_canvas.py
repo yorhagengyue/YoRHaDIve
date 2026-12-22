@@ -124,8 +124,7 @@ def main() -> int:
         except subprocess.TimeoutExpired:
             pass
         vdesk.leave(before, lambda w: False)
-    spent = getattr(agent.brain, "spent", None)
-    print(f"canvas e2e: {passed}/{len(STEPS)} with {agent.brain.model}, brain={cfg.brain}" + (f", tokens {spent}" if spent else ""))
+    print(f"canvas e2e: {passed}/{len(STEPS)} with {cfg.model_label}")
     return 0 if passed == len(STEPS) else 1
 
 

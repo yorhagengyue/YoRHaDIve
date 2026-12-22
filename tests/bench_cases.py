@@ -1,4 +1,4 @@
-"""Planning cases for comparing local models. Each case is a request plus a screen listing,
+"""Planning cases for comparing Codex models. Each case is a request plus a screen listing,
 and a check that looks at the commands the model produced.
 
 The listings are synthetic but shaped like what perception.py really emits. A check returns

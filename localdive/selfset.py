@@ -1,18 +1,11 @@
-"""Its own settings, which it may change itself.
+"""Local speech shortcuts and the explicitly permitted desktop settings.
 
-Three ways in, one way out. A person says it ("动作快一点", "切到演示模式"): the words are matched
-here, without a model, and take effect at once. The model writes `set key value` or `preset name`,
-for wordings this file does not know or because the task at hand needs it. Or the agent shifts
-gear on its own in the middle of a task (see agent.py). All three end in `apply()`.
-
-Every field of Config can be set. The handful listed in SENSITIVE widen what it does without
-asking or send what is on the screen off this PC; those go through when the person's own words
-asked for them, and are put to the person first when the model came up with them.
+Codex model selection belongs to the user. Plans and presets cannot change it.
 """
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 
 from .commands import Command
 from .config import Config
@@ -33,15 +26,9 @@ class Knob:
 
 KNOBS = {k.key: k for k in (
     Knob("action_speed", "动作速度", ("deliberate", "balanced", "fast"), ("慢", "中", "快")),
-    Knob("brain", "大脑", ("local", "auto", "cloud"), ("本地", "自动", "云端")),
-    Knob("think", "思考", ("off", "auto", "on"), ("关", "自动", "开")),
-    Knob("cloud_model", "云端模型"),
-    Knob("cloud_model_long", "云端长任务模型"),
-    Knob("cloud_effort", "云端思考强度", ("low", "medium", "high"), ("低", "中", "高")),
-    Knob("vision", "本地看图", ("off", "auto", "always"), ("关", "需要时", "总是")),
-    Knob("cloud_vision", "云端看图", ("off", "auto", "always"), ("关", "需要时", "总是")),
+    Knob("codex_paused", "暂停 Codex", (False, True), ("否", "是")),
+    Knob("vision", "看图", ("off", "auto", "always"), ("关", "需要时", "总是")),
     Knob("max_steps", "最多步数", lo=5, hi=80),
-    Knob("self_adjust", "自己换档", (False, True), ("关", "开")),
     Knob("review", "动手前确认", ("ask", "timed"), ("等我点头", "倒数后自动继续")),
     Knob("review_seconds", "倒数秒数", lo=1, hi=30),
     Knob("ignore_chatter", "闲聊过滤", (False, True), ("关", "开")),
@@ -58,31 +45,24 @@ KNOBS = {k.key: k for k in (
     Knob("start_listening", "启动就听", (False, True), ("否", "是")),
     Knob("hotkey_open", "开关快捷键"),
     Knob("hotkey_mode", "打字快捷键"),
-    Knob("model", "本地模型", restart="app"),
-    Knob("num_ctx", "本地上下文", lo=2048, hi=32768, restart="app"),
-    Knob("ollama_host", "Ollama 地址", restart="app"),
     Knob("stt_model", "听写模型", restart="stt"),
     Knob("stt_device", "听写设备", restart="stt"),
     Knob("stt_python", "听写解释器", restart="stt"),
-    Knob("vision_coords", "看图坐标", ("pixel", "norm1000")),
-    Knob("vision_max_edge", "本地图片边长", lo=640, hi=3840),
-    Knob("cloud_vision_max_edge", "云端图片边长", lo=640, hi=3840),
+    Knob("vision_max_edge", "图片边长", lo=640, hi=3840),
 )}
 # widen what it does unasked, or send the screen off this PC, or point it at other programs
-SENSITIVE = {"review", "review_seconds", "brain", "cloud_vision", "ollama_host", "stt_python", "self_adjust"}
+SENSITIVE = {"review", "review_seconds", "vision", "stt_python", "codex_paused"}
 
 PRESETS: dict[str, dict] = {
-    "极速": {"action_speed": "fast", "think": "off", "silence_ms": 350},
-    "均衡": {"action_speed": "balanced", "think": "auto", "silence_ms": 450},
-    "稳妥": {"action_speed": "deliberate", "think": "on", "review": "ask"},
+    "极速": {"action_speed": "fast", "silence_ms": 350},
+    "均衡": {"action_speed": "balanced", "silence_ms": 450},
+    "稳妥": {"action_speed": "deliberate", "review": "ask"},
     "演示": {"action_speed": "deliberate", "text_scale": 1.2, "overlay_in_captures": True},
-    "隐私": {"brain": "local", "cloud_vision": "off"},
-    "云端": {"brain": "cloud"},
-    "自动": {"brain": "auto", "self_adjust": True},
+    "隐私": {"codex_paused": True},
 }
 _ALIAS = {"fast": "极速", "turbo": "极速", "快速": "极速", "最快": "极速", "balanced": "均衡", "默认": "均衡", "标准": "均衡",
           "正常": "均衡", "careful": "稳妥", "稳": "稳妥", "仔细": "稳妥", "demo": "演示", "录屏": "演示", "展示": "演示",
-          "private": "隐私", "本地": "隐私", "离线": "隐私", "cloud": "云端", "auto": "自动", "智能": "自动"}
+          "private": "隐私", "本地": "隐私", "离线": "隐私"}
 
 
 def preset(name: str, cfg: Config) -> dict | None:
@@ -97,7 +77,7 @@ def preset(name: str, cfg: Config) -> dict | None:
 
 def coerce(key: str, value) -> object:
     """A value as written by a person or a model -> the value the setting takes. ValueError if it cannot be."""
-    if key not in {f.name for f in fields(Config)} or key in ("extra", "presets"):
+    if key not in KNOBS:
         raise ValueError(f"no setting called {key}")
     cur = getattr(Config(), key)
     knob = KNOBS.get(key)
@@ -136,9 +116,9 @@ def label(key: str, value) -> str:
 
 
 def summary(cfg: Config) -> str:
-    keys = ("brain", "action_speed", "think", "review", "ignore_chatter", "text_scale", "glass", "self_adjust")
+    keys = ("action_speed", "review", "ignore_chatter", "text_scale", "glass", "vision")
     own = "；自存预设：" + "、".join(cfg.presets) if cfg.presets else ""
-    return "，".join(label(k, getattr(cfg, k)) for k in keys) + own
+    return cfg.model_label + "，" + "，".join(label(k, getattr(cfg, k)) for k in keys) + own
 
 
 def _step(cfg: Config, key: str, by: int):
@@ -162,18 +142,9 @@ _RULES: list[tuple[re.Pattern, object]] = [(re.compile(p, re.I), f) for p, f in 
     (_A + r"(?:动作|操作|速度)?(?:用)?(?:最快|全速|飞快)(?:的?速度)?(?:来|做)?", lambda m, c: [_set("action_speed", "fast")]),
     (_A + r"(?:动作|操作|速度)?(?:最慢|慢慢来|慢慢做|一步一步来)", lambda m, c: [_set("action_speed", "deliberate")]),
     (_A + r"(?:动作|操作)?速度(?:恢复)?(?:正常|中等|默认)|正常速度", lambda m, c: [_set("action_speed", "balanced")]),
-    # which model thinks
-    (_A + r"(?:只|就)(?:用|许用)本地(?:的)?(?:模型|大脑)?|(?:不要|别|不许)(?:再)?(?:用|上)?(?:云端|云)(?:模型|大脑)?|(?:不要|别)联网", lambda m, c: [_set("brain", "local")]),
-    (_A + r"(?:只|就|都)(?:用|许用)云端(?:的)?(?:模型|大脑)?", lambda m, c: [_set("brain", "cloud")]),
-    (_A + r"(?:用|换成?|换到|切到?|切换到?|改用|改成)(云端|本地|自动)(?:的)?(?:模型|大脑)?", lambda m, c: [_set("brain", {"云端": "cloud", "本地": "local", "自动": "auto"}[m.group(1)])]),
-    (_A + r"(?:模型|大脑)?(?:你)?自己(?:选|挑|决定|看着办)(?:用)?(?:哪个)?(?:模型|大脑)?|(?:模型|大脑)自动(?:选|切换)?", lambda m, c: [_set("brain", "auto")]),
-    (_A + r"云端模型(?:换成|改成|用|设成|设为)\s*([\w.\-:/]+)", lambda m, c: [_set("cloud_model", m.group(1))]),
-    (_A + r"(?:想清楚(?:了)?再(?:做|动手)|多想(?:一?想|想)|(?:打开|开启|开)思考)", lambda m, c: [_set("think", "on")]),
-    (_A + r"(?:别想(?:了|那么多)?|不用(?:思考|想)|(?:关闭|关掉|关)思考)", lambda m, c: [_set("think", "off")]),
-    (_A + r"思考(?:恢复)?(?:自动|默认)", lambda m, c: [_set("think", "auto")]),
-    # may it shift by itself
-    (_A + r"(?:可以|允许你?)?自己(?:调|改|换)(?:整)?(?:自己的?)?(?:设置|档|档位)", lambda m, c: [_set("self_adjust", True)]),
-    (_A + r"(?:别|不要|不许|不准)自己(?:调|改|换)(?:整)?(?:自己的?)?(?:设置|档|档位)", lambda m, c: [_set("self_adjust", False)]),
+    # Pause all Codex requests without enabling any alternative connection.
+    (_A + r"(?:(?:只|就)(?:用|许用)本地(?:的)?(?:模型|大脑)?|(?:不要|别|不许)(?:再)?(?:用|上)?(?:云端|云)(?:模型|大脑)?|(?:不要|别)联网|暂停\s*Codex)", lambda m, c: [_set("codex_paused", True)]),
+    (_A + r"(?:恢复|启用|开启)\s*Codex", lambda m, c: [_set("codex_paused", False)]),
     # words on screen
     (_A + r"字(?:体|号)?(?:再|调|放|弄|改)?(大|小)" + _BIT, lambda m, c: [_set("text_scale", round(min(1.6, max(0.8, c.text_scale + (0.15 if m.group(1) == "大" else -0.15))), 2))]),
     (_A + r"字(?:体|号)?(?:调到|用)?(?:最大|特大)", lambda m, c: [_set("text_scale", 1.6)]),
@@ -235,8 +206,8 @@ def parse(text: str, cfg: Config) -> list[Command] | None:
 def for_model() -> str:
     """The lines of the system prompt that tell the model about its own settings."""
     return ("- You can change your own settings: `set KEY VALUE`, or `preset NAME` for a bundle. Do it when the user asks "
-            "(faster, bigger text, other model, stop asking...), then `done`. "
-            "Keys: action_speed deliberate|balanced|fast, brain local|auto|cloud, think off|auto|on, text_scale 0.8-1.6, "
+            "(faster, bigger text, stop asking...), then `done`. "
+            "Keys: action_speed deliberate|balanced|fast, text_scale 0.8-1.6, "
             "glass clear|standard|frosted, glass_tone auto|light|dark, review ask|timed, ignore_chatter true|false, "
             "overlay_in_captures true|false, panel_anchor left|center|right, max_steps 5-80, silence_ms 200-1500. "
             "Presets: " + ", ".join(PRESETS) + ".\n")

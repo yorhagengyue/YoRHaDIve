@@ -2,12 +2,12 @@
 real applications, and each checked from what really happened (files on disk, window state,
 what the test windows recorded).
 
-    python tests/run_scenarios.py [--brain=local|cloud] [--only=GROUP_OR_ID,...] [--list] [--set=key=value]
+    python tests/run_scenarios.py [--only=GROUP_OR_ID,...] [--list] [--set=key=value]
 
 Safety: everything runs on a fresh, empty virtual desktop. A watchdog looks at the visible
 windows four times a second and stops the run the moment a window shows up that the run cannot
 have opened. Only windows and processes started here are closed. Files are only touched under
-D:\\localdive-demo. Results: data/scenarios_<brain>.json.
+D:\\localdive-demo. Results: data/scenarios_codex.json.
 """
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ class S:
     dirs: list[str] = field(default_factory=list)
     start_in: str = ""              # explorer: open this subfolder of the demo folder
     answer: bool = True             # what to reply when the agent asks before a risky action
-    cloud_only: bool = False        # needs a model that can read a picture
+    vision_only: bool = False        # needs a model that can read a picture
     args: list[str] = field(default_factory=list)     # extra arguments for the test window
     timeout: float = 75.0
 
@@ -579,11 +579,11 @@ SCENARIOS: list[S] = [
     S("screenshot", "任务栏和系统", "none", "截图", c_clip),
     S("unknown_app", "任务栏和系统", "none", "打开星际迷航", c_ended, timeout=60),
     # ---- nothing readable: only a picture helps
-    S("canvas_one", "看图", "canvas", "点击蓝色", canvas(["蓝色"]), cloud_only=True),
-    S("canvas_two", "看图", "canvas", "点一下黄色，然后点红色", canvas(["黄色", "红色"]), cloud_only=True),
-    S("canvas_three", "看图", "canvas", "依次点绿色、紫色、橙色", canvas(["绿色", "紫色", "橙色"]), cloud_only=True),
-    S("icon_trash", "看图", "canvas", "点垃圾桶图标", canvas(["trash"]), cloud_only=True, args=["--icons"]),
-    S("icon_gear_home", "看图", "canvas", "先点齿轮图标，再点小房子图标", canvas(["gear", "home"]), cloud_only=True, args=["--icons"]),
+    S("canvas_one", "看图", "canvas", "点击蓝色", canvas(["蓝色"]), vision_only=True),
+    S("canvas_two", "看图", "canvas", "点一下黄色，然后点红色", canvas(["黄色", "红色"]), vision_only=True),
+    S("canvas_three", "看图", "canvas", "依次点绿色、紫色、橙色", canvas(["绿色", "紫色", "橙色"]), vision_only=True),
+    S("icon_trash", "看图", "canvas", "点垃圾桶图标", canvas(["trash"]), vision_only=True, args=["--icons"]),
+    S("icon_gear_home", "看图", "canvas", "先点齿轮图标，再点小房子图标", canvas(["gear", "home"]), vision_only=True, args=["--icons"]),
     # ---- across applications
     S("sum_to_folder", "跨应用", "none", TASK_A, has(["8760"])),
     S("sum_to_field", "跨应用", "controls", "算一下 6 乘以 7，把结果填到数量里", st("qty", 42)),
@@ -596,7 +596,7 @@ SCENARIOS: list[S] = [
 
 
 def main() -> int:
-    brain = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--brain=")), "local")
+
     only = next((a.split("=", 1)[1].split(",") for a in sys.argv[1:] if a.startswith("--only=")), None)
     if "--list" in sys.argv:
         for sc in SCENARIOS:
@@ -604,14 +604,14 @@ def main() -> int:
         print(len(SCENARIOS), "scenarios")
         return 0
     cfg = Config.load()
-    cfg.brain = brain
+    cfg.save = lambda: None
     for a in sys.argv[1:]:
         if a.startswith("--set="):
             k, _, v = a[6:].partition("=")
             cur = getattr(cfg, k)
             setattr(cfg, k, v.lower() == "true" if isinstance(cur, bool) else type(cur)(v))
     todo = [sc for sc in SCENARIOS if (not only or sc.id in only or sc.group in only)
-            and (brain == "cloud" or not sc.cloud_only or only)]
+            and (cfg.vision != "off" or not sc.vision_only or only)]
     if user32.GetSystemMetrics(80) < 2:       # one screen only: the second-screen scenarios cannot run
         todo = [sc for sc in todo if "@2" not in sc.stage]
     r = Run(cfg)
@@ -644,7 +644,7 @@ def main() -> int:
         r.agent.quit()
         r.reset()
         vdesk.leave(r.before, lambda w: False)      # closes the desktop only if nothing at all is left on it
-    out = DATA / f"scenarios_{brain}.json"
+    out = DATA / "scenarios_codex.json"
     prev = {}
     if only and out.exists():
         try:
@@ -654,13 +654,12 @@ def main() -> int:
     for row in rows:
         prev[row["id"]] = row
     merged = list(prev.values()) if only else rows
-    spent = getattr(r.agent.brain, "spent", None)
-    out.write_text(json.dumps({"brain": brain, "model": r.agent.brain.model, "when": time.strftime("%Y-%m-%d %H:%M"),
-                               "rows": merged, "tokens": spent}, ensure_ascii=False, indent=1), "utf-8")
+    out.write_text(json.dumps({"model": r.agent.brain.model, "when": time.strftime("%Y-%m-%d %H:%M"),
+                               "rows": merged}, ensure_ascii=False, indent=1), "utf-8")
     ok = sum(x["ok"] for x in rows)
     times = sorted(x.get("s", 0) for x in rows if x["ok"])
-    print(f"\n{brain} ({r.agent.brain.model}): {ok}/{len(rows)} passed"
-          + (f", median {times[len(times) // 2]}s over the passed ones" if times else "") + (f", tokens {spent}" if spent else ""))
+    print(f"\n{cfg.model_label}: {ok}/{len(rows)} passed"
+          + (f", median {times[len(times) // 2]}s over the passed ones" if times else ""))
     groups: dict[str, list[int]] = {}
     for x in rows:
         g = groups.setdefault(x["group"], [0, 0])

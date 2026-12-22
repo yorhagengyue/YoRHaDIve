@@ -2,7 +2,7 @@
 behaves like a person: stops it, tells it to wait, changes their mind, corrects it, adds things
 while it works, grabs the mouse, and has colleagues talking nearby.
 
-    python tests/run_real.py [--brain=local|cloud] [--part=talk,browser,files,system] [--record=NAME]
+    python tests/run_real.py [--part=talk,browser,files,system] [--record=NAME]
 
 No virtual desktop: this runs on whatever is on screen. What it opens itself it closes again
 (a guest browser window, Calculator, Paint, File Explorer windows on its own demo folder).
@@ -589,11 +589,11 @@ def system(r: Real) -> None:
 
 
 def main() -> int:
-    brain = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--brain=")), "local")
+
     parts = next((a.split("=", 1)[1].split(",") for a in sys.argv[1:] if a.startswith("--part=")), ["talk", "browser", "files", "system"])
     rec = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--record=")), "")
     cfg = Config.load()
-    cfg.brain = brain
+    cfg.save = lambda: None
     for a in sys.argv[1:]:
         if a.startswith("--set="):
             k, _, v = a[6:].partition("=")
@@ -637,7 +637,7 @@ def main() -> int:
                 ff.wait(timeout=20)
             except (OSError, subprocess.TimeoutExpired):
                 ff.kill()
-    out = DATA / f"real_{brain}.json"
+    out = DATA / "real_codex.json"
     prev = {}
     if out.exists():
         try:
@@ -646,11 +646,10 @@ def main() -> int:
             prev = {}
     for x in r.rows:
         prev[(x["part"], x["name"])] = x
-    spent = getattr(r.agent.brain, "spent", None)
-    out.write_text(json.dumps({"brain": brain, "model": r.agent.brain.model, "when": time.strftime("%Y-%m-%d %H:%M"),
-                               "rows": list(prev.values()), "tokens": spent}, ensure_ascii=False, indent=1), "utf-8")
+    out.write_text(json.dumps({"model": r.agent.brain.model, "when": time.strftime("%Y-%m-%d %H:%M"),
+                               "rows": list(prev.values())}, ensure_ascii=False, indent=1), "utf-8")
     ok = sum(x["ok"] for x in r.rows)
-    print(f"\n{brain} ({r.agent.brain.model}): {ok}/{len(r.rows)}" + (f"  tokens {spent}" if spent else ""))
+    print(f"\n{cfg.model_label}: {ok}/{len(r.rows)}")
     return 0
 
 

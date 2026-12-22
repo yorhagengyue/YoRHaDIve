@@ -1,4 +1,4 @@
-"""Synthetic WAV -> actual live STT -> isolated agent -> real text-only cloud answers.
+"""Synthetic WAV -> actual live STT -> isolated agent -> real Codex answers.
 Uses only test_e2e and PIL-generated images. The agent desktop worker never starts.
 """
 
@@ -13,7 +13,7 @@ import wave
 from pathlib import Path
 
 from test_realtime import fake_agent
-from localdive.config import Config, DATA, load_env
+from localdive.config import Config, DATA
 from localdive.stt import Stt
 from bench_answers import dashboard
 from bench_scenes import sheet
@@ -23,16 +23,12 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--name", required=True)
     p.add_argument("--model")
-    p.add_argument("--google", action="store_true", help="Use direct Gemini with the configured relay as backup")
     args = p.parse_args()
     if not re.fullmatch(r"[\w.-]+", args.name):
         p.error("invalid run name")
     path = DATA / f"spoken-{args.name}.jsonl"
     if path.exists():
         p.error("choose a new name")
-    assert load_env().get("LD_CLOUD_KEY")
-    if args.google and not load_env().get("GEMINI_API_KEY"):
-        p.error("GEMINI_API_KEY required in the ignored .env")
     clips = sorted((DATA / "test_e2e").glob("cmd*.wav"))
     targets = [r"(?<!\d)317(?!\d)", r"E[- ]?09", r"(?<!\d)31(?!\d)|三十一", r"刘琴", r"R7Q[- ]?41",
                r"没|无法|未|不见|看不到", "巴黎"]
@@ -52,13 +48,10 @@ def main():
         ):
             q.put((time.perf_counter(), ev))
 
-    agent = fake_agent(send)
+    cfg = Config.load()
+    cfg.codex_model = args.model or cfg.codex_model
+    agent = fake_agent(send, cfg)
     agent.fast = None
-    agent.cloud_brain.client.close()
-    if args.model:
-        agent.cfg.cloud_answer_model = args.model
-    agent.cfg.gemini_answers = args.google
-    agent._build_brain()
     now = dashboard()
     before = dashboard(True, 1080)
     dense = sheet(2, 1440)
@@ -75,8 +68,6 @@ def main():
         worker = Stt(Config.load(), send, str(file))
         worker.muted = False
         worker.start()
-        agent.answers.warm_google()
-        agent.cloud_brain.warm()
         turn = 0
         result = []
 
@@ -88,6 +79,7 @@ def main():
 
         try:
             row = None
+            origin = 0.0
             while turn < len(clips):
                 stamp, ev = q.get(timeout=32)
                 kind = ev["type"]
@@ -109,7 +101,7 @@ def main():
                         agent.answers.scenes.frames.append((time.monotonic() - 4, before))
                     origin = stamp - ev["endpoint_ms"] / 1000
                     row = dict(
-                        i=turn + 1, model=agent.answers.select()[0].model, heard=ev["text"], endpoint=ev["endpoint_ms"]
+                        i=turn + 1, model=agent.answers.client.model, heard=ev["text"], endpoint=ev["endpoint_ms"]
                     )
                     agent.submit(ev["text"])
                     assert agent.inbox.empty(), ("unrouted", turn + 1, ev["text"])
@@ -121,12 +113,8 @@ def main():
                     row.update(
                         ms=ms,
                         pictures=ev["pictures"],
-                        google=ev["google"],
-                        fallback=ev["fallback"],
                         failed=ev["failed"],
-                        model=(agent.answers.google.model if ev["google"] else
-                               agent.answers.fallback.model if ev["fallback"] and not args.google else
-                               agent.answers.client.model),
+                        model=agent.answers.client.model,
                         reply=ev["text"][:120],
                         ok=bool(not ev["failed"] and re.search(targets[turn], ev["text"], re.I)),
                     )
@@ -151,7 +139,6 @@ def main():
         finally:
             agent.quit()
             worker.close()
-            agent.cloud_brain.client.close()
 
 
 if __name__ == "__main__":

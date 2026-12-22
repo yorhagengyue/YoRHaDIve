@@ -1,6 +1,6 @@
 """Exercise the actual Qt widget, project-local control pipe and assistant with a silent WAV.
 
-Run while LocalDive is off. Does not open the microphone, call a cloud provider or execute actions.
+Run while YoRHaDIve is off. Does not open the microphone, request Codex or execute actions.
 """
 from __future__ import annotations
 
@@ -66,8 +66,8 @@ def main():
         with wave.open(str(wav), "wb") as audio:
             audio.setparams((1, 2, 16000, 0, "NONE", ""))
             audio.writeframes(bytes(16000 * 2 * 40))
-        # Replace only the assistant's input and model for this isolated run.
-        args = ["--set", "brain=local", "--set", "ollama_host=http://127.0.0.1:1",
+        # Isolated launch with requests paused and a synthetic silent input.
+        args = ["--set", "codex_paused=true",
                 "--set", "scene_seconds=0", "--wav", str(wav)]
         settings = QSettings(str(Path(folder) / "position.ini"), QSettings.Format.IniFormat)
 

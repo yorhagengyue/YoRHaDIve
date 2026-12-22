@@ -18,13 +18,13 @@ from . import selfset
 from .rollback import CHAT_APPS, ROLLBACK, describe as journal_text, is_search_box, undo_count
 from .actions import Input, Launcher, parse_combo
 from .answers import Answers, guide_only, guide_target, visual_action
-from .brain import Brain
-from .cloud import CloudBrain
+from .brain import system_prompt
+from .codex import CodexBrain, CodexError, CodexRuntime, model_name
 from .commands import CLICKS, Command, parse, whole_commands
-from .config import DATA, Config, load_env
+from .config import DATA, Config
 from .dialogue import DO_IT, announces_more, classify, continues, join
 from .phrases import describe
-from .fastpath import NO, RESUME, STOP, YES, BROWSERS, SIMPLE, FastPath, first_clause, split_clauses
+from .fastpath import NO, RESUME, STOP, YES, BROWSERS, SIMPLE, FastPath, first_clause
 from .skills import Front, fix_name
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -38,16 +38,6 @@ RISKY = re.compile(
 _DRAFT_ONLY = re.compile(r"(?:别|不要|不许|不用|禁止|不准|先不)(?:点[击开]?|直接|真的|再)?(?:发[送布出]?|提交|回复)|只(?:保留|存|保存|写|起草).{0,3}草稿|\b(?:do not send|don.t send|draft only)\b", re.I)
 _SEND = re.compile(r"发送|发布|提交|确认回复|\b(?:send|submit|publish|post)\b",re.I)
 _TRIM = " \t\r\n,，。.!！?？;；、"
-# requests that take reading and judging, or run over many items: the cloud model's kind of work
-_DEPTH = re.compile(
-    r"总结|概括|归纳|摘要|比较|对比|整理|提取|翻译|根据|按照|参照|分析|统计|汇总|排序|筛选|挑(?:出|选)|"
-    r"最(?:便宜|贵|新|旧|高|低|大|小|多|少|近|早|晚|热门|好)的?|每(?:一)?[个行条项封张篇页]|所有|全部|依次|逐(?:个|一|条)|"
-    r"填(?:写|表|入|好)|回复|起草|写(?:一)?[篇段封份个首]|改写|润色|画(?:一)?[个只张幅条朵]|"
-    r"全?都(?:加|改|换|删|移|设|去|放|存|关|打开)|批量|"
-    r"\b(?:summari[sz]e|compare|translate|extract|fill|reply|draft|each|every|all|draw)\b", re.I)
-# a local model saying it cannot: the moment to hand the task up, before the person is told so
-_GIVE_UP = re.compile(r"找不到|没找到|没有找到|未找到|无法|不能|做不到|看不到|看不见|不知道|不确定|不清楚|缺少|"
-                      r"\b(?:cannot|can't|unable|not found|no such|missing|don't know)\b", re.I)
 # keys a person might press; mouse buttons included, our own injections are filtered by time
 _WATCH = [0x01, 0x02, 0x04] + list(range(0x08, 0x5E)) + list(range(0x60, 0x88)) + list(range(0xBA, 0xE0))
 
@@ -73,9 +63,10 @@ class Agent(threading.Thread):
         self.busy = False
         self.input = Input()
         self.launcher = Launcher(DATA)
-        self.answers = Answers(cfg, emit)
-        self._build_brain()
-        self._rebuild = False              # the brain setting changed; swap it once no task is running
+        self._codex = CodexRuntime(cfg)
+        self._refresh_lock = threading.Lock()
+        self.brain = CodexBrain(self._codex, system_prompt(cfg.vision != "off", cfg.ignore_chatter))
+        self.answers = Answers(cfg, emit, self._codex)
         self._from_model = False           # the command being run was written by a model, not matched from the person's words
         self._in_pause = False             # the agent thread is standing still, waiting for "go on"
         self._waiting_model = False        # a model's reply is being waited for; no command is running
@@ -85,11 +76,7 @@ class Agent(threading.Thread):
         self._history: list[dict] = []     # the last few tasks: what was asked, what was run, where
         self._typed = ""                   # what this task typed last, and into which window
         self._typed_in = 0
-        self._last_cloud = False           # the task that finished last was done by the cloud model
-        self._last_front = ""              # the program that was in front when it finished
-        self._cloud_at: dict[str, float] = {}      # program -> when the cloud model last worked in it
         self._pre: tuple[str, int, str] = ("", 0, "")     # what the window in front listed before the running task
-        self._hard = False                 # this task gets a thinking phase on every step
         self._taskbar_task = False
         self._view: dict | None = None     # geometry of the last picture shown to the model
         self._want_see = False
@@ -139,70 +126,50 @@ class Agent(threading.Thread):
         self._t0 = 0.0
         self.apply_speed()
 
-    def _build_brain(self) -> None:
-        """Both brains are built (building one costs nothing); `_use` puts one in charge."""
-        cfg = self.cfg
-        env = load_env()
-        self.local_brain = Brain(cfg.ollama_host, cfg.model, cfg.num_ctx, vision=cfg.vision != "off",
-                                 think=cfg.think == "on", ignore_chatter=cfg.ignore_chatter)
-        self.cloud_brain = None
-        if cfg.brain == "cloud" or (cfg.brain == "auto" and env.get("LD_CLOUD_KEY") and env.get("LD_CLOUD_BASE")):
-            self.cloud_brain = CloudBrain(env.get("LD_CLOUD_BASE", ""), env.get("LD_CLOUD_KEY", ""), cfg.cloud_model,
-                                          vision=cfg.cloud_vision != "off", effort=cfg.cloud_effort,
-                                          ignore_chatter=cfg.ignore_chatter)
-        pool = self.cloud_brain.client if self.cloud_brain else None
-        self.answers.configure(env.get("LD_CLOUD_BASE", ""), env.get("LD_CLOUD_KEY", ""),
-                               client=pool, google_key=env.get("GEMINI_API_KEY", ""))
-        self.picture_brain = None
-        if self.cloud_brain and cfg.cloud_picture_model and cfg.cloud_picture_model != cfg.cloud_model:
-            self.picture_brain = CloudBrain(self.cloud_brain.base, self.cloud_brain.key, cfg.cloud_picture_model,
-                                            vision=True, effort=cfg.cloud_effort, ignore_chatter=cfg.ignore_chatter, client=pool)
-        self.long_brain = None
-        if self.cloud_brain is not None and cfg.cloud_model_long and cfg.cloud_model_long != cfg.cloud_model:
-            self.long_brain = CloudBrain(env.get("LD_CLOUD_BASE", ""), env.get("LD_CLOUD_KEY", ""), cfg.cloud_model_long,
-                                         vision=cfg.cloud_vision != "off", effort=cfg.cloud_effort,
-                                         ignore_chatter=cfg.ignore_chatter, client=pool)
-        self._used_cloud = False
-        self._budget = cfg.max_steps
-        self._use("cloud" if cfg.brain == "cloud" else "local")
+    @property
+    def models(self) -> tuple[str, ...]:
+        return self._codex.models
 
-    def _use(self, which: str) -> None:
-        """Put the local or the cloud brain in charge of the next model call."""
-        cfg = self.cfg
-        if which == "cloud" and self.cloud_brain is not None:
-            self.cloud, self.brain = True, self.cloud_brain
-            self.vision_mode, self.vision_coords, self.vision_edge = cfg.cloud_vision, "pixel", cfg.cloud_vision_max_edge
-            self.ctx_tokens = 60000          # the listing of a busy screen is a few thousand; no need to trim early
-            self._used_cloud = True
-        else:
-            self.cloud, self.brain = False, self.local_brain
-            self.vision_mode, self.vision_coords, self.vision_edge = cfg.vision, cfg.vision_coords, cfg.vision_max_edge
-            self.ctx_tokens = cfg.num_ctx
-
-    def _can_shift(self) -> bool:
-        """May it hand a task from the local model up to the cloud one by itself?"""
-        if not (self.cfg.brain == "auto" and self.cfg.self_adjust and not self.cloud
-                and self.cloud_brain is not None and self.cloud_brain.available()):
+    def select_model(self, model: str) -> bool:
+        """Only a menu click or a literal user request can select a model."""
+        if model not in self.models:
+            self.emit({"type": "error", "text": "模型不在 Codex 列表中，请在托盘刷新。"})
             return False
-        # a chat or mail window shows other people's words: it does not leave this PC unless the person
-        # has chosen the cloud model themselves
-        fg = user32.GetForegroundWindow() or 0
-        return not (fg and P.process_name(P.window_pid(fg)).lower() in CHAT_APPS)
-
-    def _grounded(self, said: str, task: str) -> bool:
-        """Are the figures in an answer on the screen (or in the request) exactly as quoted? Versions,
-        times, sizes and long numbers are checked; small whole numbers may be counts it worked out."""
-        snap = self.snap
-        if snap is None:
-            return True
-        corpus = " ".join(f"{e.name} {e.value or ''}" for e in snap.elements) + " " + task + " " + " ".join(t for _, t in self._told)
-        if snap.hwnd and self._reading:
-            corpus += " " + " ".join(self.per.below_the_fold(snap.hwnd))
-        corpus = corpus.replace(",", "").replace("，", "")
-        for tok in re.findall(r"\d+(?:[.:]\d+)+|\d{4,}", said.replace(",", "")):
-            if not re.search(r"(?<![\d.:])" + re.escape(tok) + r"(?![\d]|[.:]\d)", corpus):
+        if model != self.cfg.codex_model:
+            previous = self.cfg.codex_model
+            self.stop()
+            self.answers.cancel(clear=True)
+            self.answers.scenes.listening(False)
+            self._heard = None
+            self.cfg.codex_model = model
+            try:
+                self.cfg.save()
+            except OSError:
+                self.cfg.codex_model = previous
+                self.emit({"type": "error", "text": "无法保存模型，仍使用原来的选择。"})
                 return False
+        self.emit({"type": "setting", "changes": {"codex_model": model}, "text": self.cfg.model_label})
         return True
+
+    def refresh_models(self, notify=False) -> None:
+        if self.cfg.codex_paused or not self._refresh_lock.acquire(blocking=False):
+            return
+
+        def worker():
+            try:
+                models = self._codex.refresh()
+                if self.cfg.codex_model not in models:
+                    raise CodexError("当前模型不在 Codex 列表中，请在菜单里另选一个。")
+                if notify:
+                    self.emit({"type": "setting", "text": f"已刷新，{len(models)} 个 Codex 模型可选"})
+            except Exception as exc:
+                if not self.cfg.codex_paused and not self._quit.is_set():
+                    self.emit({"type": "error", "text": str(exc) if isinstance(exc, CodexError)
+                               else "无法加载 Codex 模型，请检查登录后刷新。"})
+            finally:
+                self._refresh_lock.release()
+
+        threading.Thread(target=worker, daemon=True, name="codex-models").start()
 
     @staticmethod
     def _blob(snap) -> str:
@@ -237,35 +204,6 @@ class Agent(threading.Thread):
         self.snap, self._dirty = snap, False
         self.emit({"type": "log", "text": f"rollback by looking: {n} undo"})
         return True
-
-    def _thin(self) -> bool:
-        snap = self.snap
-        return bool(snap and snap.hwnd) and sum(1 for e in snap.elements if e.kind != "text" and not e.zone) < 4
-
-    def _shift(self, why: str) -> None:
-        self._use("cloud")
-        if self.long_brain is not None:
-            self.brain = self.long_brain           # it only goes up for hard things: the stronger of the two cloud models
-        self._budget = max(self._budget, 2 * self.cfg.max_steps)      # and room to finish
-        self.emit({"type": "gear", "to": "cloud", "why": why, "model": self.brain.model})
-
-    def _pick_brain(self, ask: str) -> None:
-        """At the start of the part of a task that needs a model: which one. No model is asked, so it costs nothing."""
-        if self.cfg.brain == "cloud":
-            # A previous long request may have selected long_brain. Re-evaluate every task.
-            self._use("cloud")
-            return
-        if self.cfg.brain != "auto":
-            return
-        self._use("local")
-        if not self._can_shift():
-            return
-        if len(split_clauses(ask)) >= 3 or len(ask) >= 40 or len(re.findall(r"[，,；;。]", ask)) >= 3:
-            self._shift("long")                    # three steps or more left over after the shortcuts, or a long sentence
-        elif _DEPTH.search(ask):
-            self._shift("judgement")               # reading, comparing, writing, or one thing done to many
-        elif self._thin() and self.cfg.vision == "off":
-            self._shift("eyes")                    # the window lists nothing to press; it has to be looked at
 
     def _save_as(self, path: str) -> str:
         """Save the document in front under `path`: open the Save As dialog with the key the program
@@ -378,10 +316,11 @@ class Agent(threading.Thread):
 
     def _apply(self, changes: dict, literal: bool, title: str) -> str:
         cfg = self.cfg
-        changes = {k: v for k, v in changes.items() if hasattr(cfg, k) and getattr(cfg, k) != v}
-        widen = {"review": lambda v: v == "timed", "review_seconds": lambda v: True, "brain": lambda v: v != "local",
-                 "cloud_vision": lambda v: v != "off", "ollama_host": lambda v: True, "stt_python": lambda v: True,
-                 "self_adjust": lambda v: bool(v)}
+        changes = {k: v for k, v in changes.items()
+                   if (k in selfset.KNOBS or k == "scene_seconds") and getattr(cfg, k) != v}
+        widen = {"review": lambda v: v == "timed", "review_seconds": lambda v: True,
+                 "vision": lambda v: v != "off", "stt_python": lambda v: True,
+                 "codex_paused": lambda v: not v}
         risky = [k for k in changes if k in selfset.SENSITIVE and widen[k](changes[k])]
         if risky and not literal:
             # the model thought of this, the person did not say it in so many words: ask
@@ -393,44 +332,18 @@ class Agent(threading.Thread):
         if changes:
             cfg.save()
         self.apply_speed()
-        if "gemini_answers" in changes:
+        if {"vision", "codex_paused", "ignore_chatter"} & changes.keys():
             self.answers.cancel(clear=True)
-            self.answers.warm_google()
-        if {"brain", "cloud_model", "cloud_model_long", "cloud_effort", "cloud_vision", "vision", "model",
-            "ollama_host", "num_ctx", "ignore_chatter", "cloud_picture_model", "cloud_answer_model",
-            "direct_answers", "cloud_answer_fallback"} & set(changes):
-            self.switch_brain()                   # takes effect before the next task
+            self.brain.system = system_prompt(cfg.vision != "off", cfg.ignore_chatter)
+            if cfg.codex_paused or cfg.vision == "off":
+                self.stop()
+                self.answers.scenes.listening(False)
+            if changes.get("codex_paused") is False:
+                self.refresh_models()
         said = "，".join(selfset.label(k, v) for k, v in changes.items())
         text = (f"{title}：{said}" if title and said else title or said) or "已经是这样了"
         self.emit({"type": "setting", "changes": changes, "text": text})
         return "ok"
-
-    def switch_brain(self) -> None:
-        """Called from the menu after `cfg.brain` changed. Takes effect before the next task."""
-        self.answers.cancel(clear=True)
-        if self.cfg.brain != "cloud" or self.cfg.cloud_vision == "off":
-            self.answers.scenes.listening(False)
-        self._rebuild = True
-
-    def _warm_brain(self) -> None:
-        self.answers.warm_google()
-        if self.cloud and self.brain.available():
-            threading.Thread(target=self.brain.warm, daemon=True, name="cloud-warmup").start()
-            return
-        if self.brain.available():
-            self.emit({"type": "log", "text": f"loading {self.brain.model}…"})
-            try:
-                secs = self.brain.warm()
-                self.emit({"type": "log", "text": f"model ready in {secs:.1f}s"})
-            except Exception as e:  # noqa: BLE001
-                self.emit({"type": "error", "text": f"model warm-up failed: {e}"})
-        elif self.cloud:
-            self.emit({"type": "error", "text": "cloud model: no LD_CLOUD_KEY / LD_CLOUD_BASE in .env"})
-        else:
-            self.emit({"type": "error", "text": f"Ollama model '{self.cfg.model}' not reachable at {self.cfg.ollama_host}"})
-        if self.cfg.brain == "auto":
-            ok = self.cloud_brain is not None and self.cloud_brain.available()
-            self.emit({"type": "log", "text": "auto: local first, cloud when needed" if ok else "auto: no cloud key in .env, local only"})
 
     def apply_speed(self) -> None:
         self.glide, self.pause, self.input.typing_delay, self.glide_next, self.pause_next = self.cfg.speeds
@@ -489,8 +402,16 @@ class Agent(threading.Thread):
             self.inbox.put(("rollback", t))
             return
         if re.fullmatch(r"(?:你|咱们|我们)?(?:现在|当前)?(?:你)?(?:正?在)?(?:用的?是?|使用的?是?|跑的?是?|是)?(?:什么|哪个|哪一个|啥)模型(?:啊|呀|呢)?|what model are you(?: using)?", t, re.I):
-            self.emit({"type":"say","text":"，".join(f"{label}用 {name}" for label,name in self.cfg.model_routes())+"。"})
+            self.emit({"type": "say", "text": self.cfg.model_label + "。"})
             return
+        choice = re.fullmatch(r"(?:请|帮我)?(?:把)?(?:Codex\s*)?(?:模型)?(?:切换到?|切到|换成|改用|换到)\s*([\w. -]+)", t, re.I)
+        if choice:
+            name = choice[1].strip().casefold()
+            aliases = {"terra": "gpt-6.1-terra", "astra": "gpt-6.3-astra"}
+            model = next((m for m in self.models if name in (m.casefold(), model_name(m).casefold())), None)
+            if model or name in aliases or name.startswith("gpt-"):
+                self.select_model(model or aliases.get(name, name))
+                return
         replay = self.answers.recall(t)
         if replay:
             self.emit({"type": "say", "text": replay})
@@ -739,6 +660,7 @@ class Agent(threading.Thread):
         self.answers.cancel(clear=True)
         self._quit.set()
         self.stop()
+        self._codex.close()
 
     # ------------------------------------------------------------------ thread
     def run(self) -> None:
@@ -750,14 +672,10 @@ class Agent(threading.Thread):
                              front=lambda: (Front(self.snap.process, self.snap.title, P.window_class(self.snap.hwnd))
                                             if self.snap and self.snap.hwnd else Front()),
                              find_item=self._find_item, settings=lambda: self.cfg)
-        self._warm_brain()
+        self.refresh_models()
         self._set_state("listening")
         self.emit({"type": "ready"})
         while not self._quit.is_set():
-            if self._rebuild:
-                self._rebuild = False
-                self._build_brain()
-                self._warm_brain()
             # Claim work atomically with clearing the previous cancellation. A stop
             # after dequeue can no longer be lost just before _run_task starts.
             with self._lock:
@@ -793,7 +711,7 @@ class Agent(threading.Thread):
                 if undo is None and (self._journal or self._stop_evt.is_set()):
                     typed = [cell.strip() for op, body, _ in self._journal if op == "type" for cell in re.split(r"[\t\n]", body)]
                     self._history = (self._history + [{"text": text, "journal": list(self._journal), "hwnd": self._fg_mark,
-                                                       "cloud": self._used_cloud, "pre": self._pre,
+                                                       "pre": self._pre,
                                                        "tokens": [c for c in typed if len(c) >= 2]}])[-6:]
                 self._last_task, self._last_done_at = (f"{prior}；{text}" if prior else text), time.monotonic()
                 with self._lock:
@@ -886,8 +804,8 @@ class Agent(threading.Thread):
         # a window that lists next to nothing (a game, a canvas, a self-drawn app), or an explicit
         # `see`: read the text off the whole screen so there is something to act on
         thin = sum(1 for e in snap.elements if e.kind != "text" and not e.zone) < 4
-        pictured = self.vision_mode != "off" and (self.vision_mode == "always" or thin or self._want_see)
-        if (thin or self._want_see) and not (self.cloud and pictured):
+        pictured = self.cfg.vision != "off" and (self.cfg.vision == "always" or thin or self._want_see)
+        if (thin or self._want_see) and not pictured:
             self.per.add_screen_text(snap)
         text = (note + "\n" if note else "") + self._context(task, snap, extra)
         if self._reading and snap.hwnd:
@@ -897,16 +815,14 @@ class Agent(threading.Thread):
                          + "\n".join(more))
         msg: dict = {"role": "user", "content": text}
         self._view = None
-        mode = self.vision_mode
-        if mode != "off" and (mode == "always" or thin or self._want_see):
+        if pictured:
             # the window in front by default; the whole screen when the model asked to `see`,
             # or when there is no usable window at all
             whole = self._want_see or not snap.hwnd
-            shot = self.per.screenshot(0 if whole else snap.hwnd, self.vision_edge, jpeg=self.cloud)
+            shot = self.per.screenshot(0 if whole else snap.hwnd, self.cfg.vision_max_edge, jpeg=True)
             if shot:
                 self._view = shot
-                norm = self.vision_coords == "norm1000"
-                mx, my = (1000, 1000) if norm else (shot["w"], shot["h"])
+                mx, my = shot["w"], shot["h"]
                 msg["images"] = [shot["b64"]]
                 msg["image_mime"] = shot["mime"]
                 what = "the whole screen" if whole else "the window in front"
@@ -920,10 +836,7 @@ class Agent(threading.Thread):
         v = self._view
         if not v:
             return None
-        if self.vision_coords == "norm1000":
-            fx, fy = x / 1000.0, y / 1000.0
-        else:
-            fx, fy = x / v["w"], y / v["h"]
+        fx, fy = x / v["w"], y / v["h"]
         if not (-0.02 <= fx <= 1.02 and -0.02 <= fy <= 1.02):
             return None
         fx, fy = min(max(fx, 0.0), 1.0), min(max(fy, 0.0), 1.0)
@@ -932,13 +845,11 @@ class Agent(threading.Thread):
     def _trim(self, messages: list[dict]) -> None:
         for m in messages[:-1]:
             m.pop("images", None)      # only the newest picture stays in the conversation
-        if self.cloud:
-            # every token sent adds to the wait for the first token (measured about a quarter of a
-            # second per thousand), and nothing is cached on the relay: keep the two newest screens
-            screens = [m for m in messages if m["role"] == "user" and "Elements:\n" in m["content"]]
-            for m in screens[:-2]:
-                m["content"] = m["content"].split("Elements:\n")[0] + "Elements: (older screen omitted)"
-        budget = int((self.ctx_tokens - 1500) * 1.6)  # rough characters that fit
+        # Only keep full element listings for the two most recent screens.
+        screens = [m for m in messages if m["role"] == "user" and "Elements:\n" in m["content"]]
+        for m in screens[:-2]:
+            m["content"] = m["content"].split("Elements:\n")[0] + "Elements: (older screen omitted)"
+        budget = int((60000 - 1500) * 1.6)  # rough character budget
         def size() -> int:
             return sum(len(m["content"]) for m in messages)
         i = 0
@@ -1680,14 +1591,12 @@ class Agent(threading.Thread):
         self._fg_mark = 0
         self._baseline()
         self._set_state("working")
-        self._hard = self.cfg.think == "on"
         self._from_model = False
-        self._used_cloud = self.cloud
         self._guide_only = guide_only(text) and undo is None
         self._draft_only = bool(_DRAFT_ONLY.search(text)) and undo is None
         hazard = RISKY.search(text)
         self._risk = hazard.group(0) if hazard else ""
-        self._want_see = (self.cloud and self.vision_mode != "off"
+        self._want_see = (self.cfg.vision != "off"
                           and (self._guide_only or visual_action(text)))
         self._reading = bool(re.search(r"什么|哪|谁|几|多少|怎么样|是否|是不是|有没有|吗|呢|[?？]|告诉我|读一下|念一下|看看|看一下|查一下|"
                                        r"\b(?:what|which|who|when|where|how|tell me|read)\b", text, re.I))
@@ -1740,7 +1649,6 @@ class Agent(threading.Thread):
                                  "Undo exactly that and nothing else: `key ctrl+z` once for each change it made, then `look` and check "
                                  "that what it added is gone and the rest is as before; press `key ctrl+z` again if some of it is still "
                                  "there, `key ctrl+y` if you went too far. Then say 已回退上一步 with the `say` command, and `done`.")
-                    self._last_cloud = True        # counting undo steps by looking is work for the stronger model
         elif self._guide_only:
             e = guide_target(text, self.snap.elements)
             if e is not None:
@@ -1801,15 +1709,7 @@ class Agent(threading.Thread):
                 self._settle(1.0)                  # the page it was sent to has to arrive first
         total = (time.perf_counter() - self._t0) * 1000
         self._from_model = False
-        brain = "cloud" if self._used_cloud else "local"
-        self._last_cloud = self._used_cloud
-        fg_end = user32.GetForegroundWindow() or 0
-        self._last_front = P.process_name(P.window_pid(fg_end)).lower() if fg_end else ""
-        if self._used_cloud and self._last_front:
-            self._cloud_at[self._last_front] = time.monotonic()
-        if self.cfg.brain == "auto":
-            self._use("local")                     # the next task starts in the fast gear again
-        self.emit({"type": "task_done", "path": path, "outcome": outcome, "steps": steps, "brain": brain,
+        self.emit({"type": "task_done", "path": path, "outcome": outcome, "steps": steps,
                    "ms": round(total), "first_action_ms": round(self._first_action_ms or total),
                    **{f"ms_{k}": round(v * 1000) for k, v in self._clock.items()}})
 
@@ -1841,16 +1741,9 @@ class Agent(threading.Thread):
         with self._lock:                   # anything said while the shortcuts were running
             extra0, self._additions = self._additions, []
         self._budget = self.cfg.max_steps
-        self._pick_brain(rest or text)
-        fg_now = user32.GetForegroundWindow() or 0
-        here = P.process_name(P.window_pid(fg_now)).lower() if fg_now else ""
-        warm = time.monotonic() - self._cloud_at.get(here, -1e9) < 300
-        if self._can_shift() and ((prior and self._last_cloud) or warm):
-            self._shift("follow")                  # the cloud model has been working in this program: same hands
-        if self.cfg.brain == "cloud" and self.long_brain is not None and (
-                len(split_clauses(rest or text)) >= 3 or len(rest or text) >= 40 or self._risk or prior
-                or re.search(r"两列|三列|表头|第[一二三四五六七八九十0-9]+行|跨应用|只保存草稿", rest or text)):
-            self.brain = self.long_brain
+        if self.cfg.codex_paused:
+            self.emit({"type": "say", "text": "Codex 已暂停，可说“恢复 Codex”。"})
+            return "fail"
         if self._guide_only:
             note += " Guide only. Use point, or tap once to indicate the spot on the attached image. No actions."
             self._budget = min(2, self._budget)
@@ -1860,11 +1753,6 @@ class Agent(threading.Thread):
         last_batch = None
         repeats = 0
         blanks = 0
-        strikes = 0                        # steps that went wrong so far
-        unread = False                     # an answer of the local model has been sent back once for a misread number
-        trouble = False                    # the last step went wrong: think before the next one
-        handed = "Another, smaller model wrote the replies above and did not get the task done. Look at what is on the screen now and finish the task yourself."
-        primary = self.brain
         while self._steps < self._budget:
             self._steps += 1
             self._approved = False
@@ -1876,15 +1764,8 @@ class Agent(threading.Thread):
             if self._stop_evt.is_set():
                 return "stopped"
             pictured = bool(messages[-1].get("images"))
-            if self.cfg.brain == "cloud":
-                self.brain = self.picture_brain if pictured and self.picture_brain else primary
-            self.emit({"type": "thinking", "cloud": self.cloud, "step": self._steps,
-                       "long_model": int(self.brain is self.long_brain),
-                       "picture_model": int(self.brain is self.picture_brain), "picture": int(pictured)})
-            think = self._hard or (trouble and self.cfg.think != "off")
-            gen = (self.brain.live(messages, think=think,
-                                   cancelled=lambda: self._stop_evt.is_set() or self._preempt)
-                   if self.cloud else self.brain.stream(messages, think=think))
+            self.emit({"type": "thinking", "step": self._steps, "picture": int(pictured)})
+            gen = self.brain.live(messages, cancelled=lambda: self._stop_evt.is_set() or self._preempt)
             waited = time.perf_counter()
             dropped: list[str] = []
             self._waiting_since = time.monotonic()
@@ -1897,18 +1778,6 @@ class Agent(threading.Thread):
                     if c is None and line.strip():
                         dropped.append(line.strip()[:50])
                     if c is not None:
-                        if c.op == "say" and (_GIVE_UP.search(c.text) or re.search(r"[?？]\s*$|请问|哪一个|哪个", c.text)) and self._can_shift():
-                            outcome = "shift"      # the local model is about to say it cannot: let the other one try first
-                            break
-                        if c.op == "say" and not self.cloud and not unread and not self._grounded(c.text, text):
-                            # it quotes a figure that is not on the screen as written (seen: 3.12.10 read out as 3.12.1)
-                            unread = True
-                            if self._can_shift():
-                                outcome = "shift"
-                            else:
-                                outcome = "stale"
-                                self._note = "A number in your answer is not on the screen as you wrote it. Copy numbers exactly, digit by digit."
-                            break
                         lines.append(str(c))
                         res = self._execute(c)
                         if res != "ok":
@@ -1923,13 +1792,6 @@ class Agent(threading.Thread):
             except Exception as e:  # noqa: BLE001
                 if self._stop_evt.is_set():
                     return "stopped"
-                if self.cloud and self.cfg.brain == "auto" and not self._preempt:
-                    # the relay is down or slow: carry on with the model on this PC
-                    self.emit({"type": "log", "text": f"cloud model error, back to local: {e}"})
-                    self._use("local")
-                    self.emit({"type": "gear", "to": "local", "why": "cloud_down"})
-                    self._hard = True
-                    continue
                 if not self._preempt:              # a correction closes the stream on purpose
                     self.emit({"type": "error", "text": f"model error: {e}"})
                     return "fail"
@@ -1951,20 +1813,12 @@ class Agent(threading.Thread):
                 self._preempt = False
                 self._note = "You were interrupted; the rest of your last reply was not run."
                 lines = lines or ["look"]
-            if outcome == "shift":
-                self._shift("gave_up")
-                self._note = handed
-                lines = lines or ["look"]
             if lines and not outcome and not self._additions and all(line.startswith(("say ", "point ")) for line in lines):
                 return "done"  # a complete answer without a trailing done doesn't need another round-trip
             if not lines:
-                # a cloud relay now and then answers with nothing, or with text that is no command
-                # at all; the same request usually works the second time
+                # Retry unparseable text once, without switching models.
                 blanks += 1
-                if self.cloud and blanks <= 1 and not self._stop_evt.is_set():
-                    continue
-                if self._can_shift():
-                    self._shift("blank")
+                if blanks <= 1 and not self._stop_evt.is_set():
                     continue
                 self.emit({"type": "say", "text": "没听明白，换个说法试试"})
                 return "fail"
@@ -1976,23 +1830,13 @@ class Agent(threading.Thread):
             repeats = repeats + 1 if circling else 0
             recent = (recent + [batch])[-12:]
             last_batch = batch
-            trouble = outcome in ("stale", "fail") or repeats > 0
-            strikes += 1 if trouble else 0
-            if self._can_shift() and (strikes >= 2 or repeats >= 2 or self._steps >= 8):
-                # twice wrong, going in circles, or eight steps in: out of the local model's depth
-                self._shift("stuck" if strikes >= 2 or repeats >= 2 else "long")
-                self._note = (self._note + " " if self._note else "") + handed
-                repeats, strikes, last_batch, trouble, recent = 0, 0, None, False, []
-            if repeats >= 2 or (self.cloud and repeats and batch in ("see", "look") and not self._additions):
+            if repeats >= 2 or (repeats and batch in ("see", "look") and not self._additions):
                 self.emit({"type": "say", "text": "卡住了，先停在这里"})
                 return "fail"
             if self._dirty and not self._settled:
                 self._settle()
             self.snap = self._snapshot()
             self._dirty = False
-            if self._can_shift() and self._thin() and self.cfg.vision == "off":
-                self._shift("eyes")                # it has walked into a window that lists nothing to press
-                self._note = (self._note + " " if self._note else "") + handed
             with self._lock:
                 extra, self._additions = self._additions, []
             messages.append({"role": "assistant", "content": batch})

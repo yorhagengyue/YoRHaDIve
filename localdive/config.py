@@ -2,29 +2,31 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+import os
+import re
+import tempfile
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT / "data"
-GEMINI_ANSWER_MODEL = "gemini-3.1-flash-lite"
+DEFAULT_MODEL = "gpt-6.3-astra"
+EFFORT = "low"
+MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}")
 
 
-def load_env() -> dict[str, str]:
-    """Secrets live in `.env` next to the project and nowhere else. Returns what the file holds;
-    variables already set in the environment win."""
-    import os
-    found: dict[str, str] = {}
+def write_json(path: Path, data) -> None:
+    """Keep concurrent readers (including the desktop switch) off partial files."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = tempfile.NamedTemporaryFile(dir=path.parent, delete=False, encoding="utf-8", mode="w")
     try:
-        for line in (ROOT / ".env").read_text("utf-8").splitlines():
-            line = line.strip()
-            if not line or line.startswith("#") or "=" not in line:
-                continue
-            k, v = line.split("=", 1)
-            found[k.strip()] = os.environ.get(k.strip(), v.strip().strip('"').strip("'"))
-    except OSError:
-        pass
-    return found
+        with tmp:
+            json.dump(data, tmp, ensure_ascii=False, indent=2)
+            tmp.write("\n")
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
 
 # (pointer glide seconds, pause after an action, seconds between typed chunks,
 #  glide and pause for the second and later clicks of a run in the same window)
@@ -37,43 +39,22 @@ ACTION_SPEEDS = {
 
 @dataclass
 class Config:
-    # brain
-    ollama_host: str = "http://127.0.0.1:11434"
-    model: str = "gemma4:12b-it-q4_K_M"
-    # auto = answer straight away, and think first only on a step that follows one that went wrong.
-    # Measured on the 21 cases: off 19 right at 0.31 s, on 18 right at 1.4 s. On a real six-step task
-    # thinking on every step took 25 s, none 11 s, with the same result.
-    think: str = "auto"               # auto | on | off
-    num_ctx: int = 8192
+    # One Codex model for conversation, visual questions and desktop plans.
+    codex_model: str = DEFAULT_MODEL
+    codex_exe: str = ""               # optional absolute path for Explorer launches
+    codex_paused: bool = False        # privacy switch, never redirects a request
     max_steps: int = 20
-    # which model does the thinking: local (Ollama on this PC), cloud (the relay in .env), or auto:
-    # local for what it does well, cloud when the request is long, asks for reading and judging, needs
-    # eyes, or the local model has got stuck twice
-    brain: str = "auto"
-    self_adjust: bool = True          # it may shift gear by itself in the middle of a task
-    cloud_model: str = "qwen3.8-flash"
-    cloud_model_long: str = "qwen4-max"   # for requests with many steps; empty = the same model as above
-    cloud_answer_model: str = ""       # empty: follow cloud_model
-    cloud_answer_fallback: str = ""   # one retry on an empty or unavailable answer service
-    cloud_picture_model: str = ""      # coordinate model for plans with a screenshot
-    direct_answers: bool = False      # independent, non-executing question channel in cloud mode
-    gemini_answers: bool = False      # opt-in Google API for questions only, local transcription
     answer_edge: int = 1440
-    scene_seconds: int = 0            # optional memory-only history, wiped when listening stops
-    cloud_effort: str = "low"         # Claude models only: how hard to think before answering
-    cloud_vision: str = "auto"        # cloud models read pictures well, so they get one when the listing is thin
-    cloud_vision_max_edge: int = 2560
-    # eyes: UI Automation always; pictures only for models that can see
-    vision: str = "off"               # off | auto (when the listing is thin or the model asks) | always
-    vision_coords: str = "pixel"      # pixel = picture pixels, norm1000 = 0..1000 on both axes
-    vision_max_edge: int = 1280
+    scene_seconds: int = 12           # local RAM only, cleared when listening stops
+    vision: str = "auto"             # off | auto | always
+    vision_max_edge: int = 1600
     # ears
-    stt_python: str = r"D:\AI\whisper-env\Scripts\python.exe"
-    stt_model: str = "large-v3-turbo"
+    stt_python: str = str(ROOT / ".venv-stt" / "Scripts" / "python.exe")
+    stt_model: str = str(DATA / "sensevoice" / "model.int8.onnx")
     stt_device: str = "cuda"
     stt_language: str = "zh"          # "" lets Whisper detect per utterance
     stt_hotwords: str = "停, 等一下, 继续, 取消, 确认, Chrome, Edge, 微信, 记事本, 计算器, 标签页, Ctrl, Enter"
-    adaptive_endpoint: bool = False   # react sooner to stops and complete questions
+    adaptive_endpoint: bool = True   # react sooner to stops and complete questions
     silence_ms: int = 450
     mic_device: str = ""              # empty = system default
     # hands
@@ -82,10 +63,10 @@ class Config:
     review: str = "ask"               # ask = wait for a yes; timed = proceed after review_seconds
     review_seconds: float = 4.0
     # keys
-    hotkey_open: str = "ctrl+space"
-    hotkey_mode: str = "ctrl+d"
+    hotkey_open: str = "ctrl+alt+shift+l"
+    hotkey_mode: str = "ctrl+alt+shift+d"
     start_listening: bool = True
-    ignore_chatter: bool = True       # spoken words that are no request (small talk, other people) are ignored
+    ignore_chatter: bool = False      # treat unclassified speech as addressed to the assistant
     # looks
     text_scale: float = 1.0           # 0.8 .. 1.6
     glass: str = "standard"           # clear | standard | frosted
@@ -97,36 +78,40 @@ class Config:
 
     @classmethod
     def load(cls) -> "Config":
-        cfg = cls()
-        path = ROOT / "config.json"
-        if path.exists():
-            try:
-                for k, v in json.loads(path.read_text("utf-8")).items():
-                    if hasattr(cfg, k):
-                        setattr(cfg, k, v)
-            except (OSError, ValueError):
-                pass
-        return cfg
+        try:
+            raw = json.loads((ROOT / "config.json").read_text("utf-8-sig"))
+        except (OSError, ValueError):
+            return cls()
+        if not isinstance(raw, dict):
+            return cls()
+        # One-way migration. Keep a prior Codex selection and explicit privacy
+        # restrictions. Never reinterpret a different provider's model as Codex.
+        if raw.get("cloud_provider") == "codex":
+            raw.setdefault("codex_model", raw.get("cloud_model", DEFAULT_MODEL))
+        if raw.get("brain") in ("local", "auto"):
+            raw.setdefault("codex_paused", True)
+        for key in ("vision", "vision_max_edge"):
+            if "cloud_" + key in raw:
+                raw[key] = raw["cloud_" + key]
+        if not isinstance(raw.get("codex_model"), str) or not MODEL_ID.fullmatch(raw["codex_model"]):
+            raw.pop("codex_model", None)
+        valid = {f.name for f in fields(cls)}
+        presets = raw.get("presets")
+        if not isinstance(presets, dict):
+            raw.pop("presets", None)
+        else:
+            raw["presets"] = {
+                name: {k: v for k, v in settings.items() if k in valid and not k.startswith("codex_")}
+                for name, settings in presets.items() if isinstance(settings, dict)
+            }
+        return cls(**{k: v for k, v in raw.items() if k in valid})
 
     def save(self) -> None:
-        (ROOT / "config.json").write_text(json.dumps(asdict(self), ensure_ascii=False, indent=2), "utf-8")
+        write_json(ROOT / "config.json", asdict(self))
 
-    def model_routes(self) -> list[tuple[str,str]]:
-        if self.brain == "local":
-            return [("本地模型", self.model)]
-        if self.brain == "auto":
-            return [("本地优先", self.model), ("云端接手", self.cloud_model)]
-        routes=[("常规操作", self.cloud_model), ("复杂操作", self.cloud_model_long or self.cloud_model)]
-        if self.direct_answers and self.gemini_answers:
-            routes.insert(0, ("问答 · Google 直连", GEMINI_ANSWER_MODEL))
-            routes.append(("问答备用 · 中转站", self.cloud_answer_model or self.cloud_model))
-        elif self.direct_answers:
-            routes.insert(0, ("问答", self.cloud_answer_model or self.cloud_model))
-        if self.direct_answers and not self.gemini_answers and self.cloud_answer_fallback:
-            routes.append(("问答备用", self.cloud_answer_fallback))
-        if self.cloud_vision != "off":
-            routes.append(("看图定位", self.cloud_picture_model or self.cloud_model))
-        return routes
+    @property
+    def model_label(self) -> str:
+        return f"Codex · {self.codex_model} · {EFFORT}" + ("（已暂停）" if self.codex_paused else "")
 
     @property
     def speeds(self) -> tuple[float, float, float, float, float]:

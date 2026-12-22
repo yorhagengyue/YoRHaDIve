@@ -1,18 +1,6 @@
-"""The local model: turns (what was asked + what is on screen) into command lines.
+"""Build the command-only prompt sent to the Codex desktop planner."""
 
-Output is streamed and handed back line by line so the first action can run while the
-rest is still being generated. Earlier turns stay byte-identical in the conversation, so
-Ollama reuses its prompt cache and only the new screen listing has to be read.
-"""
-from __future__ import annotations
-
-import json
-import time
-from typing import Iterator
-
-import httpx
-
-SYSTEM = """You operate a Windows PC for the user. Reply ONLY with commands, one per line, no other text.
+_TEMPLATE = """You operate a Windows PC for the user. Reply ONLY with commands, one per line, no other text.
 
 The window in front is listed one element per line, for example:
 button "Save" #12
@@ -64,7 +52,7 @@ Rules:
 - For screen questions use the latest attached picture and listing. For visual details missing from the listing, use `see`. If the user only asks what is visible, answer once or state what is not visible with `say` and `done`. Do not navigate away to find it. Never guess numbers, names or dates.
 - If the task is already complete, reply `done`. Keep `say` text short, in the user's language.
 {DIALOGUE}
-{SELF}{CLOUD}
+{SELF}{STEPS}
 
 Example
 Task: 打开记事本写一句你好
@@ -137,7 +125,6 @@ click "Send" #4
 done"""
 
 
-_TEMPLATE = SYSTEM
 VISION_COMMANDS = """tap X Y              click a point in the picture you were given (`see` gets you a picture)
 dtap X Y             double-click a point in the picture
 rtap X Y             right-click a point in the picture
@@ -145,16 +132,14 @@ swipe X1 Y1 X2 Y2    press at the first point and drag to the second
 """
 
 
-# A cloud reply costs seconds of waiting however short it is, so the number of replies is what
-# decides how long a task takes. These rules are only given to cloud models.
-CLOUD_RULES = """- Every reply costs the user seconds of waiting, so carry out as much of the task as you safely can in one reply. When your commands complete the task, end that same reply with `done`; do not `look` only to check that a click or a keystroke worked. Use `look` when what you do next depends on something that is not on the screen yet (a window, page, menu or result you still have to read).
+STEP_RULES = """- Every reply costs the user seconds of waiting, so carry out as much of the task as you safely can in one reply. When your commands complete the task, end that same reply with `done`; do not `look` only to check that a click or a keystroke worked. Use `look` when what you do next depends on something that is not on the screen yet (a window, page, menu or result you still have to read).
 - `confirm "what"` pauses until the user agrees. Write the risky command right after it in the same reply, then carry on.
 - An element is always its quoted name followed by its number, exactly as listed: click "Save" #12, point "Save" #12 "note". The second-listed of two elements with the same name is the one with the higher number.
 - When a picture is attached you may give several `tap` commands from that one picture in a row, as long as an earlier tap does not move or replace what a later one aims at.
 """
 
 
-def system_prompt(vision: bool = False, cloud: bool = False, ignore_chatter: bool = True) -> str:
+def system_prompt(vision: bool = False, ignore_chatter: bool = False) -> str:
     from .selfset import for_model
     dialogue = ("- If the words are not a request to do something on this computer and not a question about it "
                 "(small talk, someone talking to another person), reply `done` and nothing else."
@@ -164,95 +149,4 @@ def system_prompt(vision: bool = False, cloud: bool = False, ignore_chatter: boo
                 "Only operate the computer when the user requests an action.")
     return (_TEMPLATE.replace("{DIALOGUE}", dialogue).replace("{VISION}\n", VISION_COMMANDS if vision else "")
             .replace("{SELF}", for_model())
-            .replace("{CLOUD}\n", CLOUD_RULES if cloud else ""))
-
-
-SYSTEM = system_prompt(False)
-
-
-class Brain:
-    def __init__(self, host: str, model: str, num_ctx: int = 8192, vision: bool = False,
-                 think: bool = False, ignore_chatter: bool = True) -> None:
-        self.host = host.rstrip("/")
-        self.model = model
-        self.num_ctx = num_ctx
-        self.system = system_prompt(vision, ignore_chatter=ignore_chatter)
-        # a short thinking phase before the commands; costs about a second, buys accuracy on small models
-        self.think = think
-        self.budget = 1500 if think else 260
-        self.client = httpx.Client(timeout=httpx.Timeout(120.0, connect=5.0))
-        self.last_stats: dict = {}
-        self._response = None
-
-    def warm(self) -> float:
-        """Load the model into memory and prime the cache with the system prompt."""
-        t0 = time.perf_counter()
-        self.client.post(f"{self.host}/api/chat", json={
-            "model": self.model, "stream": False, "think": False, "keep_alive": "60m",
-            "messages": [{"role": "system", "content": self.system}, {"role": "user", "content": "Task: (none)"}],
-            "options": {"num_ctx": self.num_ctx, "num_predict": 1, "temperature": 0},
-        })
-        return time.perf_counter() - t0
-
-    def available(self) -> bool:
-        try:
-            tags = self.client.get(f"{self.host}/api/tags", timeout=3.0).json()
-            names = {m.get("name", "") for m in tags.get("models", [])}
-            return any(n == self.model or n.split(":")[0] == self.model for n in names)
-        except (httpx.HTTPError, ValueError):
-            return False
-
-    def stream(self, messages: list[dict], think: bool | None = None) -> Iterator[str]:
-        """Yield complete lines as they arrive. Closing the generator cancels generation.
-        `think` overrides the default for this one reply: the app thinks only on the steps that need it."""
-        t0 = time.perf_counter()
-        first = None
-        think = self.think if think is None else think
-        body = {
-            "model": self.model, "stream": True, "think": think, "keep_alive": "60m",
-            "messages": [{"role": "system", "content": self.system}, *messages],
-            "options": {"num_ctx": self.num_ctx, "num_predict": 1500 if think else 300, "temperature": 0},
-        }
-        buf = ""
-        self.last_stats = {}
-        with self.client.stream("POST", f"{self.host}/api/chat", json=body) as r:
-            self._response = r
-            try:
-                for raw in r.iter_lines():
-                    if not raw:
-                        continue
-                    d = json.loads(raw)
-                    if "error" in d:
-                        raise RuntimeError(d["error"])
-                    chunk = d.get("message", {}).get("content", "")
-                    if chunk and first is None:
-                        first = time.perf_counter() - t0
-                    buf += chunk
-                    while "\n" in buf:
-                        line, buf = buf.split("\n", 1)
-                        if line.strip():
-                            yield line.strip()
-                    if d.get("done"):
-                        self.last_stats = {
-                            "first_token_s": round(first or 0, 3),
-                            "total_s": round(time.perf_counter() - t0, 3),
-                            "prompt_tokens": d.get("prompt_eval_count"),
-                            "prompt_s": round(d.get("prompt_eval_duration", 0) / 1e9, 3),
-                            "out_tokens": d.get("eval_count"), "think": int(bool(think)),
-                        }
-                        break
-            finally:
-                self._response = None
-                if not self.last_stats:      # the caller stopped reading before the model's own totals arrived
-                    self.last_stats = {"first_token_s": round(first or 0, 3),
-                                       "total_s": round(time.perf_counter() - t0, 3), "early": 1}
-        if buf.strip():
-            yield buf.strip()
-
-    def cancel(self) -> None:
-        r = self._response
-        if r is not None:
-            try:
-                r.close()
-            except Exception:  # noqa: BLE001 - closing a stream from another thread may race
-                pass
+            .replace("{STEPS}\n", STEP_RULES))

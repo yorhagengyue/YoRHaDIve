@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0" || exit /b 1
 if not exist ".venv\Scripts\pythonw.exe" (
-  echo LocalDive environment not found.
+  echo YoRHaDIve environment not found.
   pause
   exit /b 1
 )

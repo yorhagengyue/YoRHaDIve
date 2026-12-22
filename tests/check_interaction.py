@@ -16,24 +16,22 @@ from localdive.perception import Element, Snapshot
 
 def main():
     events = []
-    with patch("localdive.agent.load_env", return_value={}):
-        a = Agent(Config(brain="cloud", ignore_chatter=False), events.append)
-    for brain in (a.local_brain, a.cloud_brain, a.long_brain):
-        assert "small talk" not in brain.system
-        assert "Only operate the computer" in brain.system
-        brain.stream = lambda *args, **kwargs: (line for line in ["done"])
+    a = Agent(Config(ignore_chatter=False), events.append)
+    assert "small talk" not in a.brain.system
+    assert "Only operate the computer" in a.brain.system
+    a.brain.live = lambda *args, **kwargs: (line for line in ["done"])
+    a.answers.ask = Mock()
     a.submit("你觉得怎么样？")
-    assert a.inbox.get_nowait() == "你觉得怎么样"
-    a.submit("取消")
+    assert a.answers.ask.call_count == 1
     assert a.inbox.empty()
     a.busy = True
+    a.state = "working"
     a.submit("为什么会这样")
-    assert a._additions == ["为什么会这样"]
-    a.state = "paused"
+    assert a.state == "paused" and not a._additions
     a.submit("今天中午吃什么")
-    assert len(a._additions) == 2 and not a._resume.is_set()
+    assert a.answers.ask.call_count == 3 and not a._resume.is_set()
     a.submit("继续")
-    assert a._resume.is_set()
+    assert a.state == "working"
     a.submit("停")
     assert not a._additions and a._stop_evt.is_set()
     a._stop_evt.clear()
@@ -58,14 +56,14 @@ def main():
     assert a._user_msg("当前窗口", a.snap)["images"]
     assert a.per.screenshot.call_args.args[0] == 42
     with patch("localdive.agent.user32.GetForegroundWindow", return_value=0):
-        for task, model in (("短问题", a.cloud_brain), ("长问题" * 15, a.long_brain), ("短问题", a.cloud_brain)):
+        for task in ("短问题", "长问题" * 15, "短问题"):
             assert a._model_loop(task) == "done"
-            assert a.brain is model
+            assert a.brain.model == a.answers.client.model == a.cfg.codex_model
     sink = SimpleNamespace(_log=None, _timings=io.StringIO())
     for event in events:
         App._write(sink, "agent", event)
     rows = [json.loads(line) for line in sink._timings.getvalue().splitlines()]
-    assert [e["long_model"] for e in rows if e["type"] == "thinking"] == [0, 1, 0]
+    assert [e["picture"] for e in rows if e["type"] == "thinking"] == [1, 1, 1]
     assert all("text" not in e and "images" not in e for e in rows)
     print("Offline interaction checks passed")
 

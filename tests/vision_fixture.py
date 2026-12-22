@@ -1,22 +1,9 @@
-"""Can a cloud model click what has no readable text: white words on coloured buttons, and bare icons?
-
-    python tests/bench_cloud_vision.py MODEL[:pixel|:norm1000] ... [--render-only]
-
-The test picture is painted off screen (no window opens). Each model gets the app's real
-system prompt, the picture, and one task per target; a hit means its `tap X Y` lands inside
-the target. Results go to data/bench_cloud_vision.json.
-"""
+"""Synthetic screen and controls used by the vision and canvas tests."""
 from __future__ import annotations
 
-import base64
-import json
-import os
 import sys
-import threading
-import time
 from pathlib import Path
 
-# no window is ever shown: the picture is painted into an image in memory
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -26,10 +13,6 @@ if __name__ == "__main__":
 from PySide6.QtCore import QRectF, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPainterPath, QPen  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
-
-from localdive.cloud import CloudBrain  # noqa: E402
-from localdive.commands import parse  # noqa: E402
-from localdive.config import load_env  # noqa: E402
 
 W, H = 1280, 820
 TILES = [("红色", "#E5484D"), ("绿色", "#30A46C"), ("蓝色", "#3E63DD"), ("黄色", "#F5B800"),
@@ -141,74 +124,7 @@ def render() -> tuple[bytes, dict[str, tuple[float, float, float, float]]]:
     p.setFont(QFont("Microsoft YaHei UI", 12))
     p.drawText(r, Qt.AlignmentFlag.AlignCenter, "重置")
     p.end()
-    path = ROOT / "data" / "vision_cloud_probe.png"
+    path = ROOT / "data" / "vision_fixture.png"
     path.parent.mkdir(exist_ok=True)
     img.save(str(path), "PNG")
     return path.read_bytes(), {k: (v.left(), v.top(), v.right(), v.bottom()) for k, v in rects.items()}
-
-
-def run(spec: str, png: bytes, rects: dict, env: dict, out: dict) -> None:
-    model, _, coords = spec.partition(":")
-    coords = coords or ("pixel" if model.startswith("claude") else "norm1000")
-    b = CloudBrain(env["LD_CLOUD_BASE"], env["LD_CLOUD_KEY"], model, vision=True, cache=False)
-    b.warm()
-    b64 = base64.b64encode(png).decode()
-    mx, my = (W, H) if coords == "pixel" else (1000, 1000)
-    hits, times, misses = 0, [], []
-    for name, (l, t, r, btm) in rects.items():
-        task = ASK.get(name, f"点击{name}")
-        text = (f'Task: {task}\nOpen apps: 画布试验台\nWindow in front: "画布试验台" (python.exe)\nElements:\n(none readable)\n'
-                f"A picture of the window in front is attached. For things that are not in the listing use "
-                f"tap X Y, with X from 0 (left) to {mx} (right) and Y from 0 (top) to {my} (bottom).")
-        t0 = time.perf_counter()
-        try:
-            lines = list(b.stream([{"role": "user", "content": text, "images": [b64]}]))
-        except Exception as e:  # noqa: BLE001
-            misses.append(f"{name}: {type(e).__name__}: {str(e)[:120]}")
-            continue
-        times.append(time.perf_counter() - t0)
-        taps = [c for c in (parse(ln) for ln in lines) if c and c.op == "tap"]
-        if not taps:
-            misses.append(f"{name}: no tap in {' | '.join(lines)[:100]!r}")
-            continue
-        x, y = taps[0].xy[0] / mx * W, taps[0].xy[1] / my * H
-        if l <= x <= r and t <= y <= btm:
-            hits += 1
-        else:
-            misses.append(f"{name}: tapped ({x:.0f},{y:.0f}), box ({l:.0f},{t:.0f})-({r:.0f},{btm:.0f})")
-    times.sort()
-    out[spec] = {"hits": hits, "of": len(rects), "coords": coords,
-                 "median_s": round(times[len(times) // 2], 2) if times else None,
-                 "tokens_in": b.spent["in"] + b.spent["cache_read"] + b.spent["cache_write"],
-                 "tokens_out": b.spent["out"], "misses": misses}
-
-
-def main() -> int:
-    png, rects = render()
-    print(f"picture {W}x{H}, {len(rects)} targets -> data/vision_cloud_probe.png")
-    if "--render-only" in sys.argv:
-        return 0
-    specs = [a for a in sys.argv[1:] if not a.startswith("--")]
-    env = load_env()
-    out: dict = {}
-    threads = [threading.Thread(target=run, args=(s, png, rects, env, out)) for s in specs]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    path = ROOT / "data" / "bench_cloud_vision.json"
-    prev = json.loads(path.read_text("utf-8")) if path.exists() else {}
-    prev.update(out)
-    path.write_text(json.dumps(prev, ensure_ascii=False, indent=1), "utf-8")
-    for s in specs:
-        r = out.get(s)
-        if not r:
-            continue
-        print(f"## {s}: {r['hits']}/{r['of']} ({r['coords']}), median {r['median_s']}s, tokens {r['tokens_in']}/{r['tokens_out']}")
-        for m in r["misses"]:
-            print("   miss", m)
-    return 0
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

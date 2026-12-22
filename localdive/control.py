@@ -96,7 +96,7 @@ class Power(QObject):
                 self.finished.emit(state)
                 return
             if self.child and self.child.poll() is not None and state == "off":
-                self.fail("LocalDive 未能启动，请检查安装和配置。")
+                self.fail("YoRHaDIve 未能启动，请检查安装和配置。")
                 return
             if time.monotonic() > self.deadline:
                 self.fail("还没有收到完成确认，请稍后重试。")
@@ -113,7 +113,7 @@ class Switch(QDialog):
         super().__init__()
         from .ui.widgets import orb_pixmap
 
-        self.setWindowTitle("LocalDive 开关")
+        self.setWindowTitle("YoRHaDIve 开关")
         self.setWindowFlag(Qt.WindowType.WindowContextHelpButtonHint, False)
         icon = QIcon(orb_pixmap(128))
         self.setWindowIcon(icon)
@@ -128,7 +128,7 @@ class Switch(QDialog):
         head.setSpacing(14)
         title = QVBoxLayout()
         title.setSpacing(2)
-        name = QLabel("LocalDive")
+        name = QLabel("YoRHaDIve")
         name.setFont(QFont("Segoe UI", 16, QFont.Weight.DemiBold))
         self.status = QLabel()
         title.addWidget(name)
@@ -162,7 +162,7 @@ class Switch(QDialog):
         self.power.setEnabled(False)
         self.reopen.hide()
         self.status.setText(STATES[state])
-        self.note.setText("LocalDive 已退出。" if state == "off" else "LocalDive 已启动。")
+        self.note.setText("YoRHaDIve 已退出。" if state == "off" else "YoRHaDIve 已启动。")
         self.power.setText("已关闭" if state == "off" else "已启动")
         QTimer.singleShot(450, self.accept)
 
@@ -175,10 +175,10 @@ class Switch(QDialog):
         if busy:
             self.power.setText(STATES[state])
             self.note.setText(self.controller.error or ("正在结束任务并释放麦克风和快捷键。" if state == "stopping"
-                                                       else "正在等待 LocalDive 就绪。"))
+                                                       else "正在等待 YoRHaDIve 就绪。"))
         else:
             off = state == "off"
-            self.power.setText("启动 LocalDive" if off else "关闭 LocalDive")
+            self.power.setText("启动 YoRHaDIve" if off else "关闭 YoRHaDIve")
             if off:
                 note = "启动后会显示悬浮球" + ("并开启语音聆听。" if self.cfg.start_listening else "，麦克风默认静音。")
             else:
@@ -187,7 +187,7 @@ class Switch(QDialog):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="LocalDive 开关")
+    parser = argparse.ArgumentParser(description="YoRHaDIve 开关")
     parser.add_argument("action", nargs="?", choices=("start", "stop", "status"))
     action = parser.parse_args(argv).action
     if action == "status":

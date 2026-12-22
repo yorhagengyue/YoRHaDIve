@@ -6,6 +6,7 @@ config.json
 
 # 环境和装进来的包
 .venv/
+.venv-stt/
 w/
 __pycache__/
 *.pyc

@@ -3,7 +3,7 @@ Runs the real app on a two-sentence script, with or without its recorder, and re
 second sentence waited before the model was first asked (that wait is the window being read).
     python tests/probe_app_excel.py [record] [key=value ...]
 """
-import json, subprocess, sys, time
+import json, subprocess, sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "tests"))

@@ -41,8 +41,6 @@ def main() -> int:
             print(f"{t:6.1f}      听成 {r['text'][9:]}")
         elif k == "paused":
             print(f"{t:6.1f}      停住（{'你说等一下' if r.get('why') == 'asked' else '你动了鼠标'}）")
-        elif k == "gear":
-            print(f"{t:6.1f}      换到{'云端' if r.get('to') == 'cloud' else '本地'}（{r.get('why')}）")
         elif k == "say":
             print(f"{t:6.1f}      它说：{r['text'][:50]}")
         elif k == "ignored":

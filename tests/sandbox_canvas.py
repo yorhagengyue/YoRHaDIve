@@ -14,7 +14,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 STATE = Path(__file__).resolve().parents[1] / "data" / "sandbox_state.json"
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bench_cloud_vision import ICONS, draw_icon  # noqa: E402  (the same line icons as the pointing test)
+from vision_fixture import ICONS, draw_icon  # noqa: E402  (the same line icons as the pointing test)
 TILES = [("红色", "#E5484D"), ("绿色", "#30A46C"), ("蓝色", "#3E63DD"), ("黄色", "#F5B800"),
          ("紫色", "#8E4EC6"), ("橙色", "#F76B15")]
 

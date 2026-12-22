@@ -10,7 +10,10 @@ from PySide6.QtCore import (QEasingCurve, QLockFile, QPoint, QPointF, QRectF, QS
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
-from .config import DATA
+from .codex import cached_models
+from .config import Config, DATA
+from .instance import choose_model
+from .ui.models import model_menu
 from .control import Power, STATES
 
 BUSY = ("starting", "stopping", "busy")
@@ -46,7 +49,7 @@ class DesktopSwitch(QWidget):
         flags = Qt.WindowType
         super().__init__(None, flags.FramelessWindowHint | flags.Tool | flags.WindowDoesNotAcceptFocus |
                          flags.NoDropShadowWindowHint)
-        self.setWindowTitle("LocalDive 桌面开关")
+        self.setWindowTitle("YoRHaDIve 桌面开关")
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose)
@@ -120,8 +123,8 @@ class DesktopSwitch(QWidget):
             self.slide.setEndValue(0.0 if state == "off" else 1.0)
             self.slide.start()
         action = "启动" if state == "off" else "关闭"
-        self.setAccessibleName(f"LocalDive {STATES[state]}")
-        info = STATES[state] if busy else f"{STATES[state]}  ·  单击{action} LocalDive"
+        self.setAccessibleName(f"YoRHaDIve {STATES[state]}")
+        info = STATES[state] if busy else f"{STATES[state]}  ·  单击{action} YoRHaDIve"
         self.setToolTip((self.power.error or info) + "\n按住拖动位置，右键打开菜单")
         self.update()
 
@@ -158,7 +161,7 @@ class DesktopSwitch(QWidget):
             font = QFont("Microsoft YaHei UI")
             font.setPixelSize(14)
         else:
-            message = "LOCALDIVE"
+            message = "YoRHaDIve"
             font = QFont("Cascadia Mono")
             font.setPixelSize(16)
             font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.7)
@@ -249,14 +252,23 @@ class DesktopSwitch(QWidget):
         elif self.rect().contains(event.position().toPoint()):
             self.power.toggle()
 
+    def _select(self, model):
+        if not choose_model(model):
+            self.power.fail("无法切换，请在托盘刷新 Codex 模型列表。")
+        elif self.power.error:
+            self.power.error = ""
+            self.changed()
+
     def contextMenuEvent(self, event):
         menu = QMenu()
         state = self.power.display
-        menu.addAction("LocalDive   ·   " + STATES[state]).setEnabled(False)
+        menu.addAction("YoRHaDIve   ·   " + STATES[state]).setEnabled(False)
         menu.addSeparator()
-        toggle = menu.addAction("启动 LocalDive" if state == "off" else "关闭 LocalDive")
+        toggle = menu.addAction("启动 YoRHaDIve" if state == "off" else "关闭 YoRHaDIve")
         toggle.setEnabled(state not in BUSY)
         show = menu.addAction("展开面板") if state == "hidden" else None
+        models = model_menu(menu, Config.load(), cached_models, self._select)
+        models.setEnabled(state not in BUSY)
         menu.addSeparator()
         reset = menu.addAction("还原到时钟下方")
         exit_widget = menu.addAction("仅关闭桌面组件")

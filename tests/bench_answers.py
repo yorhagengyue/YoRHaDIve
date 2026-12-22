@@ -18,8 +18,8 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from localdive.answers import ANSWER_SYSTEM, question_messages
-from localdive.cloud import CloudBrain
-from localdive.config import DATA, load_env
+from localdive.codex import CodexBrain, CodexRuntime
+from localdive.config import Config, DATA
 
 
 def dashboard(previous=False, width=1440):
@@ -141,19 +141,26 @@ def main():
     else:
         cases = suite(args.width, args.brief)
     lock = threading.Lock()
-    env = load_env()
 
     def run(model):
-        b = CloudBrain(env["LD_CLOUD_BASE"], env["LD_CLOUD_KEY"], model, vision=True, max_tokens=160)
-        b.system = ANSWER_SYSTEM
-        b.warm()
+        cfg = Config.load()
+        cfg.codex_model = model
+        runtime = CodexRuntime(cfg)
+        b = CodexBrain(runtime, ANSWER_SYSTEM, qa=True)
+        try:
+            runtime.refresh()
+            measure(model, b)
+        finally:
+            runtime.close()
+
+    def measure(model, b):
         for k, req, yes, no in cases:
             if (model, k) in seen:
                 continue
             start = time.perf_counter()
             row = dict(case=k, model=model, ok=False, width=args.width)
             try:
-                text = " ".join(b.live(req) if args.dense or args.pointers else b.stream(req))
+                text = " ".join(b.live(req))
                 ok = all(re.search(p, text, re.I) for p in yes) and not any(re.search(p, text, re.I) for p in no)
                 row.update(ok=ok, reply=text[:240])
             except Exception as e:
@@ -165,7 +172,6 @@ def main():
                 with path.open("a", encoding="utf8") as f:
                     f.write(json.dumps(row, ensure_ascii=False) + "\n")
                 print(k, model, row["ok"], row["seconds"], flush=True)
-        b.client.close()
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, args.jobs)) as pool:
         list(pool.map(run, dict.fromkeys(args.models)))

@@ -1,6 +1,6 @@
 """Long tasks in the programs that are really installed on this PC, on the real desktop.
 
-    python tests/run_apps.py [--brain=auto|local|cloud] [--part=excel,word,ppt,files,paint,taskmgr,web,form,code,music]
+    python tests/run_apps.py [--part=excel,word,ppt,files,paint,taskmgr,web,form,code,music]
 
 Every task is one spoken request with many steps in it, as a person would give it. The result is
 checked from what is left behind: the saved workbook, document or deck is opened as a zip and its
@@ -8,7 +8,7 @@ cells and text are read; files are looked for on disk. Nothing of the person's o
 documents are new, they are saved into D:\\localdive-demo, browsers run as guest windows, and
 only windows this run opened are closed. Chat programs are left alone on purpose.
 
-Results: data/apps_<brain>.json
+Results: data/apps_codex.json
 """
 from __future__ import annotations
 
@@ -27,7 +27,7 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from localdive import perception as P  # noqa: E402
 from localdive.config import Config  # noqa: E402
-from run_real import DATA, DEMO, Real, pids_of, said_has, title_has, user32  # noqa: E402
+from run_real import DATA, DEMO, Real, pids_of, said_has, user32  # noqa: E402
 
 OFFICE = {"excel.exe", "winword.exe", "powerpnt.exe"}
 OURS = OFFICE | {"taskmgr.exe", "code.exe", "qqmusic.exe", "mspaint.exe", "windowsterminal.exe"}
@@ -439,10 +439,8 @@ PARTS = {"cross": cross, "interrupt": interrupt, "excel": excel, "word": word, "
 
 
 def main() -> int:
-    brain = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--brain=")), "auto")
     parts = next((a.split("=", 1)[1].split(",") for a in sys.argv[1:] if a.startswith("--part=")), list(PARTS))
-    cfg = Config()                                        # the defaults, whatever config.json says
-    cfg.brain = brain
+    cfg = Config.load()
     cfg.save = lambda: None                               # a test run leaves the person's settings alone
     for a in sys.argv[1:]:
         if a.startswith("--set="):
@@ -451,29 +449,17 @@ def main() -> int:
             setattr(cfg, k, v.lower() == "true" if isinstance(cur, bool) else type(cur)(v))
     r = Real(cfg)
     r.old_pids = {image: pids_of(image) for image in OURS}      # what was running before: never ended by this run
-    gears: list[str] = []
     inner = r.emit
 
     trace = open(DATA / "apps_trace.log", "a", encoding="utf-8")  # noqa: SIM115 - every step of every task, for reading afterwards
 
     def emit(ev: dict) -> None:
-        if ev["type"] == "gear":
-            gears.append(f"{ev.get('to')}:{ev.get('why')}")
-        if ev["type"] in ("task", "log", "say", "gear", "confirm", "error", "task_done", "setting"):
+        if ev["type"] in ("task", "log", "say", "confirm", "error", "task_done", "setting"):
             trace.write(time.strftime("%H:%M:%S ") + json.dumps(ev, ensure_ascii=False) + "\n")
             trace.flush()
         inner(ev)
 
     r.agent.emit = emit
-    row = r.row
-
-    def row_with_gear(part, name, ok, detail, secs=None):
-        row(part, name, ok, detail, secs)
-        r.rows[-1]["brain"], r.rows[-1]["gear"] = r.last.get("brain"), list(gears)
-        print(f"       大脑 {r.last.get('brain')}，换档 {gears or '无'}，{r.last.get('steps')} 步，模型 {round((r.last.get('ms_model') or 0) / 1000, 1)}s", flush=True)
-        gears.clear()
-
-    r.row = row_with_gear
     r.agent.start()
     try:
         if not r.ready.wait(180):
@@ -492,7 +478,7 @@ def main() -> int:
         r.agent.stop()
         r.agent.quit()
         r.close_mine()
-    out = DATA / f"apps_{brain}.json"
+    out = DATA / "apps_codex.json"
     prev = {}
     if out.exists():
         try:
@@ -501,11 +487,10 @@ def main() -> int:
             prev = {}
     for x in r.rows:
         prev[(x["part"], x["name"])] = x
-    spent = {b.model: b.spent for b in (r.agent.cloud_brain, r.agent.long_brain) if b is not None and getattr(b, "spent", None)}
-    out.write_text(json.dumps({"brain": brain, "when": time.strftime("%Y-%m-%d %H:%M"), "rows": list(prev.values()),
-                               "tokens": spent}, ensure_ascii=False, indent=1), "utf-8")
+    out.write_text(json.dumps({"model": cfg.codex_model, "when": time.strftime("%Y-%m-%d %H:%M"),
+                               "rows": list(prev.values())}, ensure_ascii=False, indent=1), "utf-8")
     ok = sum(x["ok"] for x in r.rows)
-    print(f"\n{brain}: {ok}/{len(r.rows)}" + (f"  cloud tokens {spent}" if spent else ""))
+    print(f"\n{cfg.model_label}: {ok}/{len(r.rows)}")
     return 0
 
 

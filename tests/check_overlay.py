@@ -24,6 +24,7 @@ def main():
         wav="",
         log=False,
         timings=False,
+        muted=False,
         no_stt=True,
         typing=False,
         record=False,
@@ -53,18 +54,12 @@ def main():
         patch("localdive.app.Agent.start"),
         patch("localdive.app.Stt.start"),
         patch("localdive.app.Config.save"),
-        patch(
-            "localdive.agent.load_env",
-            return_value={"LD_CLOUD_KEY": "test", "LD_CLOUD_BASE": "https://example.invalid",
-                          "GEMINI_API_KEY": "google-test"},
-        ),
-        patch("localdive.gemini.GeminiAnswers.warm"),
     ):
         app = App(qt, cfg, args)
         a = app.agent
         try:
             a._set_state("listening")
-            a.answers.client.stream = output("测试回答")
+            a.answers.client.live = output("测试回答")
             a.answers.scenes.grab = lambda edge: dict(b64="fake", mime="image/jpeg")
             assert not a.answers.scenes.stop
             assert app.open
@@ -72,21 +67,27 @@ def main():
             app.on_stt({"type": "final", "text": "你看到的屏幕是什么"})
             pump(lambda: "say" in app.callouts)
             assert app.callouts["say"].text == "测试回答" and app.panel.state == "listening"
-            a.answers.google.stream = output("直连测试")
-            direct = next(item for item in app._menu_ref.actions() if item.text().startswith("Gemini"))
-            assert direct.isEnabled() and not direct.isChecked()
-            direct.trigger()
-            pump(lambda: cfg.gemini_answers)
-            assert not a.answers.history
+            def pick(model):
+                menu = next(act.menu() for act in app._menu_ref.actions() if act.text().startswith("Codex 模型"))
+                menu.aboutToShow.emit()
+                pick = next(act for act in menu.actions() if act.data() == model)
+                assert not pick.isChecked()
+                pick.trigger()
+                pump(lambda: cfg.codex_model == model)
+                assert not a.answers.history
+                assert a.brain.model == a.answers.client.model == model
+
+            a._codex.models = ("gpt-6.1-terra", "gpt-6.3-astra")
+            pick("gpt-6.1-terra")
+            a.answers.client.live = output("切换测试")
             app.on_stt({"type": "final", "text": "你看到的屏幕是什么"})
-            pump(lambda: "say" in app.callouts and app.callouts["say"].text == "直连测试")
-            next(item for item in app._menu_ref.actions() if item.text().startswith("Gemini")).trigger()
-            pump(lambda: not cfg.gemini_answers)
-            assert not a.answers.history
+            pump(lambda: "say" in app.callouts and app.callouts["say"].text == "切换测试")
+            pick("gpt-6.3-astra")
+            a.answers.client.live = output("测试回答")
             app.on_agent({"type": "answer_end", "turn": a.answers.epoch - 1, "text": "迟到的旧回答"})
-            assert app.callouts["say"].text == "直连测试"
+            assert app.callouts["say"].text == "切换测试"
             app.on_stt({"type": "final", "text": "你现在用的什么模型"})
-            assert all(model in app.callouts["say"].text for _, model in cfg.model_routes())
+            assert cfg.model_label in app.callouts["say"].text
             a.busy = True
             a._set_state("working")
             app.on_stt({"type": "final", "text": "这个按钮是什么意思"})
@@ -127,7 +128,6 @@ def main():
             print("Offscreen panel, voice, menu, history, stale replies, minimize and quit checks passed")
         finally:
             app.quit()
-            a.cloud_brain.client.close()
 
 
 if __name__ == "__main__":

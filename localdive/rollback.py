@@ -6,8 +6,7 @@ How many that is can be counted exactly in the plain cases (cells typed into a s
 formatting button, a file operation in Explorer); otherwise the count is left to a model, which is
 told what was done and checks the result on the screen.
 
-Also here: which programs talk to other people, so that a message is never sent, and their
-windows never go to a cloud model, without the person's say-so.
+The chat application list is also used to ask for confirmation before sending a message.
 """
 from __future__ import annotations
 
