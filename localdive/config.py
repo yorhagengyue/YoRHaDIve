@@ -57,6 +57,7 @@ ACTION_SPEEDS = {
 class Config:
     # One Codex model for conversation, visual questions and desktop plans.
     codex_model: str = DEFAULT_MODEL
+    codex_fast: bool = True            # prefer Codex Fast when offered for this model
     codex_exe: str = ""               # optional absolute path for Explorer launches
     codex_paused: bool = False        # privacy switch, never redirects a request
     max_steps: int = 20
@@ -113,6 +114,8 @@ class Config:
                 raw[key] = raw["cloud_" + key]
         if not isinstance(raw.get("codex_model"), str) or not MODEL_ID.fullmatch(raw["codex_model"]):
             raw.pop("codex_model", None)
+        if "codex_fast" in raw and not isinstance(raw["codex_fast"], bool):
+            raw.pop("codex_fast")
         valid = {f.name for f in fields(cls)}
         if INSTALLED:
             valid.difference_update({"codex_exe", "stt_python", "stt_model", "stt_device"})
@@ -133,9 +136,16 @@ class Config:
                 values.pop(key)
         write_json(state_dir() / "config.json", values)
 
+    def describe_model(self, fast_supported: bool | None = None) -> str:
+        speed = "标准"
+        if self.codex_fast:
+            speed = {True: "Fast", False: "标准（Fast 不可用）", None: "优先 Fast"}[fast_supported]
+        label = f"Codex · {self.codex_model} · {EFFORT} · {speed}"
+        return label + ("（已暂停）" if self.codex_paused else "")
+
     @property
     def model_label(self) -> str:
-        return f"Codex · {self.codex_model} · {EFFORT}" + ("（已暂停）" if self.codex_paused else "")
+        return self.describe_model()
 
     @property
     def speeds(self) -> tuple[float, float, float, float, float]:

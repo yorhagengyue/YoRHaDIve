@@ -1,5 +1,6 @@
 {
   "codex_model": "gpt-6.3-astra",
+  "codex_fast": true,
   "answer_edge": 1440,
   "vision": "auto",
   "vision_max_edge": 1600,

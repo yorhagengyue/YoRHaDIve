@@ -7,6 +7,24 @@ from ..codex import model_name
 from ..config import DEFAULT_MODEL, EFFORT
 
 
+def fast_action(parent, cfg, choose, supported=None):
+    """The widget can change the preference without opening a Codex connection."""
+    action = parent.addAction("优先使用 Codex Fast（用量更高）")
+    action.setCheckable(True)
+    if supported is False:
+        action.setText("标准速度（当前模型不支持 Fast）")
+        action.setEnabled(False)
+    else:
+        action.setChecked(cfg.codex_fast)
+
+        def toggle(enabled):
+            if not choose(enabled):
+                action.setChecked(not enabled)
+
+        action.triggered.connect(toggle)
+    return action
+
+
 def model_menu(parent, cfg, choices, choose, refresh=None):
     current = cfg.codex_model
     menu = parent.addMenu(f"Codex 模型    {model_name(current)} · {EFFORT}")

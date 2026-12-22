@@ -38,13 +38,26 @@ def choose_model(model: str) -> bool:
 
     if model not in cached_models():
         return False
+    return _choose("model:" + model)
+
+
+def choose_fast(enabled: bool) -> bool:
+    if not isinstance(enabled, bool):
+        return False
+    return _choose("speed:fast" if enabled else "speed:standard")
+
+
+def _choose(action: str) -> bool:
     DATA.mkdir(exist_ok=True, parents=True)
     lock = instance_lock()
     if not lock.tryLock(0):
-        return request("model:" + model, timeout=600) == "selected"
+        return request(action, timeout=600) == "selected"
     try:
         cfg = Config.load()
-        cfg.codex_model = model
+        if action.startswith("model:"):
+            cfg.codex_model = action[6:]
+        else:
+            cfg.codex_fast = action == "speed:fast"
         cfg.save()
         return True
     except OSError:
@@ -55,7 +68,7 @@ def choose_model(model: str) -> bool:
 
 def request(action="status", timeout=180, *, widget=False):
     """No reply from a busy instance does not mean the app has exited."""
-    if action not in ("status", "stop", "show") and not (
+    if action not in ("status", "stop", "show", "speed:fast", "speed:standard") and not (
             action.startswith("model:") and MODEL_ID.fullmatch(action[6:])):
         raise ValueError(action)
     socket = QLocalSocket()
@@ -121,10 +134,14 @@ class ControlServer(QLocalServer):
             peer.flush()
             peer.disconnectFromServer()
             return
-        if cmd.startswith(b"model:"):
-            model = cmd[6:].decode("ascii", errors="replace")
-            ok = (not self.stopping and not self.app.closing and MODEL_ID.fullmatch(model)
-                  and self.app.agent.select_model(model))
+        if cmd.startswith(b"model:") or cmd in (b"speed:fast", b"speed:standard"):
+            ok = False
+            if not self.stopping and not self.app.closing:
+                if cmd.startswith(b"model:"):
+                    model = cmd[6:].decode("ascii", errors="replace")
+                    ok = MODEL_ID.fullmatch(model) and self.app.agent.select_model(model)
+                else:
+                    ok = self.app.agent.select_fast(cmd == b"speed:fast")
             peer.write(b"selected\n" if ok else b"rejected\n")
             peer.flush()
             peer.disconnectFromServer()

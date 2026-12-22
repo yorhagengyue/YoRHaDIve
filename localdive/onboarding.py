@@ -6,7 +6,7 @@ import threading
 from PySide6.QtCore import QEventLoop, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QIcon, QPainter, QPen
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
+    QCheckBox, QComboBox, QDialog, QFrame, QHBoxLayout, QLabel, QPushButton, QVBoxLayout,
 )
 
 from .codex import CodexError, CodexRuntime, SignInRequired, model_name
@@ -17,13 +17,15 @@ from .ui.widgets import orb_pixmap
 
 _STYLE = """
 QDialog { background: #111827; color: #f5f8ff; }
-QLabel, QComboBox, QPushButton {
+QLabel, QComboBox, QPushButton, QCheckBox {
     font-family: "Microsoft YaHei UI", "Segoe UI"; font-size: 14px; color: #f0f4fe;
 }
 QLabel#brand { font-size: 19px; font-weight: 600; }
 QLabel#title { font-size: 25px; font-weight: 600; }
 QLabel#body { font-size: 14px; color: #bdcbe0; }
 QLabel#note { font-size: 13px; color: #a8bbd4; }
+QCheckBox { spacing: 8px; }
+QCheckBox:disabled { color: #a8bbd4; }
 QLabel#badge { background: #1a3040; color: #92dfd1; padding: 5px 10px; border-radius: 9px; }
 QFrame#rule { background: #2d3b52; }
 QPushButton, QComboBox {
@@ -94,6 +96,10 @@ class Welcome(QDialog):
         self.models.setAccessibleName("Codex 模型")
         self.models.currentIndexChanged.connect(self._enable)
         layout.addWidget(self.models)
+        self.fast = QCheckBox()
+        self._prefer_fast = cfg.codex_fast
+        self.fast.clicked.connect(self._fast_clicked)
+        layout.addWidget(self.fast)
         self.note = QLabel(objectName="note")
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
@@ -124,10 +130,21 @@ class Welcome(QDialog):
         self._enable()
         self.adjustSize()
 
+    def _fast_clicked(self, checked):
+        self._prefer_fast = checked
+
     def _enable(self):
         needs_choice = self.page == "ready" and self.models.currentIndex() < 0
         self.primary.setEnabled(not needs_choice and self.page != "loading")
         self.secondary.setEnabled(not needs_choice)
+        model = self.models.currentData()
+        self.fast.setVisible(self.page == "ready" and bool(model))
+        if model:
+            supported = self.runtime.supports_fast(model) is not False
+            self.fast.setText("Codex Fast 快速模式（消耗更多额度）" if supported else
+                              "标准速度（当前模型不支持 Fast）")
+            self.fast.setEnabled(supported)
+            self.fast.setChecked(supported and self._prefer_fast)
 
     def _primary(self):
         if self.page == "ready":
@@ -211,6 +228,7 @@ class Welcome(QDialog):
         if model not in self.runtime.models:
             return
         self.cfg.codex_model = model
+        self.cfg.codex_fast = self._prefer_fast
         self.cfg.keyboard_only = keyboard
         self.cfg.setup_complete = True
         try:

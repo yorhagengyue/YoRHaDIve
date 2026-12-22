@@ -67,6 +67,16 @@ def main():
             app.on_stt({"type": "final", "text": "你看到的屏幕是什么"})
             pump(lambda: "say" in app.callouts)
             assert app.callouts["say"].text == "测试回答" and app.panel.state == "listening"
+            def speed(enabled):
+                action = next(x for x in app._menu_ref.actions() if "Codex Fast" in x.text())
+                assert action.isChecked() is not enabled
+                action.trigger()
+                pump(lambda: cfg.codex_fast is enabled)
+                assert not a.answers.history
+
+            speed(False)
+            speed(True)
+
             def pick(model):
                 menu = next(act.menu() for act in app._menu_ref.actions() if act.text().startswith("Codex 模型"))
                 menu.aboutToShow.emit()

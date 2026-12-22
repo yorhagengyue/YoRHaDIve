@@ -45,9 +45,110 @@ class CodexTests(unittest.TestCase):
         self.assertEqual(Config.load().codex_model, DEFAULT_MODEL)
         self.assertFalse(agent.select_model("https://invalid.example"))
         self.assertEqual(Config.load().codex_model, DEFAULT_MODEL)
-        for key in ("codex_exe", "codex_model"):
+        for key in ("codex_exe", "codex_model", "codex_fast"):
             with self.assertRaises(ValueError):
                 selfset.coerce(key, "test")
+
+    def test_fast_defaults_and_saved_opt_out(self):
+        self.assertTrue(self.cfg.codex_fast)
+        old = self.root / "config.json"
+        old.write_text('{"codex_model": "gpt-6.1-terra", "hotkey_open": "ctrl+f7"}', "utf8")
+        cfg = Config.load()
+        self.assertTrue(cfg.codex_fast)
+        agent = Agent(cfg, Mock())
+        self.addCleanup(agent.quit)
+        self.assertTrue(agent.select_fast(False))
+        loaded = Config.load()
+        self.assertFalse(loaded.codex_fast)
+        self.assertEqual(loaded.codex_model, "gpt-6.1-terra")
+        self.assertEqual(loaded.hotkey_open, "ctrl+f7")
+        self.assertIn("标准", agent.model_label)
+        with patch.object(Config, "save", side_effect=PermissionError):
+            self.assertFalse(agent.select_fast(True))
+        self.assertFalse(cfg.codex_fast)
+        self.assertFalse(agent.select_fast("fast"))
+
+    def test_widget_speed_does_not_connect_or_touch_the_global_profile(self):
+        from localdive import instance
+        with (patch.object(instance, "DATA", self.root),
+              patch.object(instance, "request") as request,
+              patch.object(codex, "_Server") as create):
+            self.assertTrue(instance.choose_fast(False))
+            self.assertFalse(Config.load().codex_fast)
+            self.assertFalse(instance.choose_fast(1))
+            request.assert_not_called()
+            create.assert_not_called()
+            lock = instance.instance_lock()
+            self.assertTrue(lock.tryLock(0))
+            try:
+                request.return_value = "selected"
+                self.assertTrue(instance.choose_fast(True))
+                request.assert_called_once_with("speed:fast", timeout=600)
+                self.assertFalse(Config.load().codex_fast)
+            finally:
+                lock.unlock()
+        with self.assertRaises(ValueError):
+            instance.request("speed:ultrafast")
+
+    def test_speed_catalog_does_not_guess_from_the_model_id(self):
+        fast = entry("one") | {"serviceTiers": [{"id": "priority", "name": "Fast"}]}
+        legacy = entry("two") | {"additionalSpeedTiers": ["fast"]}
+        other = entry("three") | {"serviceTiers": [{"id": "ultrafast"}], "additionalSpeedTiers": ["fast"]}
+        hidden = entry("hidden", hidden=True) | {"serviceTiers": [{"id": "fast"}]}
+        server = Mock()
+        server.rpc.side_effect = [{"data": [fast, hidden], "nextCursor": "next"},
+                                  {"data": [entry(DEFAULT_MODEL), legacy, other]}]
+        models = set()
+        self.assertEqual(_Server.models(server, lambda: None, fast_models=models),
+                         (DEFAULT_MODEL, "one", "two", "three"))
+        self.assertEqual(models, {"one", "two"})
+        self.assertTrue(codex.offers_fast({"serviceTiers": [{"id": "fast"}]}))
+
+    def test_fast_requires_matching_service_tier_before_prompt(self):
+        server = Mock(work="temp")
+        data = dict(model=DEFAULT_MODEL, modelProvider="openai", reasoningEffort=EFFORT,
+                    thread=dict(ephemeral=True, id="t"), sandbox=dict(type="readOnly"))
+        for active, ack, ok in [(True, "priority", True), (True, "fast", True), (True, "default", False),
+                                (True, None, False), (True, "ultrafast", False),
+                                (False, "default", True), (False, "priority", False)]:
+            with self.subTest(fast=active, ack=ack):
+                server.rpc.return_value = data | {"serviceTier": ack}
+                if ok:
+                    self.assertEqual(_Server.start(server, DEFAULT_MODEL, EFFORT, "A", Mock(), fast=active), "t")
+                else:
+                    with self.assertRaisesRegex(CodexError, "速度档"):
+                        _Server.start(server, DEFAULT_MODEL, EFFORT, "A", Mock(), fast=active)
+                params = server.rpc.call_args.args[1]
+                self.assertEqual(params["serviceTier"], "fast" if active else "default")
+                self.assertEqual(params["config"]["model_reasoning_effort"], "low")
+                self.assertNotIn("input", params)
+
+    def test_default_qa_and_planner_use_fast_and_drop_old_speed_context(self):
+        server = Mock()
+        server.proc.poll.return_value = None
+        def models(check, *, fast_models):
+            fast_models.add(DEFAULT_MODEL)
+            return (DEFAULT_MODEL, "plain")
+        server.models.side_effect = models
+        server.start.side_effect = ("qa-fast", "qa-normal", "plan-fast", "qa-fallback")
+        server.complete.return_value = "ok"
+        self.runtime.server = server
+        qa = CodexBrain(self.runtime, "question", qa=True)
+        planner = CodexBrain(self.runtime, "planner")
+        text = {"role": "user", "content": "test"}
+        for brain, prefer, model, want in (
+            (qa, True, DEFAULT_MODEL, True), (qa, False, DEFAULT_MODEL, False),
+            (planner, True, DEFAULT_MODEL, True), (qa, True, "plain", False),
+        ):
+            self.cfg.codex_fast = prefer
+            self.cfg.codex_model = model
+            self.assertEqual(list(brain.live([text, text])), ["ok"])
+            self.assertIs(server.start.call_args.kwargs["fast"], want)
+            self.assertEqual(server.start.call_args.args[:2], (model, "low"))
+            self.assertFalse(brain.last_stats["reused"])
+        self.assertEqual(server.start.call_count, 4)
+        self.assertIs(self.runtime.supports_fast("plain"), False)
+        self.assertTrue(self.cfg.codex_fast)
 
     def test_widget_selects_while_off_without_starting_codex(self):
         from localdive import instance

@@ -18,7 +18,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-VERSION = "1.0.1"
+VERSION = "1.0.2"
 PRODUCT = "YoRHaDIve"
 ASSETS = json.loads((HERE / "assets.json").read_text("utf-8"))
 PYTHON = "python-3.13.17-embed-amd64.zip"

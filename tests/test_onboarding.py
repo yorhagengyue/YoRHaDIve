@@ -85,6 +85,7 @@ class WelcomeTests(unittest.TestCase):
         self.enterContext(patch.object(config, "INSTALLED", True))
         self.state = self.root / "YoRHaDIve/config.json"
         self.runtime = Mock(models=(DEFAULT_MODEL, "gpt-6.1-terra"))
+        self.runtime.supports_fast.return_value = True
         self.cfg = Config()
         self.dialog = Welcome(self.cfg, self.runtime)
         self.dialog.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen, True)
@@ -127,6 +128,24 @@ class WelcomeTests(unittest.TestCase):
         self.dialog.primary.click()
         self.assertEqual(Config.load().codex_model, self.runtime.models[0])
         self.assertFalse(Config.load().keyboard_only)
+
+    def test_speed_default_and_opt_out_follow_model_support(self):
+        self.runtime.supports_fast.side_effect = lambda model: model == DEFAULT_MODEL
+        self.dialog._result("ready", self.runtime.models)
+        self.assertTrue(self.dialog.fast.isEnabled())
+        self.assertTrue(self.dialog.fast.isChecked())
+        self.dialog.models.setCurrentIndex(1)
+        self.assertFalse(self.dialog.fast.isEnabled())
+        self.assertFalse(self.dialog.fast.isChecked())
+        self.assertIn("标准", self.dialog.fast.text())
+        self.dialog.models.setCurrentIndex(0)
+        self.assertTrue(self.dialog.fast.isChecked())
+        self.dialog.fast.click()
+        self.dialog.models.setCurrentIndex(1)
+        self.dialog.models.setCurrentIndex(0)
+        self.assertFalse(self.dialog.fast.isChecked())
+        self.dialog.secondary.click()
+        self.assertFalse(Config.load().codex_fast)
 
     def test_login_error_is_retryable(self):
         self.dialog._result("error", "test")

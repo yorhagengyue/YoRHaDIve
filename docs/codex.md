@@ -2,6 +2,14 @@
 
 [回到 YoRHaDIve](../README.md)
 
+## Codex 快速模式
+
+从 1.0.2 起，安装版和源码版默认优先使用 **Fast**。新安装和旧配置没有 `codex_fast` 字段时，都按开启处理。关掉后会记住选择。可以在首次设置或右键桌面组件、系统托盘时切换。切换会停止当前任务，清空本轮画面上下文，下一问使用新速度。
+
+Fast 控制 Codex 的服务速度，`low` 是模型推理强度。两者独立。Fast 会增加额度消耗，具体取决于模型和账号方案。详见 [Codex 官方速度说明](https://learn.chatgpt.com/docs/agent-configuration/speed) 和 [用量倍率](https://learn.chatgpt.com/docs/pricing?codex-pricing-speed=fast#speed-multipliers)。它不改变本地语音转录、鼠标和键盘速度，也不修改 Codex 全局设置或其他对话。
+
+YoRHaDIve 根据 `model/list` 返回的 `serviceTiers` 或旧版 `additionalSpeedTiers` 判断支持情况。看屏问答、对话与操作规划在 `thread/start` 时指定 `serviceTier`。Fast 请求可由客户端确认为 `priority` 或 `fast`。同一模型没有 Fast 时指定 `default`，在首次设置和托盘显示标准速度。若客户端确认的速度与请求不符，本次会话停止，不会重新发送问题或截图。
+
 ## 模型选择
 
 新安装默认使用 **GPT-6.3 Astra**，推理强度固定为 `low`。主程序启动时向本机 Codex 请求 `model/list`，按账号实际返回的结果显示支持文字、图片和 `low` 的可见模型。账号权限可能不同。
@@ -32,6 +40,7 @@
 ```json
 {
   "codex_model": "gpt-6.3-astra",
+  "codex_fast": true,
   "vision": "auto",
   "scene_seconds": 12,
   "review": "ask",

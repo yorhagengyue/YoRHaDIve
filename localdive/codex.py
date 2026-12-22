@@ -23,6 +23,16 @@ from .config import BUNDLED_CODEX, DATA, DEFAULT_MODEL, EFFORT, INSTALLED, MODEL
 # starting Codex. Cache just IDs, never account information or model prompts.
 MODEL_CACHE = DATA / "codex-models.json"
 STARTER_MODELS = (DEFAULT_MODEL, "gpt-6.1-terra")
+# app-server normalizes the "fast" request to "priority" on some releases.
+FAST_TIERS = frozenset(("fast", "priority"))
+
+
+def offers_fast(item: dict) -> bool:
+    tiers = item.get("serviceTiers") or ()
+    if tiers:
+        return any(isinstance(t, dict) and t.get("id") in FAST_TIERS for t in tiers)
+    # Older Codex clients expose only a list of speed aliases.
+    return any(t in FAST_TIERS for t in item.get("additionalSpeedTiers") or () if isinstance(t, str))
 
 
 def cached_models() -> tuple[str, ...]:
@@ -193,7 +203,7 @@ class _Server:
             if events is not None:
                 events.append(msg)
 
-    def models(self, check) -> tuple[str, ...]:
+    def models(self, check, *, fast_models: set[str] | None = None) -> tuple[str, ...]:
         choices = []
         cursor = None
         while True:
@@ -204,6 +214,8 @@ class _Server:
                 if (not item.get("hidden") and MODEL_ID.fullmatch(name) and EFFORT in efforts
                         and {"text", "image"}.issubset(item.get("inputModalities", ()))):
                     choices.append(name)
+                    if fast_models is not None and offers_fast(item):
+                        fast_models.add(name)
             cursor = result.get("nextCursor")
             if not cursor:
                 break
@@ -211,7 +223,7 @@ class _Server:
             raise CodexError("Codex 未列出支持看图和 low 的模型，请检查登录。")
         return tuple(dict.fromkeys([m for m in STARTER_MODELS if m in choices] + choices))
 
-    def start(self, model, effort, instructions, check):
+    def start(self, model, effort, instructions, check, *, fast=False):
         first, sep, rest = instructions.partition("\n")
         if not rest:
             first, sep, rest = instructions.partition("。")
@@ -219,6 +231,7 @@ class _Server:
             first, rest = "Respond to the provided input only.", instructions
         data = self.rpc("thread/start", {
             "model": model, "modelProvider": "openai", "allowProviderModelFallback": False,
+            "serviceTier": "fast" if fast else "default",
             "cwd": self.work, "approvalPolicy": "never", "sandbox": "read-only", "ephemeral": True,
             "baseInstructions": first + sep, "developerInstructions": rest,
             "isolatedDynamicTools": True, "dynamicTools": [], "environments": [],
@@ -229,6 +242,10 @@ class _Server:
                 or data.get("reasoningEffort") != effort or not data["thread"].get("ephemeral")
                 or data["sandbox"].get("type") != "readOnly"):
             raise CodexError("Codex 返回的模型、推理强度或隔离设置不匹配，已停止。")
+        accepted = FAST_TIERS if fast else (None, "default")
+        if data.get("serviceTier") not in accepted:
+            # Check before sending the question or any desktop images.
+            raise CodexError("Codex 返回的速度档与选择不符，已停止。请刷新模型列表或关闭 Fast。")
         return data["thread"]["id"]
 
     def complete(self, thread, model, effort, msg, check, preview):
@@ -305,6 +322,7 @@ class CodexRuntime:
     def __init__(self, cfg):
         self.cfg = cfg
         self.models = cached_models()
+        self.fast_models: frozenset[str] = frozenset()
         self.verified = False
         self.exe = executable(cfg.codex_exe)
         self.lock = threading.Lock()
@@ -321,8 +339,13 @@ class CodexRuntime:
     def model(self):
         return self.cfg.codex_model
 
+    def supports_fast(self, model: str) -> bool | None:
+        return model in self.fast_models if self.verified else None
+
     def _refresh(self, check):
-        self.models = self.server.models(check)
+        fast_models: set[str] = set()
+        self.models = self.server.models(check, fast_models=fast_models)
+        self.fast_models = frozenset(fast_models)
         self.verified = True
         try:
             write_json(MODEL_CACHE, self.models)
@@ -414,11 +437,13 @@ class CodexRuntime:
         deadline = time.monotonic() + timeout
         gen = self.generation
         model = self.model
+        prefer_fast = self.cfg.codex_fast
 
         def check():
             if self.cfg.codex_paused:
                 raise CodexError("Codex 已暂停，可从托盘恢复。")
-            if self.closed.is_set() or model != self.model or cancelled() or (qa and gen != self.generation):
+            if (self.closed.is_set() or model != self.model or prefer_fast != self.cfg.codex_fast
+                    or cancelled() or (qa and gen != self.generation)):
                 raise _Cancelled
             if time.monotonic() >= deadline:
                 raise TimeoutError
@@ -436,12 +461,13 @@ class CodexRuntime:
             now = time.monotonic()
             # Only consecutive QA turns may reuse screen context. A fresh question,
             # a switch to chat, a cancellation or a new task breaks the chain.
-            scope = (model, gen, visual) if qa else None
+            fast = prefer_fast and model in self.fast_models
+            scope = (model, gen, visual, fast) if qa else None
             reuse = (qa and self.thread and scope == self.scope and len(messages) > 1
                      and now < self.expires and self.count < 4)
             if not reuse:
                 self._release(check)
-                self.thread = self.server.start(model, EFFORT, system, check)
+                self.thread = self.server.start(model, EFFORT, system, check, fast=fast)
                 self.scope = scope
                 window = min(self.cfg.scene_seconds, 12) if visual else 90
                 self.expires = now + max(0, window)

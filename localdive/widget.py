@@ -12,8 +12,8 @@ from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
 from .codex import cached_models
 from .config import Config, DATA
-from .instance import ControlServer, choose_model
-from .ui.models import model_menu
+from .instance import ControlServer, choose_fast, choose_model
+from .ui.models import fast_action, model_menu
 from .control import Power, STATES
 
 BUSY = ("starting", "stopping", "busy")
@@ -262,6 +262,14 @@ class DesktopSwitch(QWidget):
             self.power.error = ""
             self.changed()
 
+    def _select_fast(self, enabled):
+        if not choose_fast(enabled):
+            self.power.fail("无法保存 Codex 速度设置，请稍后重试。")
+            return False
+        self.power.error = ""
+        self.changed()
+        return True
+
     def contextMenuEvent(self, event):
         menu = QMenu()
         state = self.power.display
@@ -270,8 +278,11 @@ class DesktopSwitch(QWidget):
         toggle = menu.addAction("启动 YoRHaDIve" if state == "off" else "关闭 YoRHaDIve")
         toggle.setEnabled(state not in BUSY)
         show = menu.addAction("展开面板") if state == "hidden" else None
-        models = model_menu(menu, Config.load(), cached_models, self._select)
-        models.setEnabled(state not in BUSY and state != "setup")
+        cfg = Config.load()
+        can_change = state not in BUSY and state != "setup"
+        models = model_menu(menu, cfg, cached_models, self._select)
+        models.setEnabled(can_change)
+        fast_action(menu, cfg, self._select_fast).setEnabled(can_change)
         menu.addSeparator()
         reset = menu.addAction("还原默认位置")
         exit_widget = menu.addAction("仅关闭桌面组件")

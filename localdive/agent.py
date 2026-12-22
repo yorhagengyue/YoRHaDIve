@@ -130,25 +130,41 @@ class Agent(threading.Thread):
     def models(self) -> tuple[str, ...]:
         return self._codex.models
 
+    @property
+    def fast_supported(self) -> bool | None:
+        return self._codex.supports_fast(self.cfg.codex_model)
+
+    @property
+    def model_label(self) -> str:
+        return self.cfg.describe_model(self.fast_supported)
+
     def select_model(self, model: str) -> bool:
         """Only a menu click or a literal user request can select a model."""
         if model not in self.models:
             self.emit({"type": "error", "text": "模型不在 Codex 列表中，请在托盘刷新。"})
             return False
-        if model != self.cfg.codex_model:
-            previous = self.cfg.codex_model
+        return self._select_codex("codex_model", model)
+
+    def select_fast(self, enabled: bool) -> bool:
+        if not isinstance(enabled, bool):
+            return False
+        return self._select_codex("codex_fast", enabled)
+
+    def _select_codex(self, key, value) -> bool:
+        previous = getattr(self.cfg, key)
+        if previous != value:
             self.stop()
             self.answers.cancel(clear=True)
             self.answers.scenes.listening(False)
             self._heard = None
-            self.cfg.codex_model = model
+            setattr(self.cfg, key, value)
             try:
                 self.cfg.save()
             except OSError:
-                self.cfg.codex_model = previous
-                self.emit({"type": "error", "text": "无法保存模型，仍使用原来的选择。"})
+                setattr(self.cfg, key, previous)
+                self.emit({"type": "error", "text": "无法保存 Codex 设置，仍使用原来的选择。"})
                 return False
-        self.emit({"type": "setting", "changes": {"codex_model": model}, "text": self.cfg.model_label})
+        self.emit({"type": "setting", "changes": {key: value}, "text": self.model_label})
         return True
 
     def refresh_models(self, notify=False) -> None:
@@ -160,8 +176,8 @@ class Agent(threading.Thread):
                 models = self._codex.refresh()
                 if self.cfg.codex_model not in models:
                     raise CodexError("当前模型不在 Codex 列表中，请在菜单里另选一个。")
-                if notify:
-                    self.emit({"type": "setting", "text": f"已刷新，{len(models)} 个 Codex 模型可选"})
+                text = f"已刷新，{len(models)} 个 Codex 模型可选" if notify else ""
+                self.emit({"type": "setting", "text": text})
             except Exception as exc:
                 if not self.cfg.codex_paused and not self._quit.is_set():
                     self.emit({"type": "error", "text": str(exc) if isinstance(exc, CodexError)
@@ -402,7 +418,7 @@ class Agent(threading.Thread):
             self.inbox.put(("rollback", t))
             return
         if re.fullmatch(r"(?:你|咱们|我们)?(?:现在|当前)?(?:你)?(?:正?在)?(?:用的?是?|使用的?是?|跑的?是?|是)?(?:什么|哪个|哪一个|啥)模型(?:啊|呀|呢)?|what model are you(?: using)?", t, re.I):
-            self.emit({"type": "say", "text": self.cfg.model_label + "。"})
+            self.emit({"type": "say", "text": self.model_label + "。"})
             return
         choice = re.fullmatch(r"(?:请|帮我)?(?:把)?(?:Codex\s*)?(?:模型)?(?:切换到?|切到|换成|改用|换到)\s*([\w. -]+)", t, re.I)
         if choice:

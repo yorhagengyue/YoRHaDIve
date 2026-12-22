@@ -19,7 +19,7 @@ from .config import DATA, INSTALLED, Config
 from .instance import ControlServer, instance_lock, request
 from .stt import Stt
 from .ui import glass
-from .ui.models import model_menu
+from .ui.models import fast_action, model_menu
 from .ui import widgets as W
 from .ui.recorder import Recorder
 from .ui.widgets import Annotation, Callout, InputBar, Panel, Pointer, orb_pixmap
@@ -103,7 +103,7 @@ class App(QObject):
         self._hotkey(HK_OPEN, cfg.hotkey_open)
 
         self.tray = QSystemTrayIcon(QIcon(orb_pixmap(64)), self)
-        self.tray.setToolTip(f"YoRHaDIve · {self.cfg.model_label}")
+        self.tray.setToolTip(f"YoRHaDIve · {self.agent.model_label}")
         self.tray.setContextMenu(self._menu())
         self.tray.activated.connect(lambda reason: self.set_open(not self.open)
                                     if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
@@ -131,6 +131,7 @@ class App(QObject):
         m.addSeparator()
         model_menu(m, self.cfg, lambda: self.agent.models, self.agent.select_model,
                    lambda: self.agent.refresh_models(notify=True))
+        fast_action(m, self.cfg, self.agent.select_fast, self.agent.fast_supported)
         if INSTALLED:
             voice = m.addAction("启用麦克风")
             voice.setCheckable(True)
@@ -191,7 +192,7 @@ class App(QObject):
         if {"vision", "codex_paused", "overlay_in_captures", "scene_seconds"} & set(ch):
             self.agent.answers.cancel(clear=True)
             self.sync_scenes()
-        if "codex_model" in ch:
+        if {"codex_model", "codex_fast"} & ch.keys():
             self.sync_scenes()
         if "text_scale" in ch:
             W.set_scale(ch["text_scale"])
@@ -219,12 +220,12 @@ class App(QObject):
         if "scene_seconds" in ch:
             note = (f"已开启最近 {ch['scene_seconds']} 秒画面回看" if ch["scene_seconds"] else "已关闭回看并清空画面")
         if "codex_paused" in ch:
-            note = "已暂停 Codex 请求" if ch["codex_paused"] else "已恢复 " + self.cfg.model_label
+            note = "已暂停 Codex 请求" if ch["codex_paused"] else "已恢复 " + self.agent.model_label
         if ch.get("overlay_in_captures") is True:
             note += "  ·  玻璃改为从四周取色"
         if note:
             self.panel.set_line(note, "hint", seconds=4.5)
-        self.tray.setToolTip(f"YoRHaDIve · {self.cfg.model_label}")
+        self.tray.setToolTip(f"YoRHaDIve · {self.agent.model_label}")
         self.tray.setContextMenu(self._menu())
 
     def record(self, on: bool, path: str = "") -> None:

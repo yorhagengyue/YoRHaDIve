@@ -44,7 +44,7 @@ def main():
         q = QCoreApplication([])
         cfg = Config()
         assert cfg.stt_device == "cpu" and Path(cfg.stt_model).is_file()
-        assert cfg.stt_python == str(exe) and cfg.codex_model == "gpt-6.3-astra"
+        assert cfg.stt_python == str(exe) and cfg.codex_model == "gpt-6.3-astra" and cfg.codex_fast
 
         def wait_for(want, *, switch=False):
             until = time.monotonic() + 20
