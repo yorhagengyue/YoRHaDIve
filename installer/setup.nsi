@@ -27,8 +27,8 @@ AutoCloseWindow true
 !ifdef QUICK
     SetCompress off
 !else
-    SetCompressor /SOLID lzma
-    SetCompressorDictSize 16
+    SetCompressor zlib
+    ReserveFile /plugin "System.dll"
 !endif
 
 VIProductVersion "${VERSION}.0"

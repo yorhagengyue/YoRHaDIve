@@ -38,6 +38,8 @@ Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $out 'YoRHaDIve-Setup-x64
 
 ## 发布
 
+安装向导用 `System.dll` 判断系统架构。维持插件在前、各文件单独压缩的布局，避免在显示安装按钮前解压整个运行环境。发布前同时计时验证普通安装与覆盖升级，静默安装不能反映首屏等待。
+
 `build.py` 中的 `VERSION` 是安装版本。发布前核实源码提交与产物一致。GitHub Release 上传 `YoRHaDIve-Setup-x64.exe`、`YoRHaDIve-Setup-x64.exe.sha256` 和 `YoRHaDIve-ThirdParty-QtSource-6.12.1.zip`。后者提供 Qt、PySide6、Shiboken6 的对应源码。不要上传整个构建目录。
 
 保留安装程序文件名，确保 README 中的最新版本链接可用。公开后通过匿名下载核对 SHA-256 和版本。若对安装程序进行代码签名，须在签名后重新生成对应的校验文件。
