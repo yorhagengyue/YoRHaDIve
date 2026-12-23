@@ -6,10 +6,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from localdive.actions import parse_combo  # noqa: E402
-from localdive.brain import system_prompt  # noqa: E402
-from localdive.commands import parse  # noqa: E402
-from localdive.fastpath import FastPath, first_clause, split_clauses, to_combo  # noqa: E402
+from spacedive.actions import parse_combo  # noqa: E402
+from spacedive.brain import system_prompt  # noqa: E402
+from spacedive.commands import parse  # noqa: E402
+from spacedive.fastpath import FastPath, first_clause, split_clauses, to_combo  # noqa: E402
 
 fails = 0
 
@@ -97,8 +97,8 @@ eq("fp new tab", run("new tab"), ["key ctrl+t"])
 eq("fp clear", run("清除标注"), ["clear"])
 
 # --- skills: things done without a model
-from localdive import skills  # noqa: E402
-from localdive.skills import Front  # noqa: E402
+from spacedive import skills  # noqa: E402
+from spacedive.skills import Front  # noqa: E402
 
 eq("sum tokens", skills.tokens("365 乘以 24"), ["365", "*", "24"])
 eq("sum tokens symbols", skills.tokens("12x34"), ["12", "*", "34"])
@@ -121,32 +121,35 @@ eq("sum in calculator", [str(c) for c in skills.arithmetic("算一下 365 乘以
 eq("sum opens calculator", str(skills.arithmetic("打开计算器算 128 加 256", other)[0]), 'open "calculator"')
 eq("sum not a sum", skills.arithmetic("算了不要了", other), None)
 yes = lambda p: True  # noqa: E731
-eq("folder named", [str(c) for c in skills.new_folder("新建一个叫发票的文件夹", expl, yes)][:4],
-   ["key ctrl+shift+n", "await_edit", 'type "发票"', "key enter"])
-eq("folder named after", [str(c) for c in skills.new_folder("新建一个文件夹，名字叫发票", expl, yes)][2], 'type "发票"')
+eq("folder named", [str(c) for c in skills.new_folder("新建一个叫发票的文件夹", expl, yes)], ['folders "发票"'])
+eq("folder by hand", [str(c) for c in skills.by_hand("发票")][:4], ["key ctrl+shift+n", "await_edit", 'type "发票"', "key enter"])
+eq("folder named after", [str(c) for c in skills.new_folder("新建一个文件夹，名字叫发票", expl, yes)], ['folders "发票"'])
 eq("folder needs explorer", skills.new_folder("新建一个叫发票的文件夹", other, yes), None)
 many = skills.new_folder(r"到 D:\demo 里新建三个文件夹，分别叫 一月、二月、三月", other, yes)
-eq("folders at a path", [(c.op, c.text) for c in many if c.op in ("open", "type")],
-   [("open", "D:" + chr(92) + "demo"), ("type", "一月"), ("type", "二月"), ("type", "三月")])
+eq("folders at a path", [(c.op, c.text) for c in many], [("open", "D:" + chr(92) + "demo"), ("folders", "一月\n二月\n三月")])
 eq("folder name from elsewhere goes to the model", skills.new_folder("新建一个文件夹，用计算器上显示的结果当名字", expl, yes), None)
+eq("folders whose names ran together", skills.new_folder("新建三个文件夹，分别叫归档发票旅行", expl, yes), None)
+eq("two of the names ran together", skills.new_folder("新建三个文件夹，分别叫合同归档、菜谱", expl, yes), None)
+eq("folders whose names are still to come", skills.new_folder("新建三个文件夹", expl, yes), None)
+eq("folders counted in figures", [c.text for c in skills.new_folder("新建2个文件夹，分别叫归档、发票", expl, yes)], ["归档\n发票"])
 eq("folder bare", [str(c) for c in skills.new_folder("新建一个文件夹", expl, yes)], ["key ctrl+shift+n"])
-eq("rename", [str(c) for c in skills.rename("重命名为 新记录", expl)],
+eq("rename", [str(c) for c in skills.rename("重命名为 新记录", expl)][:4],
    ["key f2", "await_edit", 'type "新记录"', "key enter"])     # the extension is left alone
 eq("snap left", [str(c) for c in skills.window("把这个窗口靠到屏幕左边")], ["key win+left"])
 items = {"旧记录": 3, "归档": 5, "a": 7, "草稿": 8}
 fi = lambda n: items.get(n.strip())  # noqa: E731
-eq("file rename", [str(c) for c in skills.files("把 旧记录 这个文件重命名为 新记录", expl, fi)],
+eq("file rename", [str(c) for c in skills.files("把 旧记录 这个文件重命名为 新记录", expl, fi)][:5],
    ["click #3", "key f2", "await_edit", 'type "新记录"', "key enter"])
 eq("file rename with extension", [str(c) for c in skills.files("把 旧记录 重命名为 新记录.md", expl, fi)][3], "key ctrl+a")
 eq("file move", [str(c) for c in skills.files("把 a 这个文件移到 归档 文件夹里", expl, fi)][:3], ["click #7", "key ctrl+x", "dclick #5"])
 eq("file move onto itself refused", skills.files("把 归档 移到 归档 里", expl, fi), None)
-eq("file copy", [str(c) for c in skills.files("把 草稿 这个文件复制一份，就放在这个文件夹里", expl, fi)], ["click #8", "key ctrl+c", "key ctrl+v"])
+eq("file copy", [str(c) for c in skills.files("把 草稿 这个文件复制一份，就放在这个文件夹里", expl, fi)][:3], ["click #8", "key ctrl+c", "key ctrl+v"])
 eq("file delete asks first", [c.op for c in skills.files("把 草稿 这个文件删掉", expl, fi)], ["confirm", "click", "key"])
 eq("file open", [str(c) for c in skills.files("打开 归档 这个文件夹", expl, fi)], ["dclick #5"])
 eq("file unknown item", skills.files("把 不存在 删掉", expl, fi), None)
 eq("file skill needs explorer", skills.files("打开 归档 这个文件夹", other, fi), None)
 made = {"报告": 4}
-eq("name corrected", [str(c) for c in skills.fix_name("新建一个叫 报告 的文件夹", "不对，名字应该是 报告二", expl, lambda n: made.get(n))],
+eq("name corrected", [str(c) for c in skills.fix_name("新建一个叫 报告 的文件夹", "不对，名字应该是 报告二", expl, lambda n: made.get(n))][:5],
    ["click #4", "key f2", "await_edit", 'type "报告二"', "key enter"])
 eq("name corrected, other wording", [str(c) for c in skills.fix_name("新建一个文件夹，名字叫 报告", "错了，叫 报告二", expl, lambda n: made.get(n))][3], 'type "报告二"')
 eq("correction about something else goes to the model", skills.fix_name("打开计算器", "不对，是打开画图", expl, lambda n: None), None)
@@ -155,7 +158,8 @@ eq("split comma verb", split_clauses("打开计算器，输入 5"), ["打开计�
 eq("split when done", split_clauses("新建文件夹叫 a，建完把这个窗口最大化"), ["新建文件夹叫 a", "把这个窗口最大化"])
 
 fp2 = FastPath(lambda n: None, lambda n: n in ("计算器", "calculator"), lambda n: n in ("计算器",), lambda: "chrome.exe",
-               lambda cmb: parse_combo(cmb) is not None, front=lambda: other, path_exists=lambda p: p.startswith("D:"))
+               lambda cmb: parse_combo(cmb) is not None, front=lambda: other, path_exists=lambda p: p.startswith("D:"),
+               closing=lambda n: "alt+f4" if n == "计算器" else "")
 cmds, done, rest = fp2.plan(r"打开计算器算一下 365 乘以 24，然后到 D:\demo 里新建一个文件夹，用计算器上显示的结果当名字")
 eq("plan covers the sum", done[:1], ["打开计算器算一下 365 乘以 24"])
 eq("plan leaves the naming to the model", rest.endswith("用计算器上显示的结果当名字"), True)
@@ -165,34 +169,39 @@ eq("plan close app", [str(c) for c in fp2.plan("关掉计算器")[0]], ['switch 
 eq("plan nothing known", fp2.plan("帮我把这封邮件转发给老王"), ([], [], "帮我把这封邮件转发给老王"))
 
 # --- what to make of something that was said
-from localdive.dialogue import classify, looks_like_request, repair  # noqa: E402
+from spacedive.dialogue import repair  # noqa: E402
+from spacedive.routing import Ctx, decide  # noqa: E402
 
-eq("say stop while busy", classify("停", True), ("stop", ""))
-eq("say stop while idle is nothing", classify("停", False)[0], "chatter")
-eq("say hold", classify("等一下", True), ("hold", ""))
-eq("say replace", classify("等一下，先打开计算器", True), ("replace", "打开计算器"))
-eq("say replace 2", classify("算了，改成打开画图", True), ("replace", "打开画图"))
-eq("say correct", classify("不对，名字叫发票二", True)[0], "correct")
-eq("say bare no", classify("不对", True), ("stop", ""))
-eq("say add", classify("做完之后把窗口最大化", True), ("add", "把窗口最大化"))
-eq("say request while busy is queued", classify("打开计算器", True), ("add", "打开计算器"))
-eq("say request", classify("打开计算器", False), ("request", "打开计算器"))
-eq("say restart mid sentence", classify("打开计算器，不对，打开画图", False), ("request", "打开画图"))
-eq("say cancelled mid sentence", classify("打开计算器，算了", False)[0], "chatter")
-eq("say correction just after a task", classify("不对，叫发票二", False, recent=True)[0], "correct")
-eq("chatter lunch", classify("今天中午吃什么好呢", False)[0], "chatter")
-eq("chatter filler", classify("嗯嗯好的", True)[0], "chatter")
-eq("chatter laughing", classify("哈哈哈哈", False)[0], "chatter")
-eq("chatter colleague", classify("那个报表你昨天发给老王了吗", False)[0], "request")   # has 发给: goes to the model, which must decline
-eq("request question", looks_like_request("这个文件夹里有几个文件"), True)
-eq("request question about the page", looks_like_request("这所大学是哪一年创立的"), True)
-eq("chatter question", looks_like_request("今天中午吃什么好呢"), False)
-eq("chatter opinion", looks_like_request("我觉得还行吧"), False)
-eq("request url", looks_like_request("github.com"), True)
+
+def _heard(text, state="working", **moment):
+    got = decide(text, Ctx(state=state, **moment))
+    return got.kind, got.text
+
+
+eq("say stop while busy", _heard("停"), ("stop", ""))
+eq("say stop while idle is nothing", _heard("停", "listening")[0], "backchannel")
+eq("say hold", _heard("等一下"), ("hold", ""))
+eq("say replace", _heard("等一下，先打开计算器"), ("replace", "打开计算器"))
+eq("say replace 2", _heard("算了，改成打开画图"), ("replace", "打开画图"))
+eq("say correct", _heard("不对，名字叫发票二")[0], "correct")
+eq("say bare no: rest, they will say what is wrong", _heard("不对")[0], "hold")
+eq("say add", _heard("做完之后把窗口最大化"), ("add", "把窗口最大化"))
+eq("say request while busy is queued", _heard("打开计算器"), ("add", "打开计算器"))
+eq("say request", _heard("打开计算器", "listening"), ("request", "打开计算器"))
+eq("say restart mid sentence", _heard("打开计算器，不对，打开画图", "listening"), ("request", "打开画图"))
+eq("say cancelled mid sentence", _heard("打开计算器，算了", "listening")[0], "backchannel")
+eq("say correction just after a task", _heard("不对，叫发票二", "listening", since_task=5.0)[0], "correct")
+eq("a word that only sounds like stop", _heard("听")[0], "not_for_me")
+eq("chatter lunch", _heard("今天中午吃什么好呢")[0], "not_for_me")
+eq("chatter filler", _heard("嗯嗯好的")[0], "backchannel")
+eq("chatter laughing", _heard("哈哈哈哈", "listening")[0], "backchannel")
+eq("chatter colleague", _heard("那个报表你昨天发给老王了吗")[0], "not_for_me")
+eq("question about the folder", _heard("这个文件夹里有几个文件", "listening")[0], "question")
+eq("request url", _heard("github.com", "listening")[0], "request")
 eq("repair keeps plain", repair("打开计算器"), "打开计算器")
 
 # --- one sentence cut into pieces by the speaker's pauses
-from localdive.dialogue import announces_more, continues, join  # noqa: E402
+from spacedive.dialogue import announces_more, continues, join  # noqa: E402
 
 eq("announce", announces_more("新建8个文件夹。"), True)
 eq("announce not a question", announces_more("这个文件夹里有几个文件"), False)
@@ -207,20 +216,20 @@ eq("piece 4 joined", join(s3, "桃子, 芒果, 荔枝。"), "新建8个文件夹
 eq("stop is not a piece", continues(s3, "停"), False)
 eq("chatter is not a piece", continues("打开计算器", "今天中午吃什么"), False)
 eq("a new request is not a piece", continues(s3, "打开计算器"), False)
-eq("stop misheard while busy", classify("听", True), ("stop", ""))
-eq("stop misheard while idle", classify("听", False)[0], "chatter")
 grown = fp2.plan(r"到 D:\\demo 里" + "新建8个文件夹，分别叫苹果、香蕉、橙子、西瓜、胡桃")[0]
 first = fp2.plan(r"到 D:\\demo 里" + "新建8个文件夹，分别叫苹果、香蕉、橙子、西瓜")[0]
-eq("a grown list is the same commands plus more", [str(c) for c in grown[:len(first)]] == [str(c) for c in first] and len(grown) > len(first), True)
+eq("a grown list is the same commands with more names", ([str(c) for c in grown[:-1]], grown[-1].text), ([str(c) for c in first[:-1]], first[-1].text + "\n胡桃"))
 
 # --- the words shown next to what it is doing
-from localdive.commands import Command as _C  # noqa: E402
-from localdive.phrases import describe  # noqa: E402
+from spacedive.commands import Command as _C  # noqa: E402
+from spacedive.phrases import describe  # noqa: E402
 
 eq("words click", describe(_C("click", name="保存")), "点「保存」")
 eq("words click by number", describe(_C("click", target=4), "发票"), "点「发票」")
 eq("words type", describe(_C("type", text="明天下午三点开会，记得带上合同")), "输入「明天下午三点开会，记得…」")
 eq("words shortcut", describe(_C("key", text="ctrl+shift+n")), "新建文件夹")
+eq("words folder", describe(_C("folders", text="发票")), "新建文件夹「发票」")
+eq("words folders", describe(_C("folders", text="发票\n合同")), "新建 2 个文件夹")
 eq("words key", describe(_C("key", text="ctrl+b")), "按 Ctrl+B")
 eq("words open app", describe(_C("open", text="calculator")), "打开 计算器")
 eq("words open folder", describe(_C("open", text="D:" + chr(92) + "localdive-demo")), "打开 localdive-demo")
@@ -228,9 +237,9 @@ eq("words sum", describe(_C("keys", text="esc num1 num2 num8 multiply num3 num6 
 eq("words nothing for a look", describe(_C("look")), "")
 
 # --- its own settings: matched from the words, no model
-from localdive import selfset  # noqa: E402
-from localdive.commands import parse as _parse  # noqa: E402
-from localdive.config import Config as _Cfg  # noqa: E402
+from spacedive import selfset  # noqa: E402
+from spacedive.commands import parse as _parse  # noqa: E402
+from spacedive.config import Config as _Cfg  # noqa: E402
 
 _c = _Cfg()
 
@@ -279,8 +288,8 @@ eq("own plan: a setting, then a task", [str(c) for c in fp2.plan("动作快一�
 eq("own prompt tells the model", "set KEY VALUE" in system_prompt(False), True)
 
 # --- taking things back, slips of the tongue
-from localdive.dialogue import repair as _repair  # noqa: E402
-from localdive.rollback import ROLLBACK as _RB, undo_count as _undo  # noqa: E402
+from spacedive.dialogue import repair as _repair  # noqa: E402
+from spacedive.rollback import ROLLBACK as _RB, undo_count as _undo  # noqa: E402
 
 eq("slip: two markers in a row", _repair("把小李的进度改成 70%，不对，说错了，是把小张的进度改成 50%"), "把小张的进度改成 50%")
 eq("slip: only the thing is said again", _repair("再写一行 测试进度偏慢，不对，是 测试下周加人"), "再写一行 测试下周加人")
@@ -296,6 +305,10 @@ eq("undo count: going to a cell is no change", _undo([("click", "Name Box", "EXC
 eq("undo count: one formatting click", _undo([("click", "Name Box", "EXCEL.EXE"), ("type", "A1:C1", "EXCEL.EXE"), ("key", "enter", "EXCEL.EXE"), ("click", "Bold", "EXCEL.EXE")]), 1)
 eq("undo count: typing in a word processor is for the model", _undo([("type", "hello", "WINWORD.EXE")]), None)
 eq("undo count: a cell picked by pointing", _undo([("tap", "", "EXCEL.EXE"), ("type", "文档\t小陈\t10%\n", "EXCEL.EXE")]), 3)
+_MOVED = [("click", "a.txt", "explorer.exe"), ("key", "ctrl+x", "explorer.exe"), ("dclick", "归档", "explorer.exe"), ("key", "ctrl+v", "explorer.exe"), ("key", "alt+left", "explorer.exe")]
+eq("undo count: a file that was moved is one change", _undo(_MOVED, guess=True), 1)
+eq("undo count: a file that was only cut is none", _undo(_MOVED[1:2]), 0)
+eq("undo count: words that were cut", _undo([("key", "ctrl+x", "WINWORD.EXE")]), 1)
 eq("undo count: a guess to start from", _undo([("type", "hello", "WINWORD.EXE"), ("click", "Something", "WINWORD.EXE")], guess=True), 1)
 
 # --- prompt variants

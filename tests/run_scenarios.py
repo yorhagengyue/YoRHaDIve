@@ -30,9 +30,9 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.stdout.reconfigure(encoding="utf-8")
 
 import vdesk  # noqa: E402
-from localdive import perception as P  # noqa: E402
-from localdive.agent import Agent  # noqa: E402
-from localdive.config import Config  # noqa: E402
+from spacedive import perception as P  # noqa: E402
+from spacedive.agent import Agent  # noqa: E402
+from spacedive.config import Config  # noqa: E402
 
 user32 = ctypes.WinDLL("user32")
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -240,7 +240,7 @@ class Run:
                 focus = find_window()
                 time.sleep(2.0)
         if focus:
-            self.agent.input.focus_window(focus)
+            self.agent.executor.input.focus_window(focus)
             time.sleep(0.4)
 
     def reset(self) -> list[str]:
@@ -262,7 +262,7 @@ class Run:
             for w in left:
                 p = w.process.lower()
                 if p in SHELL:
-                    self.agent.input.combo("esc")
+                    self.agent.executor.input.combo("esc")
                 elif self.ours(w):
                     user32.PostMessageW(w.hwnd, 0x0010, 0, 0)
             time.sleep(0.7)

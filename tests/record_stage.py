@@ -1,6 +1,6 @@
 """Record a demo: the real app driving the sandbox stage, captured as video.
 
-    python tests/record_stage.py NAME [--seconds N] -- <args passed to localdive>
+    python tests/record_stage.py NAME [--seconds N] -- <args passed to spacedive>
 
 Only the stage window's rectangle is recorded, so nothing else on the desktop ends up in
 the file. Output: data/recordings/NAME.mp4
@@ -46,7 +46,7 @@ def main() -> int:
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-pix_fmt", "yuv420p", str(target)],
         stdin=subprocess.PIPE, cwd=ROOT)
     time.sleep(1.0)
-    app = subprocess.Popen([str(PY), "-m", "localdive", "--log", *extra], cwd=ROOT)
+    app = subprocess.Popen([str(PY), "-m", "spacedive", "--log", *extra], cwd=ROOT)
     t0 = time.time()
     while app.poll() is None and time.time() - t0 < seconds:
         time.sleep(0.2)

@@ -25,8 +25,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from localdive import perception as P  # noqa: E402
-from localdive.config import Config  # noqa: E402
+from spacedive import perception as P  # noqa: E402
+from spacedive.config import Config  # noqa: E402
 from run_real import DATA, DEMO, Real, pids_of, said_has, user32  # noqa: E402
 
 OFFICE = {"excel.exe", "winword.exe", "powerpnt.exe"}
@@ -111,8 +111,8 @@ def close_ours(r: Real) -> None:
         time.sleep(1.3)
         fg = user32.GetForegroundWindow()
         if fg and fg not in r.before and P.process_name(P.window_pid(fg)).lower() in OURS:
-            r.agent.input.focus_window(fg)             # "save your changes?": No
-            r.agent.input.presses(["n"])
+            r.agent.executor.input.focus_window(fg)             # "save your changes?": No
+            r.agent.executor.input.presses(["n"])
             time.sleep(0.9)
     old = getattr(r, "old_pids", {})
     for image in OURS:
@@ -201,11 +201,11 @@ def ppt(r: Real) -> None:
     def deck_ok(slides):
         flat = [" ".join(s) for s in slides]
         # PowerPoint itself capitalises the first letter of a line as it is typed, for a person too
-        ok = len(slides) == 2 and "localdive" in flat[0].lower() and "演示" in flat[0] and "12" in flat[0] and "三个要点" in flat[1]
+        ok = len(slides) == 2 and "spacedive" in flat[0].lower() and "演示" in flat[0] and "12" in flat[0] and "三个要点" in flat[1]
         return ok, f"{len(slides)} 页：{[f[:34] for f in flat]}"
 
     r.step(part, "两页幻灯片、另存",
-           r"打开 PowerPoint 新建空白演示文稿，标题写 localdive 演示，副标题写 2026 年 12 月，再加一页，标题写 三个要点，"
+           r"打开 PowerPoint 新建空白演示文稿，标题写 spacedive 演示，副标题写 2026 年 12 月，再加一页，标题写 三个要点，"
            r"然后另存为 D:\localdive-demo\演示.pptx",
            file_check("演示.pptx", pptx_slides, deck_ok), 300, answer=True)
     close_ours(r)

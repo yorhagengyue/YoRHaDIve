@@ -29,9 +29,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from localdive import perception as P  # noqa: E402
-from localdive.agent import Agent  # noqa: E402
-from localdive.config import Config  # noqa: E402
+from spacedive import perception as P  # noqa: E402
+from spacedive.agent import Agent  # noqa: E402
+from spacedive.config import Config  # noqa: E402
 
 user32 = ctypes.WinDLL("user32")
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -110,9 +110,9 @@ class Real:
         end = time.time() + secs
         time.sleep(0.15)
         while time.time() < end:
-            if not self.agent.busy and self.agent.inbox.empty() and self.agent.state == "listening":
+            if self.agent.idle():
                 time.sleep(0.25)
-                if not self.agent.busy and self.agent.inbox.empty():
+                if self.agent.idle():
                     return True
             time.sleep(0.05)
         return False
@@ -177,7 +177,7 @@ class Real:
         time.sleep(0.9)
         h = self.explorer()
         if h:
-            self.agent.input.focus_window(h)
+            self.agent.executor.input.focus_window(h)
             time.sleep(0.4)
         return h
 
@@ -194,7 +194,7 @@ class Real:
         if hwnd:
             self.mine.add(hwnd)
             time.sleep(1.5)
-            self.agent.input.focus_window(hwnd)
+            self.agent.executor.input.focus_window(hwnd)
             time.sleep(0.5)
         return hwnd
 
@@ -413,25 +413,21 @@ def speech(r: Real) -> None:
     """Spoken audio (synthesised sentences with real pauses and overlaps between them) is played into
     the real speech recogniser at real speed, exactly where the microphone would be. What comes out
     goes to the agent as it would in use: half-finished sentences as previews, finished ones as requests."""
-    from localdive.stt import Stt
+    from spacedive.listen import wire
+    from spacedive.stt import Stt
     part = "真实语音"
 
     def play(wav: str) -> list[str]:
         heard: list[str] = []
         closed = threading.Event()
 
+        to_agent = wire(r.agent)
+
         def on(ev: dict) -> None:
-            k = ev["type"]
-            if k == "speech_start":
-                r.agent.hearing(True)
-            elif k == "dropped":
-                r.agent.hearing(False)
-            elif k == "partial" and ev.get("text"):
-                r.agent.preview(ev["text"])
-            elif k == "final":
+            if ev["type"] == "final":
                 heard.append(ev["text"])
-                r.agent.submit(ev["text"], "voice")
-            elif k == "closed":
+            to_agent(ev)
+            if ev["type"] == "closed":
                 closed.set()
 
         r.clear()
@@ -447,7 +443,7 @@ def speech(r: Real) -> None:
     # slow, deliberate actions here, so that what is said next really lands in the middle of the work
     # (at normal speed it finishes the folders faster than the sentence listing them is spoken)
     r.cfg.action_speed = "deliberate"
-    r.agent.apply_speed()
+    r.agent.executor.apply_speed()
 
     r.fresh_demo()
     r.open_demo()
@@ -478,7 +474,7 @@ def speech(r: Real) -> None:
     r.close_mine()
 
     r.cfg.action_speed = "balanced"
-    r.agent.apply_speed()
+    r.agent.executor.apply_speed()
     heard = play("repair.wav")
     r.row(part, "一句话里改口", bool(r.paint()) and not r.calc(), f"听成 {heard}；画图{'开了' if r.paint() else '没开'}，计算器{'也开了' if r.calc() else '没开'}", 0)
     r.close_mine()

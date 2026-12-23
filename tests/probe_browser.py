@@ -17,7 +17,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8")
-from localdive import perception as P  # noqa: E402
+from spacedive import perception as P  # noqa: E402
 
 CANDIDATES = {
     "chrome": [r"C:\Program Files\Google\Chrome\Application\chrome.exe",
@@ -31,7 +31,7 @@ def launch(which: str) -> tuple[subprocess.Popen, Path]:
     exe = next((p for p in CANDIDATES[which] if Path(p).exists()), None)
     if not exe:
         raise SystemExit(f"{which} not found")
-    profile = Path(tempfile.mkdtemp(prefix="localdive_browser_"))
+    profile = Path(tempfile.mkdtemp(prefix="spacedive_browser_"))
     url = (ROOT / "tests" / "page.html").as_uri()
     proc = subprocess.Popen([exe, f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check",
                              "--disable-sync", "--window-size=1100,900", "--window-position=200,60", url])
@@ -61,7 +61,7 @@ def main() -> int:
         for attempt in range(3):
             snap = per.snapshot(hwnd)
             inter = [e for e in snap.elements if e.kind != "text"]
-            print(f"attempt {attempt}: raw {snap.raw_count}, kept {len(snap.elements)}, interactive {len(inter)}, {snap.took_ms:.0f} ms")
+            print(f"attempt {attempt}: {len(snap.elements)} elements, interactive {len(inter)}, {snap.took_ms:.0f} ms")
             if any(e.name == "查询" for e in inter):
                 break
             time.sleep(1.0)

@@ -18,8 +18,8 @@ from PySide6.QtCore import QPointF, QRectF, Qt  # noqa: E402
 from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
-from localdive.ui import glass  # noqa: E402
-from localdive.ui.widgets import Callout, InputBar, Panel, Pointer  # noqa: E402
+from spacedive.ui import glass  # noqa: E402
+from spacedive.ui.widgets import Callout, InputBar, Panel, Pointer  # noqa: E402
 
 INF = 1e9
 COLS, CW, CH, HEAD = 3, 780, 250, 30

@@ -1,4 +1,4 @@
-"""Give localdive ONE sentence on the real desktop, record what it does, check the result.
+"""Give spacedive ONE sentence on the real desktop, record what it does, check the result.
 
     python tests/run_task.py NAME "sentence" [--set key=value ...]
 
@@ -24,8 +24,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from localdive import perception as P  # noqa: E402
-from localdive.actions import Input  # noqa: E402
+from spacedive import perception as P  # noqa: E402
+from spacedive.actions import Input  # noqa: E402
 
 user32 = ctypes.WinDLL("user32")
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -92,7 +92,7 @@ def main() -> int:
         stdin=subprocess.PIPE, cwd=ROOT)
     time.sleep(1.0)
     log_from = LOG.stat().st_size if LOG.exists() else 0
-    args = [str(PY), "-m", "localdive", "--no-stt", "--muted", "--log", "--auto-answer", "yes",
+    args = [str(PY), "-m", "spacedive", "--no-stt", "--muted", "--log", "--auto-answer", "yes",
             "--exit-after", "1", "--say", task, *sets]
     t0 = time.time()
     app = subprocess.Popen(args, cwd=ROOT)

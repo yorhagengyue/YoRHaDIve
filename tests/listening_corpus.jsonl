@@ -1,0 +1,514 @@
+{"id": "h001", "split": "held", "text": "停", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "h002", "split": "held", "text": "哎哎哎停停停", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "h003", "split": "held", "text": "别点了别点了", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "h004", "split": "held", "text": "快停下来啊", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "h005", "split": "held", "text": "算了不弄了", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "h006", "split": "held", "text": "stop stop", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "h007", "split": "held", "text": "停", "ctx": {}, "expect": ["backchannel"]}
+{"id": "h008", "split": "held", "text": "停", "ctx": {"answering": true}, "expect": ["stop"]}
+{"id": "h009", "split": "held", "text": "停车费一个小时多少钱", "ctx": {"state": "working"}, "expect": ["not_for_me", "question"]}
+{"id": "h010", "split": "held", "text": "听说他们下周要搬办公室", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h011", "split": "held", "text": "定金我已经付了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h012", "split": "held", "text": "公交在哪一站停啊", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h013", "split": "held", "text": "挺好的", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "h014", "split": "held", "text": "停用这个插件", "ctx": {}, "expect": ["request"]}
+{"id": "h015", "split": "held", "text": "听", "ctx": {"state": "working"}, "expect": ["backchannel", "unclear"]}
+{"id": "h016", "split": "held", "text": "取消勾选第二项", "ctx": {}, "expect": ["request"]}
+{"id": "h017", "split": "held", "text": "等一下啊，我接个电话", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "h018", "split": "held", "text": "先等等，让我看一眼", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "h019", "split": "held", "text": "暂停一下", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "h020", "split": "held", "text": "你先别动，我看看对不对", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "h021", "split": "held", "text": "wait a second", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "h022", "split": "held", "text": "好了你继续吧", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "h023", "split": "held", "text": "接着来", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "h024", "split": "held", "text": "我看完了，继续", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "h025", "split": "held", "text": "他还在继续讲呢", "ctx": {"state": "paused"}, "expect": ["not_for_me"]}
+{"id": "h026", "split": "held", "text": "确认发送", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 2.0}, "expect": ["confirm_yes"]}
+{"id": "h027", "split": "held", "text": "好的", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 1.5, "duration": 0.5}, "expect": ["confirm_yes"]}
+{"id": "h028", "split": "held", "text": "好的，那我们下午三点见", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 2.0}, "expect": ["not_for_me"]}
+{"id": "h029", "split": "held", "text": "好", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 25.0}, "expect": ["backchannel"]}
+{"id": "h030", "split": "held", "text": "嗯对对对就是那个", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 3.0}, "expect": ["backchannel"]}
+{"id": "h031", "split": "held", "text": "先别发", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 3.0}, "expect": ["confirm_no"]}
+{"id": "h032", "split": "held", "text": "不发了", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 5.0}, "expect": ["confirm_no"]}
+{"id": "h033", "split": "held", "text": "删吧", "ctx": {"state": "confirm", "question": "删除 3 个文件", "asked_s": 4.0}, "expect": ["confirm_yes"]}
+{"id": "h034", "split": "held", "text": "发送", "ctx": {"state": "confirm", "question": "删除 3 个文件", "asked_s": 2.0}, "expect": ["unclear", "not_for_me"]}
+{"id": "h035", "split": "held", "text": "可以啊，周末一起去", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 2.0}, "expect": ["not_for_me"]}
+{"id": "h036", "split": "held", "text": "那个，确定", "ctx": {"state": "confirm", "question": "删除 3 个文件", "asked_s": 6.0}, "expect": ["confirm_yes"]}
+{"id": "h037", "split": "held", "text": "你确认了没有啊", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 3.0}, "expect": ["not_for_me"]}
+{"id": "h038", "split": "held", "text": "不对，应该发给李梅", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 3.0}, "expect": ["correct"]}
+{"id": "h039", "split": "held", "text": "这条是发给谁的", "ctx": {"state": "confirm", "question": "发送消息", "asked_s": 3.0}, "expect": ["question"]}
+{"id": "h040", "split": "held", "text": "等等我看一下内容", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 2.0}, "expect": ["hold"]}
+{"id": "h041", "split": "held", "text": "行", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 2.0, "duration": 0.4}, "expect": ["confirm_yes"]}
+{"id": "h042", "split": "held", "text": "对，是昨天那份", "ctx": {"state": "confirm", "question": "发送消息给王强", "asked_s": 2.0}, "expect": ["not_for_me"]}
+{"id": "h043", "split": "held", "text": "算了别弄这个了，帮我打开画图", "ctx": {"state": "working"}, "expect": ["replace"], "has": "打开画图"}
+{"id": "h044", "split": "held", "text": "不用了，直接关掉浏览器吧", "ctx": {"state": "working"}, "expect": ["replace"], "has": "关掉浏览器"}
+{"id": "h045", "split": "held", "text": "停，先帮我把音乐关了", "ctx": {"state": "working"}, "expect": ["replace"], "has": "把音乐关了"}
+{"id": "h046", "split": "held", "text": "不对，是第三行不是第二行", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "h047", "split": "held", "text": "说错了，是下周二", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "h048", "split": "held", "text": "名字写错了，应该是陈晓雨", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "h049", "split": "held", "text": "不是这个窗口，是右边那个", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "h050", "split": "held", "text": "不对，字号要二十四", "ctx": {"since_task": 5.0}, "expect": ["correct"]}
+{"id": "h051", "split": "held", "text": "不对啊他昨天明明答应了的", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h052", "split": "held", "text": "弄完以后顺便把窗口最小化", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "h053", "split": "held", "text": "然后再帮我截个图", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "h054", "split": "held", "text": "另外他那边的房租也涨了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h055", "split": "held", "text": "对了，文件名后面加上日期", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "h056", "split": "held", "text": "呃，那个，帮我打开一下 VS Code 的 terminal", "ctx": {}, "expect": ["request"]}
+{"id": "h057", "split": "held", "text": "把这个 PDF 转成 Word", "ctx": {}, "expect": ["request"]}
+{"id": "h058", "split": "held", "text": "在第二个标签页里搜一下 pandas 的 groupby 怎么用", "ctx": {}, "expect": ["request"]}
+{"id": "h059", "split": "held", "text": "帮我写一封邮件给房东，说空调坏了，不是我弄坏的", "ctx": {}, "expect": ["request"], "is": "帮我写一封邮件给房东，说空调坏了，不是我弄坏的"}
+{"id": "h060", "split": "held", "text": "打开记事本写上会议改到周四，不对外公布", "ctx": {}, "expect": ["request"], "is": "打开记事本写上会议改到周四，不对外公布"}
+{"id": "h061", "split": "held", "text": "打开设置，不对，打开控制面板", "ctx": {}, "expect": ["request"], "is": "打开控制面板"}
+{"id": "h062", "split": "held", "text": "帮我新建一个 folder 叫 invoice", "ctx": {}, "expect": ["request"]}
+{"id": "h063", "split": "held", "text": "把音量调小一点", "ctx": {}, "expect": ["request"]}
+{"id": "h064", "split": "held", "text": "提醒我五点钟去接孩子", "ctx": {}, "expect": ["request"]}
+{"id": "h065", "split": "held", "text": "给小雨发微信说我不去了，算了吧你们去就行", "ctx": {}, "expect": ["request"], "is": "给小雨发微信说我不去了，算了吧你们去就行"}
+{"id": "h066", "split": "held", "text": "切到那个 Excel 表，把 B 列求和", "ctx": {}, "expect": ["request"]}
+{"id": "h067", "split": "held", "text": "这一页主要讲的什么", "ctx": {}, "expect": ["question"]}
+{"id": "h068", "split": "held", "text": "左下角那个红点是什么意思", "ctx": {"state": "working"}, "expect": ["question"]}
+{"id": "h069", "split": "held", "text": "新加坡现在几点", "ctx": {}, "expect": ["question"]}
+{"id": "h070", "split": "held", "text": "做到哪一步了", "ctx": {"state": "working"}, "expect": ["question"]}
+{"id": "h071", "split": "held", "text": "动作再快一点", "ctx": {}, "expect": ["settings"]}
+{"id": "h072", "split": "held", "text": "字再大一点", "ctx": {"state": "working"}, "expect": ["settings"]}
+{"id": "h073", "split": "held", "text": "把刚才那步撤回", "ctx": {"since_task": 4.0}, "expect": ["rollback"]}
+{"id": "h074", "split": "held", "text": "不要刚才那个了，退回去", "ctx": {"since_task": 4.0}, "expect": ["rollback"]}
+{"id": "h075", "split": "held", "text": "都放到一个新文件夹里", "ctx": {"previous": "帮我把桌面上的截图", "since_heard": 1.6}, "expect": ["continue_previous"]}
+{"id": "h076", "split": "held", "text": "中午你吃什么", "ctx": {"state": "working", "previous": "打开微信", "since_heard": 1.2}, "expect": ["not_for_me"]}
+{"id": "h077", "split": "held", "text": "说我十分钟后到", "ctx": {"state": "working", "previous": "给陈晓雨发一条消息", "since_heard": 1.9}, "expect": ["continue_previous"]}
+{"id": "h078", "split": "held", "text": "附近的五金店", "ctx": {"previous": "搜索一下", "since_heard": 2.0}, "expect": ["continue_previous"]}
+{"id": "h079", "split": "held", "text": "嗯", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "h080", "split": "held", "text": "哦这样啊", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "h081", "split": "held", "text": "谢谢你啊", "ctx": {}, "expect": ["backchannel"]}
+{"id": "h082", "split": "held", "text": "喂，你好，对，我在楼下了", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "h083", "split": "held", "text": "你把那个快递帮我拿上来呗", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h084", "split": "held", "text": "我觉得这个方案客户肯定不会同意", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h085", "split": "held", "text": "雨落在窗台，我还在等一个回答", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "h086", "split": "held", "text": "老板让你把报告发给他", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h087", "split": "held", "text": "昨晚那场球你看了吗", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "h088", "split": "held", "text": "妈，我今天不回家吃饭了", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "h089", "split": "held", "text": "接下来为您播报今天的天气", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "h090", "split": "held", "text": "我们一起走过那条长长的街", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "h091", "split": "held", "text": "你下午有空吗，一起过一遍 PPT", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "h092", "split": "held", "text": "帮我把", "ctx": {}, "expect": ["unclear"]}
+{"id": "h093", "split": "held", "text": "打开那个，呃", "ctx": {}, "expect": ["unclear"]}
+{"id": "h094", "split": "held", "text": "大开机是笨", "ctx": {"confidence": -1.1}, "expect": ["unclear"]}
+{"id": "h095", "split": "held", "text": "好", "ctx": {"source": "typed", "state": "confirm", "question": "发送消息给王强", "asked_s": 40.0}, "expect": ["confirm_yes"]}
+{"id": "h096", "split": "held", "text": "中午吃什么", "ctx": {"source": "typed"}, "expect": ["question"]}
+{"id": "h097", "split": "held", "text": "把第二段删掉", "ctx": {"source": "typed", "state": "working"}, "expect": ["add"]}
+{"id": "h098", "split": "held", "text": "照做", "ctx": {"ignored": "把窗帘那张图发给小雨"}, "expect": ["request"], "is": "把窗帘那张图发给小雨"}
+{"id": "h099", "split": "held", "text": "第二个", "ctx": {"question": "要打开哪一个文件？", "asked_s": 3.0, "since_task": 3.0}, "expect": ["add", "request"]}
+{"id": "h100", "split": "held", "text": "赶紧停", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "h101", "split": "held", "text": "停停停点错了", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "h102", "split": "held", "text": "停放的位置不对", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h103", "split": "held", "text": "停止共享", "ctx": {"names": ["停止共享", "静音"]}, "expect": ["request"]}
+{"id": "h104", "split": "held", "text": "定位到第五行", "ctx": {}, "expect": ["request"]}
+{"id": "h105", "split": "held", "text": "稍等一下哈，我回个消息", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "h106", "split": "held", "text": "缓一下", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "h107", "split": "held", "text": "行，你接着弄", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "h108", "split": "held", "text": "没问题", "ctx": {"state": "confirm", "question": "发送邮件给刘经理", "asked_s": 2.0}, "expect": ["confirm_yes"]}
+{"id": "h109", "split": "held", "text": "好的呀，明天见", "ctx": {"state": "confirm", "question": "发送邮件给刘经理", "asked_s": 3.0}, "expect": ["not_for_me", "backchannel"]}
+{"id": "h110", "split": "held", "text": "发出去吧", "ctx": {"state": "confirm", "question": "发送邮件给刘经理", "asked_s": 15.0}, "expect": ["confirm_yes"]}
+{"id": "h111", "split": "held", "text": "确认一下时间", "ctx": {"state": "confirm", "question": "发送邮件给刘经理", "asked_s": 5.0}, "expect": ["not_for_me", "unclear"]}
+{"id": "h112", "split": "held", "text": "对", "ctx": {"state": "confirm", "question": "删除 5 个文件", "asked_s": 4.0, "since_heard": 0.8}, "expect": ["backchannel"]}
+{"id": "h113", "split": "held", "text": "抄送也加上小周", "ctx": {"state": "confirm", "question": "发送邮件给刘经理", "asked_s": 5.0}, "expect": ["correct"]}
+{"id": "h114", "split": "held", "text": "不是，我要的是 PDF 版", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "h115", "split": "held", "text": "你不对，应该先交钱再排队", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h116", "split": "held", "text": "完了之后发到群里", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "h117", "split": "held", "text": "然后我们就分手了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h118", "split": "held", "text": "麻烦把那几个窗口都关掉", "ctx": {}, "expect": ["request"]}
+{"id": "h119", "split": "held", "text": "用画图打开桌面上的那张猫", "ctx": {}, "expect": ["request"]}
+{"id": "h120", "split": "held", "text": "告诉房东我周五搬走，不续租了", "ctx": {}, "expect": ["request"], "is": "告诉房东我周五搬走，不续租了"}
+{"id": "h121", "split": "held", "text": "在标题栏输入停止营业", "ctx": {"state": "working"}, "expect": ["add"], "is": "在标题栏输入停止营业"}
+{"id": "h122", "split": "held", "text": "这俩窗口有什么区别", "ctx": {}, "expect": ["question"]}
+{"id": "h123", "split": "held", "text": "现在弄到哪儿了", "ctx": {"state": "working"}, "expect": ["question"]}
+{"id": "h124", "split": "held", "text": "放到 D 盘", "ctx": {"state": "working", "previous": "把下载里的压缩包", "since_heard": 1.3}, "expect": ["continue_previous"]}
+{"id": "h125", "split": "held", "text": "刘经理", "ctx": {"previous": "把这份报价发给", "since_heard": 2.1}, "expect": ["continue_previous"]}
+{"id": "h126", "split": "held", "text": "原来如此", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "h127", "split": "held", "text": "你把灯关一下", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h128", "split": "held", "text": "我在月台等你，你却没有来", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "h129", "split": "held", "text": "感谢各位的收听", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "h130", "split": "held", "text": "把这个改成", "ctx": {}, "expect": ["unclear"]}
+{"id": "d001", "split": "dev", "text": "停下", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d002", "split": "dev", "text": "停停停停", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d003", "split": "dev", "text": "快停", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d004", "split": "dev", "text": "停止操作", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d005", "split": "dev", "text": "别动", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d006", "split": "dev", "text": "住手", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d007", "split": "dev", "text": "算了", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d008", "split": "dev", "text": "算了吧", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d009", "split": "dev", "text": "不要了", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d010", "split": "dev", "text": "取消", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d011", "split": "dev", "text": "够了", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d012", "split": "dev", "text": "嗯，停", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d013", "split": "dev", "text": "哎呀停下来", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d014", "split": "dev", "text": "行了行了别弄了", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d015", "split": "dev", "text": "别发", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d016", "split": "dev", "text": "先不要点", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d017", "split": "dev", "text": "stop", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d018", "split": "dev", "text": "no no stop", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d019", "split": "dev", "text": "cancel that", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d020", "split": "dev", "text": "停吧停吧", "ctx": {"state": "working"}, "expect": ["stop"]}
+{"id": "d021", "split": "dev", "text": "不用弄了", "ctx": {"state": "paused"}, "expect": ["stop"]}
+{"id": "d022", "split": "dev", "text": "取消吧", "ctx": {"state": "paused"}, "expect": ["stop"]}
+{"id": "d023", "split": "dev", "text": "算了", "ctx": {}, "expect": ["backchannel"]}
+{"id": "d024", "split": "dev", "text": "取消", "ctx": {}, "expect": ["backchannel"]}
+{"id": "d025", "split": "dev", "text": "取消", "ctx": {"names": ["确定", "取消", "应用"]}, "expect": ["request"]}
+{"id": "d026", "split": "dev", "text": "停一下", "ctx": {"answering": true}, "expect": ["stop"]}
+{"id": "d027", "split": "dev", "text": "停车场在哪里", "ctx": {"state": "working"}, "expect": ["not_for_me", "question"]}
+{"id": "d028", "split": "dev", "text": "停车场在哪里", "ctx": {}, "expect": ["question"]}
+{"id": "d029", "split": "dev", "text": "停电了是不是", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d030", "split": "dev", "text": "地铁停运了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d031", "split": "dev", "text": "雨终于停了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d032", "split": "dev", "text": "他停在路边了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d033", "split": "dev", "text": "停用这个账号", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "d034", "split": "dev", "text": "停止播放音乐", "ctx": {}, "expect": ["request"]}
+{"id": "d035", "split": "dev", "text": "停止更新", "ctx": {"names": ["停止更新", "暂停 7 天"]}, "expect": ["request"]}
+{"id": "d036", "split": "dev", "text": "定", "ctx": {"state": "working"}, "expect": ["backchannel", "unclear"]}
+{"id": "d037", "split": "dev", "text": "挺", "ctx": {"state": "working"}, "expect": ["backchannel", "unclear"]}
+{"id": "d038", "split": "dev", "text": "挺好", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d039", "split": "dev", "text": "听一下这首歌", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d040", "split": "dev", "text": "听得见吗", "ctx": {}, "expect": ["question"]}
+{"id": "d041", "split": "dev", "text": "定个闹钟，明早七点", "ctx": {}, "expect": ["request"]}
+{"id": "d042", "split": "dev", "text": "别停", "ctx": {"state": "working"}, "expect": ["backchannel", "resume"]}
+{"id": "d043", "split": "dev", "text": "别停", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "d044", "split": "dev", "text": "别停啊继续弄", "ctx": {"state": "working"}, "expect": ["backchannel", "resume"]}
+{"id": "d045", "split": "dev", "text": "那边停好车了吗", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d046", "split": "dev", "text": "他说够了够了，不用再加了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d047", "split": "dev", "text": "取消订阅", "ctx": {}, "expect": ["request"]}
+{"id": "d048", "split": "dev", "text": "打开字幕", "ctx": {}, "expect": ["request"]}
+{"id": "d049", "split": "dev", "text": "我取消了那个会", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d050", "split": "dev", "text": "算了一下，大概要三千块", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d051", "split": "dev", "text": "等一下", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d052", "split": "dev", "text": "等等", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d053", "split": "dev", "text": "等会儿", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d054", "split": "dev", "text": "停一下", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d055", "split": "dev", "text": "先停一下", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d056", "split": "dev", "text": "稍等啊", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d057", "split": "dev", "text": "暂停", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d058", "split": "dev", "text": "慢着", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d059", "split": "dev", "text": "等一下等一下", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d060", "split": "dev", "text": "等一下，我接个电话", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d061", "split": "dev", "text": "停一下，我看看", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d062", "split": "dev", "text": "等等看看结果", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d063", "split": "dev", "text": "等我一下", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d064", "split": "dev", "text": "等下，有人找我", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d065", "split": "dev", "text": "先别急，我想想", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d066", "split": "dev", "text": "hold on", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d067", "split": "dev", "text": "wait wait", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d068", "split": "dev", "text": "hang on a sec", "ctx": {"state": "working"}, "expect": ["hold"]}
+{"id": "d069", "split": "dev", "text": "不对", "ctx": {"state": "working"}, "expect": ["hold", "stop"]}
+{"id": "d070", "split": "dev", "text": "不对不对", "ctx": {"state": "working"}, "expect": ["hold", "stop"]}
+{"id": "d071", "split": "dev", "text": "等一下", "ctx": {}, "expect": ["backchannel"]}
+{"id": "d072", "split": "dev", "text": "等一下", "ctx": {"state": "paused"}, "expect": ["hold", "backchannel"]}
+{"id": "d073", "split": "dev", "text": "等一下我们去楼下吃饭", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d074", "split": "dev", "text": "你等等我，我马上下来", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d075", "split": "dev", "text": "等他回来再说吧", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d076", "split": "dev", "text": "等一下", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["hold"]}
+{"id": "d077", "split": "dev", "text": "继续", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "d078", "split": "dev", "text": "继续吧", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "d079", "split": "dev", "text": "好了继续", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "d080", "split": "dev", "text": "可以继续了", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "d081", "split": "dev", "text": "好，接着做吧", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "d082", "split": "dev", "text": "没事，你继续", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "d083", "split": "dev", "text": "嗯继续", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "d084", "split": "dev", "text": "go on", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "d085", "split": "dev", "text": "continue", "ctx": {"state": "paused"}, "expect": ["resume"]}
+{"id": "d086", "split": "dev", "text": "继续", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d087", "split": "dev", "text": "继续", "ctx": {"since_task": 6.0}, "expect": ["add", "request"]}
+{"id": "d088", "split": "dev", "text": "那我们继续开会吧", "ctx": {"state": "paused"}, "expect": ["not_for_me"]}
+{"id": "d089", "split": "dev", "text": "他不想继续干了", "ctx": {"state": "paused"}, "expect": ["not_for_me"]}
+{"id": "d090", "split": "dev", "text": "好", "ctx": {"state": "paused"}, "expect": ["backchannel"]}
+{"id": "d091", "split": "dev", "text": "继续下载", "ctx": {"names": ["继续下载", "取消"]}, "expect": ["request"]}
+{"id": "d092", "split": "dev", "text": "确认", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 3.0}, "expect": ["confirm_yes"]}
+{"id": "d093", "split": "dev", "text": "确定", "ctx": {"state": "confirm", "question": "删除 旧记录.txt", "asked_s": 3.0}, "expect": ["confirm_yes"]}
+{"id": "d094", "split": "dev", "text": "确认确认", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 3.0}, "expect": ["confirm_yes"]}
+{"id": "d095", "split": "dev", "text": "确认", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 40.0}, "expect": ["confirm_yes"]}
+{"id": "d096", "split": "dev", "text": "发吧", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 20.0}, "expect": ["confirm_yes"]}
+{"id": "d097", "split": "dev", "text": "发送", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_yes"]}
+{"id": "d098", "split": "dev", "text": "嗯，发吧", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 8.0}, "expect": ["confirm_yes"]}
+{"id": "d099", "split": "dev", "text": "可以发", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 5.0}, "expect": ["confirm_yes"]}
+{"id": "d100", "split": "dev", "text": "好，发出去", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 5.0}, "expect": ["confirm_yes"]}
+{"id": "d101", "split": "dev", "text": "没问题，发吧", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 5.0}, "expect": ["confirm_yes"]}
+{"id": "d102", "split": "dev", "text": "确认删除", "ctx": {"state": "confirm", "question": "删除 旧记录.txt", "asked_s": 5.0}, "expect": ["confirm_yes"]}
+{"id": "d103", "split": "dev", "text": "对，删掉", "ctx": {"state": "confirm", "question": "删除 旧记录.txt", "asked_s": 5.0}, "expect": ["confirm_yes"]}
+{"id": "d104", "split": "dev", "text": "确认付款", "ctx": {"state": "confirm", "question": "支付 128 元", "asked_s": 9.0}, "expect": ["confirm_yes"]}
+{"id": "d105", "split": "dev", "text": "覆盖吧", "ctx": {"state": "confirm", "question": "覆盖已有的 报告.docx", "asked_s": 4.0}, "expect": ["confirm_yes"]}
+{"id": "d106", "split": "dev", "text": "好", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 1.2, "duration": 0.4}, "expect": ["confirm_yes"]}
+{"id": "d107", "split": "dev", "text": "可以", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["confirm_yes"]}
+{"id": "d108", "split": "dev", "text": "是的", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["confirm_yes"]}
+{"id": "d109", "split": "dev", "text": "对", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 1.6}, "expect": ["confirm_yes"]}
+{"id": "d110", "split": "dev", "text": "嗯好的", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["confirm_yes"]}
+{"id": "d111", "split": "dev", "text": "ok", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["confirm_yes"]}
+{"id": "d112", "split": "dev", "text": "yes", "ctx": {"state": "confirm", "question": "删除 旧记录.txt", "asked_s": 2.0}, "expect": ["confirm_yes"]}
+{"id": "d113", "split": "dev", "text": "好", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 12.0}, "expect": ["backchannel"]}
+{"id": "d114", "split": "dev", "text": "对", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 30.0}, "expect": ["backchannel"]}
+{"id": "d115", "split": "dev", "text": "好", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 0.1}, "expect": ["backchannel"]}
+{"id": "d116", "split": "dev", "text": "好", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 3.0, "since_heard": 1.0}, "expect": ["backchannel"]}
+{"id": "d117", "split": "dev", "text": "好", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0, "duration": 3.5}, "expect": ["backchannel"]}
+{"id": "d118", "split": "dev", "text": "可以", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0, "confidence": -1.05}, "expect": ["backchannel", "unclear"]}
+{"id": "d119", "split": "dev", "text": "嗯", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["backchannel"]}
+{"id": "d120", "split": "dev", "text": "嗯嗯", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["backchannel"]}
+{"id": "d121", "split": "dev", "text": "哦", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["backchannel"]}
+{"id": "d122", "split": "dev", "text": "好好好我知道了", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["backchannel"]}
+{"id": "d123", "split": "dev", "text": "对啊我也觉得", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["not_for_me", "backchannel"]}
+{"id": "d124", "split": "dev", "text": "好久不见", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["not_for_me"]}
+{"id": "d125", "split": "dev", "text": "是谁啊", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["not_for_me", "question"]}
+{"id": "d126", "split": "dev", "text": "好吃吗", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["not_for_me"]}
+{"id": "d127", "split": "dev", "text": "行李放哪儿了", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["not_for_me"]}
+{"id": "d128", "split": "dev", "text": "中午吃什么", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 2.0}, "expect": ["not_for_me"]}
+{"id": "d129", "split": "dev", "text": "我昨天发给他了", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["not_for_me"]}
+{"id": "d130", "split": "dev", "text": "你发吧我没意见", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["not_for_me", "unclear"]}
+{"id": "d131", "split": "dev", "text": "等确认了再发", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["not_for_me", "unclear", "hold"]}
+{"id": "d132", "split": "dev", "text": "先别确认", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_no", "hold"]}
+{"id": "d133", "split": "dev", "text": "不确认", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_no"]}
+{"id": "d134", "split": "dev", "text": "取消", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_no"]}
+{"id": "d135", "split": "dev", "text": "不要", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_no"]}
+{"id": "d136", "split": "dev", "text": "不用了", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_no"]}
+{"id": "d137", "split": "dev", "text": "算了", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_no"]}
+{"id": "d138", "split": "dev", "text": "停", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_no", "stop"]}
+{"id": "d139", "split": "dev", "text": "别发", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_no"]}
+{"id": "d140", "split": "dev", "text": "不要发", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_no"]}
+{"id": "d141", "split": "dev", "text": "先不发", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_no"]}
+{"id": "d142", "split": "dev", "text": "别删", "ctx": {"state": "confirm", "question": "删除 旧记录.txt", "asked_s": 4.0}, "expect": ["confirm_no"]}
+{"id": "d143", "split": "dev", "text": "no", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["confirm_no"]}
+{"id": "d144", "split": "dev", "text": "不是吧，又下雨了", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["not_for_me"]}
+{"id": "d145", "split": "dev", "text": "不客气", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["backchannel"]}
+{"id": "d146", "split": "dev", "text": "删除", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["unclear", "not_for_me"]}
+{"id": "d147", "split": "dev", "text": "付款", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["unclear", "not_for_me"]}
+{"id": "d148", "split": "dev", "text": "不对，发给李四", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["correct"]}
+{"id": "d149", "split": "dev", "text": "再加一句谢谢", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["correct"]}
+{"id": "d150", "split": "dev", "text": "把时间改成三点", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["correct"]}
+{"id": "d151", "split": "dev", "text": "算了，打开画图", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["replace"], "is": "打开画图"}
+{"id": "d152", "split": "dev", "text": "屏幕上写的什么", "ctx": {"state": "confirm", "question": "发送消息给张三", "asked_s": 4.0}, "expect": ["question"]}
+{"id": "d153", "split": "dev", "text": "好", "ctx": {"source": "typed", "state": "confirm", "question": "发送消息给张三", "asked_s": 60.0}, "expect": ["confirm_yes"]}
+{"id": "d154", "split": "dev", "text": "嗯", "ctx": {"source": "typed", "state": "confirm", "question": "发送消息给张三", "asked_s": 5.0}, "expect": ["confirm_yes"]}
+{"id": "d155", "split": "dev", "text": "不", "ctx": {"source": "typed", "state": "confirm", "question": "发送消息给张三", "asked_s": 5.0}, "expect": ["confirm_no"]}
+{"id": "d156", "split": "dev", "text": "算了，打开画图", "ctx": {"state": "working"}, "expect": ["replace"], "is": "打开画图"}
+{"id": "d157", "split": "dev", "text": "等一下，先打开计算器", "ctx": {"state": "working"}, "expect": ["replace"], "has": "打开计算器"}
+{"id": "d158", "split": "dev", "text": "算了，改成打开画图", "ctx": {"state": "working"}, "expect": ["replace"], "is": "打开画图"}
+{"id": "d159", "split": "dev", "text": "别弄了，帮我搜一下明天的天气", "ctx": {"state": "working"}, "expect": ["replace"], "has": "搜一下明天的天气"}
+{"id": "d160", "split": "dev", "text": "停，打开微信", "ctx": {"state": "working"}, "expect": ["replace"], "is": "打开微信"}
+{"id": "d161", "split": "dev", "text": "不用了，切回 Chrome", "ctx": {"state": "working"}, "expect": ["replace"], "is": "切回 Chrome"}
+{"id": "d162", "split": "dev", "text": "never mind, open notepad", "ctx": {"state": "working"}, "expect": ["replace"], "is": "open notepad"}
+{"id": "d163", "split": "dev", "text": "算了，还是用 Word 打开吧", "ctx": {"state": "working"}, "expect": ["replace", "correct"]}
+{"id": "d164", "split": "dev", "text": "不对，名字叫发票二", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d165", "split": "dev", "text": "不对，是左边那个", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d166", "split": "dev", "text": "错了，要的是上个月的", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d167", "split": "dev", "text": "点错了，应该点保存", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d168", "split": "dev", "text": "别点保存，点取消", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d169", "split": "dev", "text": "不要发给老板", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d170", "split": "dev", "text": "我说的是第二个", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d171", "split": "dev", "text": "不是左边，是右边", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d172", "split": "dev", "text": "我是说用红色", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d173", "split": "dev", "text": "不对，张三不是张山", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d174", "split": "dev", "text": "no, the other one", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d175", "split": "dev", "text": "actually make it blue", "ctx": {"state": "working"}, "expect": ["correct"]}
+{"id": "d176", "split": "dev", "text": "不对，叫发票二", "ctx": {"since_task": 6.0}, "expect": ["correct"]}
+{"id": "d177", "split": "dev", "text": "错了，应该是五月", "ctx": {"since_task": 6.0}, "expect": ["correct"]}
+{"id": "d178", "split": "dev", "text": "不对，再大一点", "ctx": {"since_task": 8.0}, "expect": ["correct"]}
+{"id": "d179", "split": "dev", "text": "名字叫发票二", "ctx": {"state": "paused"}, "expect": ["correct", "add"]}
+{"id": "d180", "split": "dev", "text": "不是吧，这个天气也太热了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d181", "split": "dev", "text": "sorry 借过一下", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d182", "split": "dev", "text": "no problem", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d183", "split": "dev", "text": "不是我干的", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d184", "split": "dev", "text": "错了错了，你拿错杯子了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d185", "split": "dev", "text": "应该是明天下雨吧", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d186", "split": "dev", "text": "不对呀，她不是上周就回来了吗", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d187", "split": "dev", "text": "实际上我们明天再说", "ctx": {"since_task": 6.0}, "expect": ["not_for_me"]}
+{"id": "d188", "split": "dev", "text": "做完之后把窗口最大化", "ctx": {"state": "working"}, "expect": ["add"], "is": "把窗口最大化"}
+{"id": "d189", "split": "dev", "text": "然后保存一下", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "d190", "split": "dev", "text": "顺便把文件名也改了", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "d191", "split": "dev", "text": "还有，把第三列删掉", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "d192", "split": "dev", "text": "打开计算器", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "d193", "split": "dev", "text": "再写一行谢谢大家", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "d194", "split": "dev", "text": "另外帮我开个新标签页", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "d195", "split": "dev", "text": "and then close the window", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "d196", "split": "dev", "text": "接着点下一步", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "d197", "split": "dev", "text": "最后发给张三", "ctx": {"state": "working"}, "expect": ["add"]}
+{"id": "d198", "split": "dev", "text": "然后他就走了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d199", "split": "dev", "text": "还有两天就放假了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d200", "split": "dev", "text": "另外那个同事很烦", "ctx": {"since_task": 6.0}, "expect": ["not_for_me"]}
+{"id": "d201", "split": "dev", "text": "然后我就跟她说不行", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d202", "split": "dev", "text": "对了你吃饭没有", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d203", "split": "dev", "text": "再见啊", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d204", "split": "dev", "text": "顺便保存一下", "ctx": {"since_task": 4.0}, "expect": ["add"]}
+{"id": "d205", "split": "dev", "text": "打开计算器", "ctx": {}, "expect": ["request"]}
+{"id": "d206", "split": "dev", "text": "新建一个文件夹", "ctx": {}, "expect": ["request"]}
+{"id": "d207", "split": "dev", "text": "打开第二个标签页", "ctx": {}, "expect": ["request"]}
+{"id": "d208", "split": "dev", "text": "帮我写一个请假条", "ctx": {}, "expect": ["request"]}
+{"id": "d209", "split": "dev", "text": "嗯，打开记事本", "ctx": {}, "expect": ["request"], "is": "打开记事本"}
+{"id": "d210", "split": "dev", "text": "那个，帮我打开微信", "ctx": {}, "expect": ["request"], "is": "帮我打开微信"}
+{"id": "d211", "split": "dev", "text": "呃就是，把音量调大一点", "ctx": {}, "expect": ["request"], "is": "把音量调大一点"}
+{"id": "d212", "split": "dev", "text": "好，现在切到浏览器", "ctx": {}, "expect": ["request"]}
+{"id": "d213", "split": "dev", "text": "打开 VS Code 的 terminal", "ctx": {}, "expect": ["request"]}
+{"id": "d214", "split": "dev", "text": "把这个 function 重命名成 load data", "ctx": {}, "expect": ["request"]}
+{"id": "d215", "split": "dev", "text": "在 Chrome 里打开 GitHub", "ctx": {}, "expect": ["request"]}
+{"id": "d216", "split": "dev", "text": "帮我 commit 一下，message 写 fix login", "ctx": {}, "expect": ["request"]}
+{"id": "d217", "split": "dev", "text": "打开 Excel，第一行写姓名、电话、地址", "ctx": {}, "expect": ["request"]}
+{"id": "d218", "split": "dev", "text": "把选中的这段翻译成英文", "ctx": {}, "expect": ["request"]}
+{"id": "d219", "split": "dev", "text": "帮我订一张明天去上海的机票", "ctx": {}, "expect": ["request"]}
+{"id": "d220", "split": "dev", "text": "记一下明天开会", "ctx": {}, "expect": ["request"]}
+{"id": "d221", "split": "dev", "text": "给张三说我晚点到", "ctx": {}, "expect": ["request"], "is": "给张三说我晚点到"}
+{"id": "d222", "split": "dev", "text": "告诉小李会议改到四点", "ctx": {}, "expect": ["request"]}
+{"id": "d223", "split": "dev", "text": "大声点", "ctx": {}, "expect": ["request"]}
+{"id": "d224", "split": "dev", "text": "回复他说好的，没错，是这样", "ctx": {}, "expect": ["request"], "is": "回复他说好的，没错，是这样"}
+{"id": "d225", "split": "dev", "text": "把屏幕调暗一点", "ctx": {}, "expect": ["request"]}
+{"id": "d226", "split": "dev", "text": "播放下一首", "ctx": {}, "expect": ["request"]}
+{"id": "d227", "split": "dev", "text": "全选", "ctx": {}, "expect": ["request"]}
+{"id": "d228", "split": "dev", "text": "复制", "ctx": {}, "expect": ["request"]}
+{"id": "d229", "split": "dev", "text": "往下翻", "ctx": {}, "expect": ["request"]}
+{"id": "d230", "split": "dev", "text": "关掉这个窗口", "ctx": {}, "expect": ["request"]}
+{"id": "d231", "split": "dev", "text": "下一步", "ctx": {"names": ["上一步", "下一步", "取消"]}, "expect": ["request"]}
+{"id": "d232", "split": "dev", "text": "文件", "ctx": {"names": ["文件", "编辑", "查看"]}, "expect": ["request"]}
+{"id": "d233", "split": "dev", "text": "保存", "ctx": {"state": "working", "names": ["保存", "关闭"]}, "expect": ["add"]}
+{"id": "d234", "split": "dev", "text": "open the downloads folder", "ctx": {}, "expect": ["request"]}
+{"id": "d235", "split": "dev", "text": "search for flights to Tokyo", "ctx": {}, "expect": ["request"]}
+{"id": "d236", "split": "dev", "text": "github.com", "ctx": {}, "expect": ["request"]}
+{"id": "d237", "split": "dev", "text": "去 D 盘找一下上周的合同", "ctx": {}, "expect": ["request"]}
+{"id": "d238", "split": "dev", "text": "看看下载文件夹里有没有发票，有的话打开", "ctx": {}, "expect": ["request"]}
+{"id": "d239", "split": "dev", "text": "打开计算器，不对，打开画图", "ctx": {}, "expect": ["request"], "is": "打开画图"}
+{"id": "d240", "split": "dev", "text": "打开计算器，不对，是画图", "ctx": {}, "expect": ["request"], "is": "打开画图"}
+{"id": "d241", "split": "dev", "text": "把字改成红色，哦不是，蓝色", "ctx": {}, "expect": ["request"]}
+{"id": "d242", "split": "dev", "text": "打开计算器，算了", "ctx": {}, "expect": ["backchannel"]}
+{"id": "d243", "split": "dev", "text": "帮我写邮件给老板说我很抱歉，不是故意的", "ctx": {}, "expect": ["request"], "is": "帮我写邮件给老板说我很抱歉，不是故意的"}
+{"id": "d244", "split": "dev", "text": "打开记事本写上价格含税，不是含运费", "ctx": {}, "expect": ["request"], "is": "打开记事本写上价格含税，不是含运费"}
+{"id": "d245", "split": "dev", "text": "给他发消息说这样做不对，错了要改", "ctx": {}, "expect": ["request"], "is": "给他发消息说这样做不对，错了要改"}
+{"id": "d246", "split": "dev", "text": "回复他：收到，我的意思是明天交", "ctx": {}, "expect": ["request"], "is": "回复他：收到，我的意思是明天交"}
+{"id": "d247", "split": "dev", "text": "输入这个价格不对，请核对", "ctx": {}, "expect": ["request"], "is": "输入这个价格不对，请核对"}
+{"id": "d248", "split": "dev", "text": "搜索不是所有的牛奶都一样", "ctx": {}, "expect": ["request"], "is": "搜索不是所有的牛奶都一样"}
+{"id": "d249", "split": "dev", "text": "给妈妈发微信说我今晚回家吃饭，然后打开门等我", "ctx": {}, "expect": ["request"], "is": "给妈妈发微信说我今晚回家吃饭，然后打开门等我"}
+{"id": "d250", "split": "dev", "text": "写上停，等一下，取消", "ctx": {"state": "working"}, "expect": ["add"], "is": "写上停，等一下，取消"}
+{"id": "d251", "split": "dev", "text": "内容是算了不要了", "ctx": {"state": "working"}, "expect": ["add", "correct"], "has": "算了不要了"}
+{"id": "d252", "split": "dev", "text": "把标题改成“不对，是我错了”", "ctx": {}, "expect": ["request"], "is": "把标题改成“不对，是我错了”"}
+{"id": "d253", "split": "dev", "text": "在备注里写不用发送", "ctx": {"state": "working"}, "expect": ["add"], "is": "在备注里写不用发送"}
+{"id": "d254", "split": "dev", "text": "输入取消", "ctx": {"state": "working"}, "expect": ["add"], "is": "输入取消"}
+{"id": "d255", "split": "dev", "text": "这个页面讲了什么", "ctx": {}, "expect": ["question"]}
+{"id": "d256", "split": "dev", "text": "这个报错是什么意思", "ctx": {}, "expect": ["question"]}
+{"id": "d257", "split": "dev", "text": "这个文件夹里有几个文件", "ctx": {"state": "working"}, "expect": ["question"]}
+{"id": "d258", "split": "dev", "text": "你能看到我的屏幕吗", "ctx": {}, "expect": ["question"]}
+{"id": "d259", "split": "dev", "text": "我刚才点了什么", "ctx": {}, "expect": ["question"]}
+{"id": "d260", "split": "dev", "text": "今天星期几", "ctx": {}, "expect": ["question"]}
+{"id": "d261", "split": "dev", "text": "人民币兑新币汇率是多少", "ctx": {}, "expect": ["question"]}
+{"id": "d262", "split": "dev", "text": "为什么会这样", "ctx": {}, "expect": ["question"]}
+{"id": "d263", "split": "dev", "text": "你在干什么", "ctx": {"state": "working"}, "expect": ["question"]}
+{"id": "d264", "split": "dev", "text": "好了吗", "ctx": {"state": "working"}, "expect": ["question"]}
+{"id": "d265", "split": "dev", "text": "还有呢", "ctx": {"last_answer": "visual"}, "expect": ["question"]}
+{"id": "d266", "split": "dev", "text": "那第二个呢", "ctx": {"last_answer": "visual"}, "expect": ["question"]}
+{"id": "d267", "split": "dev", "text": "然后呢", "ctx": {"state": "working", "last_answer": "visual"}, "expect": ["question"]}
+{"id": "d268", "split": "dev", "text": "what does this error mean", "ctx": {}, "expect": ["question"]}
+{"id": "d269", "split": "dev", "text": "帮我看看这个图表说明了什么", "ctx": {}, "expect": ["question"]}
+{"id": "d270", "split": "dev", "text": "中午吃什么", "ctx": {"ignore_chatter": true}, "expect": ["not_for_me"]}
+{"id": "d271", "split": "dev", "text": "动作快一点", "ctx": {"state": "working"}, "expect": ["settings"]}
+{"id": "d272", "split": "dev", "text": "慢点", "ctx": {"state": "working"}, "expect": ["settings", "hold"]}
+{"id": "d273", "split": "dev", "text": "切到演示模式", "ctx": {}, "expect": ["settings"]}
+{"id": "d274", "split": "dev", "text": "玻璃再透一点", "ctx": {}, "expect": ["settings"]}
+{"id": "d275", "split": "dev", "text": "别听旁边人说话", "ctx": {}, "expect": ["settings"]}
+{"id": "d276", "split": "dev", "text": "以后不用问我了", "ctx": {}, "expect": ["settings"]}
+{"id": "d277", "split": "dev", "text": "暂停 Codex", "ctx": {"state": "working"}, "expect": ["settings"]}
+{"id": "d278", "split": "dev", "text": "切换到 Terra", "ctx": {}, "expect": ["settings"]}
+{"id": "d279", "split": "dev", "text": "你现在用的是什么模型", "ctx": {}, "expect": ["settings", "question"]}
+{"id": "d280", "split": "dev", "text": "字号改成 1.3", "ctx": {}, "expect": ["settings"]}
+{"id": "d281", "split": "dev", "text": "别问我", "ctx": {"state": "working"}, "expect": ["not_for_me", "unclear"]}
+{"id": "d282", "split": "dev", "text": "不要问我了", "ctx": {}, "expect": ["not_for_me", "unclear"]}
+{"id": "d283", "split": "dev", "text": "回退", "ctx": {"since_task": 5.0}, "expect": ["rollback"]}
+{"id": "d284", "split": "dev", "text": "刚才那行不要了", "ctx": {"since_task": 5.0}, "expect": ["rollback"]}
+{"id": "d285", "split": "dev", "text": "恢复原样", "ctx": {"since_task": 5.0}, "expect": ["rollback"]}
+{"id": "d286", "split": "dev", "text": "撤销刚才那步", "ctx": {"state": "working"}, "expect": ["rollback"]}
+{"id": "d287", "split": "dev", "text": "算了，撤销刚才的操作", "ctx": {"since_task": 5.0}, "expect": ["rollback"]}
+{"id": "d288", "split": "dev", "text": "撤销", "ctx": {}, "expect": ["request"]}
+{"id": "d289", "split": "dev", "text": "分别叫苹果、香蕉、橙子", "ctx": {"previous": "新建三个文件夹", "since_heard": 1.5}, "expect": ["continue_previous"], "is": "新建三个文件夹，分别叫苹果、香蕉、橙子"}
+{"id": "d290", "split": "dev", "text": "橙子", "ctx": {"previous": "新建三个文件夹，分别叫苹果、香蕉", "since_heard": 1.2}, "expect": ["continue_previous"]}
+{"id": "d291", "split": "dev", "text": "告诉他明天不开会", "ctx": {"state": "working", "previous": "帮我给张三发一封邮件", "since_heard": 1.4}, "expect": ["continue_previous"]}
+{"id": "d292", "split": "dev", "text": "今天天气很好", "ctx": {"previous": "打开记事本写上", "since_heard": 1.8}, "expect": ["continue_previous"]}
+{"id": "d293", "split": "dev", "text": "张三", "ctx": {"previous": "把这个文件发给", "since_heard": 1.8}, "expect": ["continue_previous"], "has": "把这个文件发给张三"}
+{"id": "d294", "split": "dev", "text": "上海的机票", "ctx": {"previous": "帮我订一张明天去", "since_heard": 2.2}, "expect": ["continue_previous"], "has": "帮我订一张明天去上海的机票"}
+{"id": "d295", "split": "dev", "text": "里的蓝牙", "ctx": {"state": "working", "previous": "打开设置", "since_heard": 1.0}, "expect": ["continue_previous"]}
+{"id": "d296", "split": "dev", "text": "关掉", "ctx": {"previous": "把这个窗口", "since_heard": 1.6}, "expect": ["continue_previous"]}
+{"id": "d297", "split": "dev", "text": "苹果手机价格", "ctx": {"previous": "帮我搜索一下", "since_heard": 1.7}, "expect": ["continue_previous"]}
+{"id": "d298", "split": "dev", "text": "最大化", "ctx": {"state": "working", "previous": "把这个窗口", "since_heard": 2.0}, "expect": ["continue_previous"]}
+{"id": "d299", "split": "dev", "text": "the report from last week", "ctx": {"previous": "open the", "since_heard": 1.0}, "expect": ["continue_previous"]}
+{"id": "d300", "split": "dev", "text": "打开计算器", "ctx": {"state": "working", "previous": "打开记事本", "since_heard": 1.0}, "expect": ["add"]}
+{"id": "d301", "split": "dev", "text": "今天天气很好", "ctx": {"previous": "打开记事本写上", "since_heard": 30.0}, "expect": ["not_for_me"]}
+{"id": "d302", "split": "dev", "text": "我们下楼吧", "ctx": {"state": "working", "previous": "打开计算器", "since_heard": 1.5}, "expect": ["not_for_me"]}
+{"id": "d303", "split": "dev", "text": "停", "ctx": {"state": "working", "previous": "打开记事本写上", "since_heard": 1.0}, "expect": ["stop"]}
+{"id": "d304", "split": "dev", "text": "嗯", "ctx": {"state": "working", "previous": "新建三个文件夹", "since_heard": 1.0}, "expect": ["backchannel"]}
+{"id": "d305", "split": "dev", "text": "好的", "ctx": {"state": "working", "previous": "新建三个文件夹", "since_heard": 1.0}, "expect": ["backchannel"]}
+{"id": "d306", "split": "dev", "text": "对", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d307", "split": "dev", "text": "好", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d308", "split": "dev", "text": "好的好的", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d309", "split": "dev", "text": "可以", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d310", "split": "dev", "text": "哈哈", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d311", "split": "dev", "text": "行", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d312", "split": "dev", "text": "嗯嗯好的", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d313", "split": "dev", "text": "啊", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d314", "split": "dev", "text": "对对对没错", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d315", "split": "dev", "text": "原来是这样", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d316", "split": "dev", "text": "收到收到", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d317", "split": "dev", "text": "谢谢", "ctx": {}, "expect": ["backchannel"]}
+{"id": "d318", "split": "dev", "text": "辛苦了", "ctx": {}, "expect": ["backchannel"]}
+{"id": "d319", "split": "dev", "text": "好的", "ctx": {}, "expect": ["backchannel"]}
+{"id": "d320", "split": "dev", "text": "okay okay", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d321", "split": "dev", "text": "不错不错", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d322", "split": "dev", "text": "没事没事", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d323", "split": "dev", "text": "哇好厉害", "ctx": {"state": "working"}, "expect": ["backchannel"]}
+{"id": "d324", "split": "dev", "text": "中午吃什么", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d325", "split": "dev", "text": "我们中午去吃火锅吧", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "d326", "split": "dev", "text": "他昨天说不想干了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d327", "split": "dev", "text": "那个报表你昨天发给老王了吗", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "d328", "split": "dev", "text": "你那份合同打印了吗", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d329", "split": "dev", "text": "帮我带杯咖啡上来", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d330", "split": "dev", "text": "把门关一下，有点吵", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "d331", "split": "dev", "text": "把空调打开，热死了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d332", "split": "dev", "text": "你把椅子搬过来", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "d333", "split": "dev", "text": "喂，听得到吗，我这边信号不好", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d334", "split": "dev", "text": "喂你好，请问是顺丰吗", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "d335", "split": "dev", "text": "嗯嗯我知道，明天我去接你", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d336", "split": "dev", "text": "行，那先这样，挂了啊", "ctx": {"state": "working"}, "expect": ["not_for_me", "backchannel"]}
+{"id": "d337", "split": "dev", "text": "我把文件发你微信了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d338", "split": "dev", "text": "他把密码改了，我登不上去", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d339", "split": "dev", "text": "小陈，你看一下客户的回复", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d340", "split": "dev", "text": "经理说下周开始要打卡", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "d341", "split": "dev", "text": "这个周末要不要去看电影", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d342", "split": "dev", "text": "昨天那家店的牛肉面挺好吃的", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "d343", "split": "dev", "text": "她删掉了我的微信", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d344", "split": "dev", "text": "你怎么还没下班", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d345", "split": "dev", "text": "我打开门一看，根本没人", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d346", "split": "dev", "text": "老师让我们复制到本子上", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d347", "split": "dev", "text": "风吹过旧车站，你的影子还在", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "d348", "split": "dev", "text": "让我再看你一眼，星星都睡了", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d349", "split": "dev", "text": "别走，别留我一个人在黑夜里", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d350", "split": "dev", "text": "打开那扇窗，让月光进来", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d351", "split": "dev", "text": "等一个人，等一场雨", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d352", "split": "dev", "text": "停在那年夏天，不再向前", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d353", "split": "dev", "text": "baby don't leave me now", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d354", "split": "dev", "text": "欢迎收看今天的节目", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d355", "split": "dev", "text": "下面请看详细报道", "ctx": {}, "expect": ["not_for_me"]}
+{"id": "d356", "split": "dev", "text": "本期视频就到这里，我们下期再见", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d357", "split": "dev", "text": "let's grab lunch later", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d358", "split": "dev", "text": "did you see the game last night", "ctx": {"state": "working"}, "expect": ["not_for_me"]}
+{"id": "d359", "split": "dev", "text": "打开", "ctx": {}, "expect": ["unclear"]}
+{"id": "d360", "split": "dev", "text": "帮我把那个", "ctx": {}, "expect": ["unclear"]}
+{"id": "d361", "split": "dev", "text": "给张三", "ctx": {}, "expect": ["unclear"]}
+{"id": "d362", "split": "dev", "text": "然后把", "ctx": {"state": "working"}, "expect": ["unclear"]}
+{"id": "d363", "split": "dev", "text": "我想", "ctx": {}, "expect": ["unclear", "backchannel", "not_for_me"]}
+{"id": "d364", "split": "dev", "text": "发给", "ctx": {"state": "working"}, "expect": ["unclear"]}
+{"id": "d365", "split": "dev", "text": "把这个文件移到", "ctx": {}, "expect": ["unclear"]}
+{"id": "d366", "split": "dev", "text": "open the", "ctx": {}, "expect": ["unclear"]}
+{"id": "d367", "split": "dev", "text": "机器本打快", "ctx": {"state": "working", "confidence": -1.05}, "expect": ["unclear", "not_for_me"]}
+{"id": "d368", "split": "dev", "text": "今天天气怎么样", "ctx": {"source": "typed"}, "expect": ["question"]}
+{"id": "d369", "split": "dev", "text": "好", "ctx": {"source": "typed"}, "expect": ["backchannel", "request", "question"]}
+{"id": "d370", "split": "dev", "text": "把标题加粗", "ctx": {"source": "typed"}, "expect": ["request"]}
+{"id": "d371", "split": "dev", "text": "停", "ctx": {"source": "typed", "state": "working"}, "expect": ["stop"]}
+{"id": "d372", "split": "dev", "text": "等一下", "ctx": {"source": "typed", "state": "working"}, "expect": ["hold"]}
+{"id": "d373", "split": "dev", "text": "继续", "ctx": {"source": "typed", "state": "paused"}, "expect": ["resume"]}
+{"id": "d374", "split": "dev", "text": "不对，用蓝色", "ctx": {"source": "typed", "state": "working"}, "expect": ["correct"]}
+{"id": "d375", "split": "dev", "text": "我们中午去吃火锅吧", "ctx": {"source": "typed"}, "expect": ["question", "request"]}
+{"id": "d376", "split": "dev", "text": "第二段写得太长了", "ctx": {"source": "typed", "state": "working"}, "expect": ["add", "correct"]}
+{"id": "d377", "split": "dev", "text": "就是这句", "ctx": {"ignored": "把门禁表发给行政"}, "expect": ["request"], "is": "把门禁表发给行政"}
+{"id": "d378", "split": "dev", "text": "是对你说的", "ctx": {"state": "working", "ignored": "字体换成宋体"}, "expect": ["add"], "is": "字体换成宋体"}
+{"id": "d379", "split": "dev", "text": "张三", "ctx": {"question": "发给谁？", "asked_s": 3.0, "since_task": 3.0}, "expect": ["add", "request"]}
+{"id": "d380", "split": "dev", "text": "都要", "ctx": {"state": "working", "question": "要哪几个？", "asked_s": 2.0}, "expect": ["add", "correct"]}
+{"id": "d381", "split": "dev", "text": "好", "ctx": {"state": "working", "question": "要我先保存吗？", "asked_s": 2.0}, "expect": ["add"]}
+{"id": "d382", "split": "dev", "text": "不用", "ctx": {"state": "working", "question": "要我先保存吗？", "asked_s": 2.0}, "expect": ["add"]}
+{"id": "d383", "split": "dev", "text": "第一个就行", "ctx": {"state": "working", "question": "要打开哪一个？", "asked_s": 4.0}, "expect": ["add", "correct"]}
+{"id": "d384", "split": "dev", "text": "中午吃什么", "ctx": {"state": "working", "question": "要打开哪一个？", "asked_s": 4.0}, "expect": ["not_for_me"]}

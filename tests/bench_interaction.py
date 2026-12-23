@@ -10,7 +10,8 @@ from unittest.mock import patch
 
 from test_realtime import FRAME, fake_agent, wait_for
 from bench_answers import dashboard
-from localdive.config import Config, DATA
+from spacedive.config import Config, DATA
+from spacedive.executor import OK, Outcome
 
 
 def main():
@@ -32,7 +33,7 @@ def main():
     now.update(dashboard(), w=1440, h=900, win_w=1440, win_h=900)
     prev = dashboard(True, width=1080)
     a.answers.scenes.grab.return_value = now
-    a.per.screenshot.return_value = now
+    a.executor.per.screenshot.return_value = now
 
     def record(row):
         with path.open("a", encoding="utf-8") as f:
@@ -59,7 +60,7 @@ def main():
                 reply=answer["text"][:90],
             )
         )
-        assert not a.input.mock_calls and a.inbox.empty()
+        assert not a.executor.input.mock_calls and a.inbox.empty()
 
     # Never call any action handler, even for a reply that looks like a command.
     commands = []
@@ -67,8 +68,8 @@ def main():
     def record_only(c):
         commands.append((c, round((time.perf_counter() - start) * 1000)))
         if c.op == "done":
-            return "done"
-        return "ok"
+            return Outcome("done")
+        return OK
 
     a._execute = record_only
     try:
@@ -106,11 +107,11 @@ def main():
                 ),
             ]:
                 commands.clear()
-                a._want_see = want_pic
-                a._risk = ""
-                a._stop_evt.clear()
+                a.executor.want_see = want_pic
+                a.executor.risk = ""
+                a.control.stop.clear()
                 a._budget = a.cfg.max_steps = 1
-                with patch("localdive.agent.user32.GetForegroundWindow", return_value=0):
+                with patch("spacedive.executor.user32.GetForegroundWindow", return_value=0):
                     start = time.perf_counter()
                     a._model_loop(task)
                 record(
@@ -123,7 +124,7 @@ def main():
                         reply=[str(c) for c, _ in commands[:5]],
                     )
                 )
-            assert not a.input.mock_calls
+            assert not a.executor.input.mock_calls
     finally:
         a.quit()
 

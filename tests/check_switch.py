@@ -1,6 +1,6 @@
 """Exercise the actual Qt widget, project-local control pipe and assistant with a silent WAV.
 
-Run while YoRHaDIve is off. Does not open the microphone, request Codex or execute actions.
+Run while spacedive is off. Does not open the microphone, request Codex or execute actions.
 """
 from __future__ import annotations
 
@@ -20,11 +20,11 @@ from PySide6.QtCore import QPoint, QSettings, Qt
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
-from localdive import control
-from localdive.app import MODS, parse_combo, user32
-from localdive.config import Config, DATA, ROOT
-from localdive.instance import request
-from localdive.widget import DesktopSwitch
+from spacedive import control
+from spacedive.app import MODS, parse_combo, user32
+from spacedive.config import Config, DATA, ROOT
+from spacedive.instance import request
+from spacedive.widget import DesktopSwitch
 
 
 def hotkey_free(combo):
@@ -73,7 +73,7 @@ def main():
 
         def start_silently():
             def start(command, **kwargs):
-                assert command[1:] == ["-m", "localdive", "--timings"]
+                assert command[1:] == ["-m", "spacedive", "--timings"]
                 assert Path(kwargs["cwd"]) == ROOT
                 process = popen(command[:3] + args, **kwargs)
                 children.append(process)
@@ -113,7 +113,7 @@ def main():
                     assert request() == "running"
                     print("Start, repeated click and both hotkeys OK", flush=True)
                     if i == 0:
-                        duplicate_process = popen([sys.executable, "-m", "localdive", *args], cwd=ROOT,
+                        duplicate_process = popen([sys.executable, "-m", "spacedive", *args], cwd=ROOT,
                                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE)
                         assert duplicate_process.wait(timeout=12) == 1, "single-instance lock failed"
                         assert request() == "running"
@@ -125,7 +125,7 @@ def main():
                     wait(lambda: widget.power.display == "off")
                     assert children[-1].wait(timeout=6) == 0
                     assert all(map(hotkey_free, combos))
-                    assert not (DATA / "localdive.lock").exists() and widget.isVisible()
+                    assert not (DATA / "spacedive.lock").exists() and widget.isVisible()
                     print("Shutdown, lock cleanup and hotkey release OK", flush=True)
                 idle = control.Switch("stop")
                 assert not idle.controller.pending and not idle.controller.error and request() == "off"

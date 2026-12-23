@@ -15,7 +15,7 @@ import sherpa_onnx
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from localdive.stt_worker import Vad, FRAME, SR, END_PROB, make_transcriber
+from spacedive.stt_worker import Vad, FRAME, SR, END_PROB, make_transcriber
 
 DATA = ROOT / "data"
 

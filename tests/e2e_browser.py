@@ -21,9 +21,9 @@ sys.stdout.reconfigure(encoding="utf-8")
 
 from probe_browser import CANDIDATES, find_window, launch  # noqa: E402
 
-from localdive import perception as P  # noqa: E402
-from localdive.agent import Agent  # noqa: E402
-from localdive.config import Config  # noqa: E402
+from spacedive import perception as P  # noqa: E402
+from spacedive.agent import Agent  # noqa: E402
+from spacedive.config import Config  # noqa: E402
 
 STEPS = [
     # (request, text that must appear in the window title afterwards, or None)
@@ -77,7 +77,7 @@ def main() -> int:
             print("test page did not open")
             return 1
         time.sleep(2.0)
-        agent.input.focus_window(hwnd)
+        agent.executor.input.focus_window(hwnd)
         time.sleep(0.5)
         for text, expect in STEPS:
             done.clear()

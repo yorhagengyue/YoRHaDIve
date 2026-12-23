@@ -16,9 +16,9 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8")
-from localdive import perception as P  # noqa: E402
-from localdive.actions import Input  # noqa: E402
-from localdive.screen_ocr import ScreenReader  # noqa: E402
+from spacedive import perception as P  # noqa: E402
+from spacedive.actions import Input  # noqa: E402
+from spacedive.screen_ocr import ScreenReader  # noqa: E402
 
 P.ensure_dpi_aware()
 user32 = ctypes.WinDLL("user32")

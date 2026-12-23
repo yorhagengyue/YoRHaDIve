@@ -20,7 +20,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8")
-from localdive import perception as P  # noqa: E402
+from spacedive import perception as P  # noqa: E402
 
 user32 = ctypes.WinDLL("user32")
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -46,7 +46,7 @@ def main() -> int:
     old = {image: pids(image) for image in programs}          # running before: never ended by this run
     out = ROOT / "data" / "recordings" / f"{name}.mp4"
     out.parent.mkdir(parents=True, exist_ok=True)
-    app = subprocess.Popen([str(ROOT / ".venv" / "Scripts" / "python.exe"), "-m", "localdive", "--no-stt", "--log",
+    app = subprocess.Popen([str(ROOT / ".venv" / "Scripts" / "python.exe"), "-m", "spacedive", "--no-stt", "--log",
                             "--script", script, "--record", str(out), *sets], cwd=ROOT)
     # where this run's own windows are, so that frames can be cropped to them when checking the recording
     import json

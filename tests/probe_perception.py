@@ -9,7 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from localdive import perception as P  # noqa: E402
+from spacedive import perception as P  # noqa: E402
 
 per = P.Perception()
 before = {w.hwnd for w in P.list_windows()}
@@ -33,7 +33,7 @@ times = []
 for _ in range(5):
     snap = per.snapshot(hwnd)
     times.append(round(snap.took_ms, 1))
-print("window:", snap.title, "|", snap.process, "| raw elements:", snap.raw_count,
+print("window:", snap.title, "|", snap.process,
       "| kept:", len(snap.elements), "| ms:", times)
 print(snap.listing())
 print("find('七'/'Seven'):", snap.find("七") or snap.find("Seven"))

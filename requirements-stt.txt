@@ -5,7 +5,7 @@ sounddevice==0.5.5
 onnxruntime==1.26.0
 numpy==2.4.6
 
-# 本地 SenseVoice 识别（CPU）
+# 本地 X-ASR 识别（CPU），旧的 SenseVoice 也用它
 sherpa-onnx==2.0.4
 
 # 在 NVIDIA 显卡上跑 Whisper 还要这两个

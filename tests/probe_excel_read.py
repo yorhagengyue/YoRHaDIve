@@ -6,9 +6,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.stdout.reconfigure(encoding="utf-8")
-from localdive import perception as P
-from localdive.actions import Input, Launcher
-from localdive.config import DATA
+from spacedive import perception as P
+from spacedive.actions import Input, Launcher
+from spacedive.config import DATA
 from run_real import pids_of
 
 old = pids_of("EXCEL.EXE")

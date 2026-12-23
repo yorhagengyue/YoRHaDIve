@@ -20,9 +20,9 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from localdive import perception as P  # noqa: E402
-from localdive.agent import Agent  # noqa: E402
-from localdive.config import Config  # noqa: E402
+from spacedive import perception as P  # noqa: E402
+from spacedive.agent import Agent  # noqa: E402
+from spacedive.config import Config  # noqa: E402
 
 user32 = ctypes.WinDLL("user32")
 STATE = ROOT / "data" / "sandbox_state.json"
@@ -82,7 +82,7 @@ def main() -> int:
                 break
             time.sleep(0.1)
         hwnd = next((w.hwnd for w in P.list_windows() if w.title == "画布试验台"), 0)
-        if not hwnd or not agent.input.focus_window(hwnd):
+        if not hwnd or not agent.executor.input.focus_window(hwnd):
             print("could not bring the sandbox to the front; not running")
             return 1
         time.sleep(0.6)
@@ -91,7 +91,7 @@ def main() -> int:
                 print("STOPPED: windows that are not ours are on screen")
                 break
             if user32.GetForegroundWindow() != hwnd:
-                agent.input.focus_window(hwnd)
+                agent.executor.input.focus_window(hwnd)
                 time.sleep(0.4)
             done.clear()
             trace.clear()

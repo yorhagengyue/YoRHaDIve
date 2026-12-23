@@ -8,8 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.stdout.reconfigure(encoding="utf-8")
 import numpy as np
 from PIL import Image
-from localdive import perception as P
-from localdive.actions import Input, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE
+from spacedive import perception as P
+from spacedive.actions import Input, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MOVE
 from run_real import pids_of
 
 old = pids_of("mspaint.exe")

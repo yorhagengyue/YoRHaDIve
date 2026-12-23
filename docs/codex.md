@@ -1,6 +1,6 @@
 # Codex 设置
 
-[回到 YoRHaDIve](../README.md)
+[回到 spacedive](../README.md)
 
 ## Codex 快速模式
 
@@ -8,7 +8,7 @@
 
 Fast 控制 Codex 的服务速度，`low` 是模型推理强度。两者独立。Fast 会增加额度消耗，具体取决于模型和账号方案。详见 [Codex 官方速度说明](https://learn.chatgpt.com/docs/agent-configuration/speed) 和 [用量倍率](https://learn.chatgpt.com/docs/pricing?codex-pricing-speed=fast#speed-multipliers)。它不改变本地语音转录、鼠标和键盘速度，也不修改 Codex 全局设置或其他对话。
 
-YoRHaDIve 根据 `model/list` 返回的 `serviceTiers` 或旧版 `additionalSpeedTiers` 判断支持情况。看屏问答、对话与操作规划在 `thread/start` 时指定 `serviceTier`。Fast 请求可由客户端确认为 `priority` 或 `fast`。同一模型没有 Fast 时指定 `default`，在首次设置和托盘显示标准速度。若客户端确认的速度与请求不符，本次会话停止，不会重新发送问题或截图。
+spacedive 根据 `model/list` 返回的 `serviceTiers` 或旧版 `additionalSpeedTiers` 判断支持情况。看屏问答、对话与操作规划在 `thread/start` 时指定 `serviceTier`。Fast 请求可由客户端确认为 `priority` 或 `fast`。同一模型没有 Fast 时指定 `default`，在首次设置和托盘显示标准速度。若客户端确认的速度与请求不符，本次会话停止，不会重新发送问题或截图。
 
 ## 模型选择
 
@@ -22,10 +22,10 @@ YoRHaDIve 根据 `model/list` 返回的 `serviceTiers` 或旧版 `additionalSpee
 
 ## 安装版
 
-[下载 Windows 安装包](https://github.com/yorhagengyue/YoRHaDIve/releases/latest/download/YoRHaDIve-Setup-x64.exe)。程序内置官方 Codex CLI 0.179.0，只使用本机 Codex 的 ChatGPT 登录。首次启动时选择 **使用 ChatGPT 登录** 并在浏览器授权。登录流程由 [Codex app-server](https://developers.openai.com/codex/app-server/) 管理。YoRHaDIve 不接收你的密码，也不要求粘贴 API Key。
+[下载 Windows 安装包](https://github.com/yorhagengyue/YoRHaDIve/releases/latest/download/spacedive-Setup-x64.exe)。程序内置官方 Codex CLI 0.179.0，只使用本机 Codex 的 ChatGPT 登录。首次启动时选择 **使用 ChatGPT 登录** 并在浏览器授权。登录流程由 [Codex app-server](https://developers.openai.com/codex/app-server/) 管理。spacedive 不接收你的密码，也不要求粘贴 API Key。
 
 - 如果浏览器没有打开，请检查默认浏览器，点击 **重新打开浏览器**。关闭登录窗口可取消本次连接。网络错误可用 **重新检查**。切换账号或会话失效后可退出助手再启动。
-- 安装路径为 `%LOCALAPPDATA%\Programs\YoRHaDIve`，设置和本机诊断数据保存在 `%LOCALAPPDATA%\YoRHaDIve`。安装版固定使用随附的 Codex、解释器和 CPU 转录模型，不读取源码版的配置。重复安装保留选择。卸载不会删除个人设置、录屏或 Codex 登录。若要清除助手设置，卸载后可手动删除上述设置目录。
+- 安装路径为 `%LOCALAPPDATA%\Programs\spacedive`，设置和本机诊断数据保存在 `%LOCALAPPDATA%\spacedive`。安装版固定使用随附的 Codex、解释器和 CPU 转录模型，不读取源码版的配置。重复安装保留选择。卸载不会删除个人设置、录屏或 Codex 登录。若要清除助手设置，卸载后可手动删除上述设置目录。从 YoRHaDIve 升级来的电脑还要删除 `%LOCALAPPDATA%\YoRHaDIve`：旧设置留在那里，新目录里没有设置时会再次沿用它。
 - 没有麦克风或未授予权限时可用 **仅用键盘**。要启用语音，允许 Windows 桌面应用使用麦克风，再勾选托盘里的 **启用麦克风**。录屏使用 Windows Media Foundation，缺少系统媒体功能时无法录制。屏幕文字识别使用可用的 Windows OCR 语言。
 - 源码版和安装版会使用相同的默认全局快捷键。请只运行一个助手实例，避免热键或麦克风争用。
 
@@ -58,7 +58,7 @@ YoRHaDIve 根据 `model/list` 返回的 `serviceTiers` 或旧版 `additionalSpee
 | 语音与快捷指令 | 本机转录。匹配到的快捷指令可直接执行 |
 | 普通问答 | 发送问题和必要的近期文字上下文 |
 | 看屏或回看 | 可发送当前屏幕、指针附近的局部画面或抽取的历史帧 |
-| 桌面操作 | 发送任务、窗口和控件信息，按设置附图。只解析完成的操作计划 |
+| 桌面操作 | 发送任务、窗口和控件信息，按设置附图。计划一边生成一边执行，只执行已经写完整的行 |
 | 暂停 Codex | 停止模型请求和画面回看，仍可使用本地语音和快捷指令。要释放麦克风请退出助手 |
 
 `vision` 可选 `off`、`auto`、`always`。关闭截图后，依然可能通过系统辅助功能或本机文字识别读取屏幕文字。将 `scene_seconds` 设为 `0` 只关闭历史画面缓存。静音、收起面板或退出时清除缓存。

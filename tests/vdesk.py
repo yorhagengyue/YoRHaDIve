@@ -15,8 +15,8 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from localdive import perception as P  # noqa: E402
-from localdive.actions import Input  # noqa: E402
+from spacedive import perception as P  # noqa: E402
+from spacedive.actions import Input  # noqa: E402
 
 
 def enter() -> set[int]:

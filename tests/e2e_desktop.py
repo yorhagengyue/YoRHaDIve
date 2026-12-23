@@ -20,8 +20,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from localdive import perception as P  # noqa: E402
-from localdive.actions import Input  # noqa: E402
+from spacedive import perception as P  # noqa: E402
+from spacedive.actions import Input  # noqa: E402
 
 user32 = ctypes.WinDLL("user32")
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
@@ -74,7 +74,7 @@ def main() -> int:
          "-c:v", "libx264", "-preset", "veryfast", "-crf", "24", "-pix_fmt", "yuv420p", str(target)],
         stdin=subprocess.PIPE, cwd=ROOT)
     time.sleep(1.0)
-    args = [str(PY), "-m", "localdive", "--no-stt", "--muted", "--log", "--auto-answer", "yes",
+    args = [str(PY), "-m", "spacedive", "--no-stt", "--muted", "--log", "--auto-answer", "yes",
             "--exit-after", str(len(steps))]
     for s in sets:
         args.append(s if "=" in s[5:] else s)

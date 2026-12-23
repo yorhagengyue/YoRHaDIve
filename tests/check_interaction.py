@@ -8,10 +8,11 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from localdive.agent import Agent
-from localdive.app import App
-from localdive.config import Config
-from localdive.perception import Element, Snapshot
+from spacedive.agent import Agent
+from spacedive.app import App
+from spacedive.config import Config
+from spacedive.executor import Outcome
+from spacedive.perception import Element, Snapshot
 
 
 def main():
@@ -26,36 +27,38 @@ def main():
     assert a.inbox.empty()
     a.busy = True
     a.state = "working"
-    a.submit("为什么会这样")
-    assert a.state == "paused" and not a._additions
+    a.submit("屏幕上有几个按钮")
+    assert a.answers.ask.call_count == 2 and a.state == "working" and not a._additions
     a.submit("今天中午吃什么")
-    assert a.answers.ask.call_count == 3 and not a._resume.is_set()
+    assert a.answers.ask.call_count == 2 and a.state == "working"          # said to somebody else
+    a.submit("等一下")
+    assert a.state == "paused"
     a.submit("继续")
     assert a.state == "working"
     a.submit("停")
-    assert not a._additions and a._stop_evt.is_set()
-    a._stop_evt.clear()
+    assert not a._additions and a.control.stop.is_set()
+    a.control.stop.clear()
     a.state = "confirm"
     a.submit("取消")
     assert a._confirm_evt.is_set() and not a._confirm_ans
-    assert not any(e["type"] == "ignored" for e in events)
+    assert [e["text"] for e in events if e["type"] == "ignored"] == ["今天中午吃什么"]
 
     a.busy = False
     a.state = "listening"
-    a.per = Mock()
-    a._windows = lambda: []
-    a._execute = lambda c: "done"
-    a.per.screenshot.return_value = dict(w=640, h=480, b64="dummy", mime="image/jpeg")
+    a.executor.per = Mock()
+    a.executor.windows = lambda: []
+    a._execute = lambda c: Outcome("done")
+    a.executor.per.screenshot.return_value = dict(w=640, h=480, b64="dummy", mime="image/jpeg")
     buttons = [Element(i, "button", "mock", (0, 0, 10, 10)) for i in range(6)]
-    a.snap = Snapshot(42, "mock", "mock", (0, 0, 640, 480), buttons, 1)
-    assert "images" not in a._user_msg("整个画面有什么", a.snap)
-    a._want_see = True
-    assert a._user_msg("整个画面有什么", a.snap)["images"]
-    assert a.per.screenshot.call_args.args[0] == 0
-    a.snap.elements = buttons[:3]
-    assert a._user_msg("当前窗口", a.snap)["images"]
-    assert a.per.screenshot.call_args.args[0] == 42
-    with patch("localdive.agent.user32.GetForegroundWindow", return_value=0):
+    a.executor.snap = Snapshot(42, "mock", "mock", (0, 0, 640, 480), buttons, 1)
+    assert "images" not in a._user_msg("整个画面有什么", a.executor.snap)
+    a.executor.want_see = True
+    assert a._user_msg("整个画面有什么", a.executor.snap)["images"]
+    assert a.executor.per.screenshot.call_args.args[0] == 0
+    a.executor.snap.elements = buttons[:3]
+    assert a._user_msg("当前窗口", a.executor.snap)["images"]
+    assert a.executor.per.screenshot.call_args.args[0] == 42
+    with patch("spacedive.executor.user32.GetForegroundWindow", return_value=0):
         for task in ("短问题", "长问题" * 15, "短问题"):
             assert a._model_loop(task) == "done"
             assert a.brain.model == a.answers.client.model == a.cfg.codex_model

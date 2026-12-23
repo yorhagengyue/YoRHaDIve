@@ -13,8 +13,8 @@ import wave
 from pathlib import Path
 
 from test_realtime import fake_agent
-from localdive.config import Config, DATA
-from localdive.stt import Stt
+from spacedive.config import Config, DATA
+from spacedive.stt import Stt
 from bench_answers import dashboard
 from bench_scenes import sheet
 
@@ -93,7 +93,7 @@ def main():
                         row = None
                         turn += 1
                 elif kind == "partial":
-                    agent.preview(ev["text"])
+                    agent.preview(ev["text"], ev.get("stable", False))
                 elif kind == "final":
                     if turn in (0, 3, 6):
                         agent.answers.cancel(clear=True)
@@ -103,7 +103,7 @@ def main():
                     row = dict(
                         i=turn + 1, model=agent.answers.client.model, heard=ev["text"], endpoint=ev["endpoint_ms"]
                     )
-                    agent.submit(ev["text"])
+                    agent.submit(ev["text"], "voice", ev)
                     assert agent.inbox.empty(), ("unrouted", turn + 1, ev["text"])
                 elif kind == "answer_preview" and row:
                     row.setdefault("first", round((stamp - origin) * 1000))
@@ -123,7 +123,7 @@ def main():
                     row = None
                 elif kind in ("closed", "error", "dropped"):
                     raise RuntimeError(f"STT {kind}, turn {turn + 1}")
-            assert not agent.input.mock_calls
+            assert not agent.executor.input.mock_calls
             answered = [r for r in result if "ms" in r and not r.get("failed")]
             print(
                 sum(r["ok"] for r in result),

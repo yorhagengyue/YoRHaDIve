@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from localdive.ui.widgets import Pointer, to_logical  # noqa: E402
+from spacedive.ui.widgets import Pointer, to_logical  # noqa: E402
 
 app = QApplication(sys.argv[:1])
 scr = QGuiApplication.primaryScreen()

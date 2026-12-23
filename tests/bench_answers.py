@@ -17,9 +17,9 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from localdive.answers import ANSWER_SYSTEM, question_messages
-from localdive.codex import CodexBrain, CodexRuntime
-from localdive.config import Config, DATA
+from spacedive.answers import ANSWER_SYSTEM, question_messages
+from spacedive.codex import CodexBrain, CodexRuntime
+from spacedive.config import Config, DATA
 
 
 def dashboard(previous=False, width=1440):

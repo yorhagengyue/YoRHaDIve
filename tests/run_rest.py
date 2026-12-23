@@ -24,8 +24,8 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
 sys.stdout.reconfigure(encoding="utf-8")
 
-from localdive import perception as P  # noqa: E402
-from localdive.config import Config  # noqa: E402
+from spacedive import perception as P  # noqa: E402
+from spacedive.config import Config  # noqa: E402
 from run_real import Real, pids_of, user32  # noqa: E402
 
 user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.UINT]
@@ -54,14 +54,14 @@ def monitor2(r: Real) -> None:
     time.sleep(0.5)
     user32.SetWindowPos(calc, None, left + 120, top + 300, 640, 1000, 0x0004)        # a normal size, wholly on the second monitor
     time.sleep(1.0)
-    r.agent.input.focus_window(calc)
+    r.agent.executor.input.focus_window(calc)
     time.sleep(0.5)
     x0, y0, x1, y1 = P.window_rect(calc)
     on_second = left <= (x0 + x1) // 2 < left + w
     line(on_second, "副屏：计算器在副屏上", f"副屏 {w}x{h}，缩放 {dpr:g}；窗口中心横坐标 {(x0 + x1) // 2}")
     r.step("副屏", "按名字点四个键", "先按一下 C 清零，然后依次点 7、加号、8、等于", lambda rr: ("15" in rr.calc_display(), f"显示：{rr.calc_display()!r}"), 90)
     # where the overlay would put its words: an anchor on the second monitor must come back to the same pixel
-    from localdive.ui.widgets import Callout, to_logical
+    from spacedive.ui.widgets import Callout, to_logical
     snap = r.per.snapshot(calc)
     el = next((e for e in snap.elements if e.name.startswith(("显示为", "Display is"))), None)
     if el:
@@ -84,7 +84,7 @@ def monitor2(r: Real) -> None:
 
 def mic() -> None:
     import winsound
-    from localdive.stt import Stt
+    from spacedive.stt import Stt
     wavs = sorted((ROOT / "data" / "talk_audio").glob("*.wav"))[:4]
     if not wavs:
         line(False, "真麦克风", "没有可播放的句子")

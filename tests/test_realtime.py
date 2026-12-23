@@ -14,14 +14,14 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from localdive.agent import Agent
-from localdive.answers import Scenes, guide_only, guide_target, question_kind
-from localdive.app import App
-from localdive.codex import CodexError, STARTER_MODELS, visible_line
-from localdive.commands import Command
-from localdive.config import Config
-from localdive.fastpath import FastPath
-from localdive.perception import Element, Snapshot
+from spacedive.agent import Agent, Job
+from spacedive.answers import Scenes, guide_only, guide_target, question_kind
+from spacedive.app import App
+from spacedive.codex import CodexError, STARTER_MODELS, visible_line
+from spacedive.commands import Command
+from spacedive.config import Config
+from spacedive.fastpath import FastPath
+from spacedive.perception import Element, Events, Snapshot
 
 
 PROFILE = json.loads((ROOT / "profiles" / "codex-astra.json").read_text(encoding="utf-8"))
@@ -48,30 +48,32 @@ def fake_agent(emit, cfg=None):
     a = Agent(cfg or Config(**PROFILE), emit)
     if cfg is None:
         a._codex.models = STARTER_MODELS
-    a.per = Mock(self_pid=-1)
-    a.per.below_the_fold.return_value = []
-    a.per.screenshot.return_value = FRAME.copy()
-    a.per.still_there.return_value = True
-    a._windows = lambda: []
-    a._baseline = lambda: None
-    a._where = lambda: None
-    a._subject = lambda text: {}
-    a._window_top = lambda: None
-    a._front = lambda hwnd: True
-    a._shape = lambda: (42,)
-    a._user_touched = lambda: False
-    a.input = Mock()
-    a._t0 = time.perf_counter()
-    a._progress = ""
+    ex = a.executor
+    ex.per = Mock(self_pid=-1, events=Events(hook=False))
+    ex.per.own.return_value = False
+    ex.per.focused_name.return_value, ex.per.focused_type.return_value = "", 0
+    ex.per.popups.return_value = []
+    ex.per.below_the_fold.return_value = []
+    ex.per.screenshot.return_value = FRAME.copy()
+    ex.per.still_there.return_value = True
+    ex.input = Mock()
+    ex.windows = lambda: []
+    ex.baseline = lambda: None
+    ex.user_touched = lambda: False
+    ex.window_top = lambda: None
+    ex._where = lambda: None
+    ex._subject = lambda text: {}
+    ex._front = lambda hwnd: True
+    ex._shape = lambda: (42,)
     a.answers.scenes.grab = Mock(return_value=FRAME.copy())
     els = [
         Element(i, "button", name, (10 + 100 * i, 10, 80 + 100 * i, 60))
         for i, name in enumerate(["付款", "查看", "保存", "设置", "退出"])
     ]
-    a.snap = Snapshot(42, "test", "mock.exe", (0, 0, 640, 480), els, 0)
-    a.per.snapshot.return_value = a.snap
-    a.per.foreground.return_value = Snapshot(42, "test", "mock.exe", (0, 0, 640, 480), [], 0)
-    a.fast = FastPath(a._find_element, lambda _: False, lambda _: False, lambda: "mock.exe", lambda _: True)
+    ex.snap = Snapshot(42, "test", "mock.exe", (0, 0, 640, 480), els, 0)
+    ex.per.snapshot.return_value = ex.snap
+    ex.per.foreground.return_value = Snapshot(42, "test", "mock.exe", (0, 0, 640, 480), [], 0)
+    a.fast = FastPath(ex.find_element, lambda _: False, lambda _: False, lambda: "mock.exe", lambda _: True)
     a.state = "listening"
     return a
 
@@ -197,10 +199,10 @@ class AgentTests(unittest.TestCase):
         self.ev = []
         self.a = fake_agent(self.ev.append)
         for target, value in [
-            ("localdive.agent.user32.GetForegroundWindow", 42),
-            ("localdive.agent.P.window_pid", 4),
-            ("localdive.agent.P.process_name", "mock.exe"),
-            ("localdive.agent.P.window_class", "unit"),
+            ("spacedive.executor.user32.GetForegroundWindow", 42),
+            ("spacedive.executor.P.window_pid", 4),
+            ("spacedive.executor.P.process_name", "mock.exe"),
+            ("spacedive.executor.P.window_class", "unit"),
         ]:
             hook = patch(target, return_value=value)
             hook.start()
@@ -213,7 +215,7 @@ class AgentTests(unittest.TestCase):
     def of(self, kind):
         return [e for e in self.ev if e["type"] == kind]
 
-    def test_speech_start_interrupts_before_transcription(self):
+    def test_only_a_stop_cuts_an_answer_short(self):
         started, release, finished = Event(), Event(), Event()
 
         def delayed(req, **kw):
@@ -225,12 +227,15 @@ class AgentTests(unittest.TestCase):
         self.a.answers.client.live = delayed
         self.a.submit("左边是什么")
         self.assertTrue(started.wait(1))
-        self.a.hearing(True)
+        self.a.hearing(True)                       # a cough, or somebody else begins to speak
+        self.a.hearing(False)
+        self.a.submit("我昨天看那个电影还不错")
+        self.assertTrue(self.a.answers.active)
+        self.a.submit("停")
         self.assertFalse(self.a.answers.active)
         self.assertTrue(self.of("answer_cancel"))
         release.set()
         self.assertTrue(finished.wait(1))
-        self.a.hearing(False)
         self.assertFalse(self.of("answer_end"))
         self.assertFalse(self.a.answers.history)
 
@@ -257,7 +262,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual([e["text"] for e in self.of("answer_end")], ["tap 20 30"])
         self.assertEqual(len(a.answers.history), 1)
         self.assertTrue(a.inbox.empty())
-        a.input.click.assert_not_called()
+        a.executor.input.click.assert_not_called()
         self.assertFalse(self.of("ignored"))
 
     def test_live_worker_supersedes_blocked_model_and_stops(self):
@@ -274,9 +279,9 @@ class AgentTests(unittest.TestCase):
         a.brain.live = blocked
         a.answers.client.live = output("画面里有五个按钮。")
         a.refresh_models = lambda: None
-        a.launcher = Mock()
+        a.executor.launcher = Mock(apps=[])
         a._execute = Mock(side_effect=AssertionError("old action must not reach the executor"))
-        with patch("localdive.agent.P.Perception", return_value=a.per), patch("localdive.agent.FastPath") as fast:
+        with patch("spacedive.agent.P.Perception", return_value=a.executor.per), patch("spacedive.agent.FastPath") as fast:
             fast.return_value.plan.return_value = ([], [], "打开工具")
             try:
                 a.start()
@@ -285,8 +290,8 @@ class AgentTests(unittest.TestCase):
                 self.assertTrue(started.wait(1))
                 a.submit("屏幕上有几个按钮")
                 wait_for(lambda: self.of("answer_end"))
-                self.assertEqual(a.state, "paused")
-                self.assertFalse(a._additions)
+                self.assertEqual(a.state, "working")          # the question is answered, the task goes on
+                self.assertFalse(self.of("paused") or a._additions)
                 begin = time.monotonic()
                 a.submit("停止操作")
                 wait_for(lambda: not a.busy, 0.45)
@@ -294,7 +299,7 @@ class AgentTests(unittest.TestCase):
                 self.assertTrue(self.of("task_done"))
                 self.assertEqual(self.of("task_done")[-1]["outcome"], "stopped")
                 self.assertFalse(a._execute.mock_calls)
-                self.assertFalse(a.input.mock_calls)
+                self.assertFalse(a.executor.input.mock_calls)
             finally:
                 a.quit()
                 release.set()
@@ -308,18 +313,20 @@ class AgentTests(unittest.TestCase):
         a.answers.client.live = output("317")
         a.submit("你能看到我的屏幕吗")
         wait_for(lambda: self.of("answer_end"))
-        self.assertEqual(a.state, "paused")
-        self.assertTrue(a._hold.is_set())
+        self.assertEqual(a.state, "working")
+        self.assertFalse(a.control.hold.is_set())
         self.assertEqual(a._additions, [])
         self.assertEqual(self.of("answer_end")[0]["pictures"], 1)
+        a.submit("等一下")
+        self.assertEqual(a.state, "paused")
         a.submit("还有呢")
         wait_for(lambda: len(self.of("answer_end")) == 2)
-        self.assertTrue(a._hold.is_set())
+        self.assertTrue(a.control.hold.is_set())
         self.assertFalse(a._additions)
         a.submit("继续")
         self.assertEqual(a.state, "working")
         a.submit("停")
-        self.assertTrue(a._stop_evt.is_set())
+        self.assertTrue(a.control.stop.is_set())
 
     def test_answer_replay_and_failure_stays_read_only(self):
         a = self.a
@@ -339,7 +346,7 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(self.of("answer_end")[-1]["failed"])
         a.answers.client.live.assert_called_once()
         self.assertTrue(a.inbox.empty())
-        self.assertFalse(a.input.mock_calls)
+        self.assertFalse(a.executor.input.mock_calls)
 
     def test_chat_is_private_and_has_context(self):
         a = self.a
@@ -356,7 +363,7 @@ class AgentTests(unittest.TestCase):
         wait_for(lambda: len(self.of("answer_end")) == 2)
         self.assertEqual(len(seen[1]), 3)
         a.answers.scenes.grab.assert_not_called()
-        self.assertFalse(a.per.mock_calls)
+        self.assertFalse(a.executor.per.mock_calls)
         self.assertFalse(self.of("ignored"))
         with patch.object(Config, "save"):
             a.submit("暂停 Codex")
@@ -381,74 +388,77 @@ class AgentTests(unittest.TestCase):
 
     def test_actual_fast_path(self):
         a = self.a
-        a._run_task("复制")
-        a.per.snapshot.assert_not_called()
-        a.per.foreground.assert_called_once()
-        a.input.combo.assert_called_once_with("ctrl+c")
+        with patch("spacedive.executor.user32.GetClipboardSequenceNumber", side_effect=[1] + [2] * 99), \
+                patch("spacedive.executor.user32.CountClipboardFormats", return_value=1):
+            a._run_task(Job("复制"))
+        a.executor.per.snapshot.assert_not_called()
+        a.executor.per.foreground.assert_called_once()
+        a.executor.input.combo.assert_called_once_with("ctrl+c")
         self.assertEqual(self.of("task_done")[-1]["path"], "fast")
 
     def test_same_model_for_all_tasks_and_limit_stale_look(self):
         a = self.a
         planner = a.brain
         for text in ["给第一行加入表头", "改个名字", "蓝色图标"]:
-            a._want_see = text == "蓝色图标"
+            a.executor.want_see = text == "蓝色图标"
             self.assertEqual(a._model_loop(text), "done")
             self.assertIs(a.brain, planner)
             self.assertEqual(a.brain.model, a.answers.client.model)
         a.brain.live = output("look")
         self.assertEqual(a._model_loop("改个名字"), "fail")
         self.assertEqual(a._steps, 2)
-        self.assertEqual(a._clock["settle"], 0)
+        self.assertEqual(a.executor.clock["settle"], 0)
 
     def test_guide_mode_cannot_act(self):
         a = self.a
-        a._run_task("只圈出保存按钮，不要点击")
+        a._run_task(Job("只圈出保存按钮，不要点击"))
         self.assertEqual(len(self.of("annotate")), 1)
         self.assertFalse(self.of("thinking"))
-        self.assertIsNone(guide_target("右边的保存按钮", a.snap.elements))
-        self.assertIsNone(guide_target("保存", a.snap.elements * 2))
-        a._view = FRAME.copy()
+        self.assertIsNone(guide_target("右边的保存按钮", a.executor.snap.elements))
+        self.assertIsNone(guide_target("保存", a.executor.snap.elements * 2))
+        a.executor.view = FRAME.copy()
         for cmd in [Command("click", target=2), Command("tap", xy=(30, 30))]:
-            self.assertEqual(a._execute(cmd), "ok")
+            self.assertEqual(a._execute(cmd).status, "ok")
         for cmd in [Command("key", text="ctrl+a"), Command("type", text="x"), Command("swipe", xy=(1, 2, 3, 4))]:
-            self.assertEqual(a._execute(cmd), "stopped")
-        self.assertFalse(a.input.mock_calls)
-        self.assertFalse(a._journal)
+            self.assertEqual(a._execute(cmd).status, "refused")
+        self.assertFalse(a.executor.input.mock_calls)
+        self.assertFalse(a.executor.journal)
 
     def test_pixel_payment_and_named_review(self):
         a = self.a
-        a._view = FRAME.copy()
+        a.executor.view = FRAME.copy()
         a._ask = Mock(return_value=False)
-        self.assertEqual(a._execute(Command("tap", xy=(40, 30))), "stopped")
-        self.assertEqual(a._execute(Command("click", target=0)), "stopped")
-        a._risk = "支付"
-        self.assertEqual(a._execute(Command("tap", xy=(490, 60))), "stopped")
+        self.assertEqual(a._execute(Command("tap", xy=(40, 30))).status, "refused")
+        self.assertEqual(a._execute(Command("click", target=0)).status, "refused")
+        a.executor.risk = "支付"
+        self.assertEqual(a._execute(Command("tap", xy=(490, 60))).status, "refused")
         self.assertEqual(a._ask.call_count, 3)
-        a.input.click.assert_not_called()
+        a.executor.input.click.assert_not_called()
 
     def test_payment_by_keyboard_does_not_bypass_review(self):
         a = self.a
-        a._risk = "付款"
+        a.executor.risk = "付款"
         a._ask = Mock(return_value=False)
-        self.assertEqual(a._execute(Command("key", text="enter")), "stopped")
-        a.input.combo.assert_not_called()
+        self.assertEqual(a._execute(Command("key", text="enter")).status, "refused")
+        a.executor.input.combo.assert_not_called()
         a._ask.assert_called_once()
-        a._ask = Mock(return_value=True)
-        with patch("localdive.agent.user32.GetForegroundWindow", side_effect=[42, 99, 99]):
-            self.assertEqual(a._execute_inner(Command("key", text="enter")), "stale")
-        a.input.combo.assert_not_called()
+        front = [42]
+        a._ask = Mock(side_effect=lambda *_: front.append(99) or True)      # another window comes up while it asks
+        with patch("spacedive.executor.user32.GetForegroundWindow", side_effect=lambda: front[-1]):
+            self.assertEqual(a.executor._execute_inner(Command("key", text="enter"), ()).status, "stale")
+        a.executor.input.combo.assert_not_called()
 
     def test_interrupt_during_glide(self):
         a = self.a
-        a._view = FRAME.copy()
+        a.executor.view = FRAME.copy()
 
         def stop_now(*args):
             a.stop()
             return True
 
-        a._glide_to = stop_now
-        self.assertEqual(a._execute(Command("tap", xy=(140, 20))), "stopped")
-        a.input.click.assert_not_called()
+        a.executor._glide_to = stop_now
+        self.assertEqual(a._execute(Command("tap", xy=(140, 20))).status, "stopped")
+        a.executor.input.click.assert_not_called()
 
     def test_stop_during_confirm(self):
         a = self.a
@@ -458,11 +468,13 @@ class AgentTests(unittest.TestCase):
         job.start()
         wait_for(lambda: a.state == "confirm")
         a.submit("现在屏幕上有什么")
+        wait_for(lambda: self.of("answer_end"))
+        self.assertEqual((a.state, out), ("confirm", []))         # answered, and no answer to what it had asked
+        a.submit("停")
         job.join(0.5)
         self.assertEqual(out, [False])
-        wait_for(lambda: self.of("answer_end"))
-        self.assertFalse(a._approved)
-        a.input.click.assert_not_called()
+        self.assertFalse(a.executor.approved)
+        a.executor.input.click.assert_not_called()
 
     def test_new_speech_gates_actions_until_decoded(self):
         a = self.a
@@ -470,7 +482,7 @@ class AgentTests(unittest.TestCase):
         a.state = "working"
         a.hearing(True)
         blocked = []
-        t = Thread(target=lambda: blocked.append(a._alive()), daemon=True)
+        t = Thread(target=lambda: blocked.append(a.executor._alive()), daemon=True)
         t.start()
         t.join(0.07)
         self.assertTrue(t.is_alive())
@@ -479,28 +491,28 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(blocked, ["stopped"])
         self.assertFalse(a._speech_gate.is_set())
         self.assertTrue(a.inbox.empty())
-        self.assertFalse(a.input.mock_calls)
+        self.assertFalse(a.executor.input.mock_calls)
 
     def test_negative_phrases_dont_become_positive(self):
         a = self.a
         a.state = "working"
         a.busy = True
         for phrase in ["别发", "别操作了", "先不要点", "先停", "停止操作", "不要发送"]:
-            a._stop_evt.clear()
+            a.control.stop.clear()
             a.submit(phrase)
-            self.assertTrue(a._stop_evt.is_set(), phrase)
+            self.assertTrue(a.control.stop.is_set(), phrase)
             self.assertFalse(a._additions)
-        a._stop_evt.clear()
+        a.control.stop.clear()
         a.submit("别点保存，点取消")
-        self.assertTrue(a._preempt)
-        self.assertIn("别点保存", a._additions[-1])
+        self.assertTrue(a.control.preempt)
+        self.assertIn("别点保存", a._additions[-1].text)
 
     def test_draft_blocks_send_despite_model_confirm(self):
         a = self.a
-        a._view = FRAME.copy()
-        a._draft_only = True
-        a._approved = True
-        a.snap.elements[0].name = "发送"
+        a.executor.view = FRAME.copy()
+        a.executor.draft_only = True
+        a.executor.approved = True
+        a.executor.snap.elements[0].name = "发送"
         a._ask = Mock(return_value=True)
         for cmd in [
             Command("key", text="ctrl+enter"),
@@ -509,9 +521,9 @@ class AgentTests(unittest.TestCase):
             Command("confirm", text="发送消息"),
             Command("tap", xy=(530, 70)),
         ]:
-            self.assertEqual(a._execute(cmd), "stopped")
+            self.assertEqual(a._execute(cmd).status, "refused")
         a._ask.assert_not_called()
-        self.assertFalse(a.input.mock_calls)
+        self.assertFalse(a.executor.input.mock_calls)
 
     def test_switch_discards_stale_answers_without_starting_actions(self):
         a = self.a

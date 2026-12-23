@@ -11,8 +11,8 @@ from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
 
 from test_realtime import Config, PROFILE, App, output
-from localdive.app import QApplication
-from localdive.ui import glass
+from spacedive.app import QApplication
+from spacedive.ui import glass
 
 
 def main():
@@ -50,21 +50,21 @@ def main():
         patch.object(glass, "hide_from_captures"),
         patch.object(App, "_hotkey"),
         patch.object(App, "_tick"),
-        patch("localdive.app.QSystemTrayIcon.show"),
-        patch("localdive.app.Agent.start"),
-        patch("localdive.app.Stt.start"),
-        patch("localdive.app.Config.save"),
+        patch("spacedive.app.QSystemTrayIcon.show"),
+        patch("spacedive.app.Agent.start"),
+        patch("spacedive.app.Stt.start"),
+        patch("spacedive.app.Config.save"),
     ):
         app = App(qt, cfg, args)
         a = app.agent
         try:
-            a._set_state("listening")
+            a.control.set_state("listening")
             a.answers.client.live = output("测试回答")
             a.answers.scenes.grab = lambda edge: dict(b64="fake", mime="image/jpeg")
             assert not a.answers.scenes.stop
             assert app.open
-            app.on_stt({"type": "speech_start"})
-            app.on_stt({"type": "final", "text": "你看到的屏幕是什么"})
+            app.hear({"type": "speech_start"})
+            app.hear({"type": "final", "text": "你看到的屏幕是什么"})
             pump(lambda: "say" in app.callouts)
             assert app.callouts["say"].text == "测试回答" and app.panel.state == "listening"
             def speed(enabled):
@@ -90,29 +90,35 @@ def main():
             a._codex.models = ("gpt-6.1-terra", "gpt-6.3-astra")
             pick("gpt-6.1-terra")
             a.answers.client.live = output("切换测试")
-            app.on_stt({"type": "final", "text": "你看到的屏幕是什么"})
+            app.hear({"type": "final", "text": "你看到的屏幕是什么"})
             pump(lambda: "say" in app.callouts and app.callouts["say"].text == "切换测试")
             pick("gpt-6.3-astra")
             a.answers.client.live = output("测试回答")
             app.on_agent({"type": "answer_end", "turn": a.answers.epoch - 1, "text": "迟到的旧回答"})
             assert app.callouts["say"].text == "切换测试"
-            app.on_stt({"type": "final", "text": "你现在用的什么模型"})
+            app.hear({"type": "final", "text": "你现在用的什么模型"})
             assert cfg.model_label in app.callouts["say"].text
             a.busy = True
-            a._set_state("working")
-            app.on_stt({"type": "final", "text": "这个按钮是什么意思"})
-            pump(lambda: app.callouts.get("paused") and app.callouts["paused"].text == "测试回答")
+            a.control.stop.clear()                 # as when a task is taken on; choosing a model had set it
+            a.control.set_state("working")
+            app.hear({"type": "final", "text": "这个按钮是什么意思"})
+            pump(lambda: app.callouts.get("say") and app.callouts["say"].text == "测试回答")
+            assert a.state == "working" and "paused" not in app.callouts        # the task goes on meanwhile
+            app.hear({"type": "final", "text": "等一下"})
+            assert a.state == "paused" and "paused" in app.callouts
+            app.hear({"type": "final", "text": "这个按钮是什么意思"})
+            pump(lambda: app.callouts["paused"].text == "测试回答")
             assert "say" not in app.callouts
             assert app.callouts["paused"].chips == [("继续", "resume"), ("停止", "stop")]
             a.busy = False
-            a._hold.clear()
-            a._set_state("listening")
+            a.control.hold.clear()
+            a.control.set_state("listening")
             assert "paused" not in app.callouts
             app.on_orb()
             assert app.stt.muted
             old = a.answers.epoch
-            app.on_stt({"type": "speech_start"})
-            app.on_stt({"type": "final", "text": "打开记事本"})
+            app.hear({"type": "speech_start"})
+            app.hear({"type": "final", "text": "打开记事本"})
             assert not a._speaking and a.inbox.empty() and a.answers.epoch == old
             app.on_orb()
             app.args.no_stt = False
@@ -134,7 +140,7 @@ def main():
             QTest.mouseClick(app.panel, Qt.MouseButton.RightButton, pos=close)
             assert not app.closing and app.open
             QTest.mouseClick(app.panel, Qt.MouseButton.LeftButton, pos=close)
-            assert app.closing and a._quit.is_set() and not app.open and not app.panel.isVisible()
+            assert app.closing and a.control.quit.is_set() and not app.open and not app.panel.isVisible()
             print("Offscreen panel, voice, menu, history, stale replies, minimize and quit checks passed")
         finally:
             app.quit()

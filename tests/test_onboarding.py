@@ -13,10 +13,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication, QDialog
 
-from localdive import codex, config
-from localdive.config import Config, DEFAULT_MODEL
-from localdive.onboarding import Welcome
-from localdive.stt import Stt
+from spacedive import codex, config
+from spacedive.config import Config, DEFAULT_MODEL
+from spacedive.onboarding import Welcome
+from spacedive.stt import Stt
 
 
 class LoginTests(unittest.TestCase):
@@ -66,8 +66,8 @@ class LoginTests(unittest.TestCase):
     def test_missing_voice_worker_reports_failure(self):
         events = []
         stt = Stt(Config(stt_python=sys.executable), events.append)
-        with (tempfile.TemporaryDirectory() as tmp, patch("localdive.stt.DATA", Path(tmp)),
-              patch("localdive.stt.subprocess.Popen", side_effect=OSError)):
+        with (tempfile.TemporaryDirectory() as tmp, patch("spacedive.stt.DATA", Path(tmp)),
+              patch("spacedive.stt.subprocess.Popen", side_effect=OSError)):
             stt.start()
         self.assertEqual(events[0]["type"], "error")
 
@@ -83,7 +83,7 @@ class WelcomeTests(unittest.TestCase):
         self.root = Path(folder.name)
         self.enterContext(patch.dict(os.environ, LOCALAPPDATA=folder.name))
         self.enterContext(patch.object(config, "INSTALLED", True))
-        self.state = self.root / "YoRHaDIve/config.json"
+        self.state = self.root / "spacedive/config.json"
         self.runtime = Mock(models=(DEFAULT_MODEL, "gpt-6.1-terra"))
         self.runtime.supports_fast.return_value = True
         self.cfg = Config()
@@ -128,6 +128,61 @@ class WelcomeTests(unittest.TestCase):
         self.dialog.primary.click()
         self.assertEqual(Config.load().codex_model, self.runtime.models[0])
         self.assertFalse(Config.load().keyboard_only)
+
+    def test_settings_of_the_old_name_are_taken_over(self):
+        old = self.root / "YoRHaDIve"
+        (old / "data").mkdir(parents=True)
+        (old / "config.json").write_text(json.dumps({"setup_complete": True, "text_scale": 1.3}), "utf8")
+        (old / "data/widget.ini").write_text("[General]\n", "utf8")
+        cfg = Config.load()
+        self.assertTrue(cfg.setup_complete)
+        self.assertEqual(cfg.text_scale, 1.3)
+        self.assertTrue((self.root / "spacedive/data/widget.ini").is_file())
+        cfg.text_scale = 1.0
+        cfg.save()
+        self.assertEqual(Config.load().text_scale, 1.0)            # taken over once, not again and again
+        self.assertEqual(json.loads((old / "config.json").read_text("utf8"))["text_scale"], 1.3)
+
+    def test_settings_that_are_being_taken_over_are_never_seen_half_written(self):
+        old, new = self.root / "YoRHaDIve", self.state.parent
+        old.mkdir()
+        (old / "config.json").write_text(json.dumps({"codex_fast": False}), "utf8")
+        copy = config.shutil.copyfile
+
+        def halfway(src, dst):
+            self.assertFalse(self.state.exists())
+            Path(dst).write_text("{", "utf8")
+            self.assertFalse(self.state.exists())
+            return copy(src, dst)
+
+        with patch.object(config.shutil, "copyfile", halfway):
+            self.assertFalse(Config.load().codex_fast)             # what was unticked in 1.0.2 stays unticked
+        self.assertEqual([p.name for p in new.iterdir()], ["config.json"])
+        self.state.unlink()
+        with patch.object(config.os, "replace", side_effect=PermissionError), patch.object(config.time, "sleep"):
+            self.assertTrue(Config.load().codex_fast)
+        self.assertEqual(list(new.iterdir()), [])
+
+    def test_a_scanner_that_reads_the_settings_being_taken_over_costs_neither_them_nor_the_start(self):
+        old, new = self.root / "YoRHaDIve", self.state.parent
+        old.mkdir()
+        (old / "config.json").write_text(json.dumps({"codex_fast": False}), "utf8")
+        copy, held = config.shutil.copyfile, []
+
+        def scanned(src, dst):
+            copy(src, dst)
+            held.append(open(dst, "rb"))                           # Windows does not let it be renamed or deleted now
+
+        def let_go(wait):
+            held.pop().close()
+
+        with patch.object(config.shutil, "copyfile", scanned), patch.object(config.time, "sleep", let_go):
+            self.assertFalse(Config.load().codex_fast)
+        self.assertEqual([p.name for p in new.iterdir()], ["config.json"])
+        self.state.unlink()
+        with patch.object(config.shutil, "copyfile", scanned), patch.object(config.time, "sleep"):
+            self.assertTrue(Config.load().codex_fast)              # it never lets go: the program starts all the same
+        held.pop().close()
 
     def test_speed_default_and_opt_out_follow_model_support(self):
         self.runtime.supports_fast.side_effect = lambda model: model == DEFAULT_MODEL

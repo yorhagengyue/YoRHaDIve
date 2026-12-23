@@ -28,7 +28,7 @@ def main():
     for folder in (args.cache, args.out):
         folder.mkdir(parents=True, exist_ok=True)
     build.ASSETS.update(SOURCES)
-    archive = args.out / "YoRHaDIve-ThirdParty-QtSource-6.12.1.zip"
+    archive = args.out / "spacedive-ThirdParty-QtSource-6.12.1.zip"
     with ZipFile(archive, "w") as z:
         for name in SOURCES:
             _, path = build.acquire(args.cache, name)

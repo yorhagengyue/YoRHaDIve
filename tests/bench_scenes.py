@@ -4,7 +4,7 @@ import base64
 from io import BytesIO
 
 from PIL import Image, ImageDraw, ImageFont
-from localdive.answers import question_messages
+from spacedive.answers import question_messages
 
 
 def sheet(step, edge):

@@ -12,7 +12,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     const auto exe = root + L"\\runtime\\pythonw.exe";
     const bool widget = wcscmp(args, L"--widget") == 0;
     auto cmd = L"\"" + exe + L"\" -B -X utf8 -m " +
-               (widget ? L"localdive.widget" : L"localdive --timings");
+               (widget ? L"spacedive.widget" : L"spacedive --timings");
     SetEnvironmentVariableW(L"QT_PLUGIN_PATH", nullptr);
     SetEnvironmentVariableW(L"QT_QPA_PLATFORM_PLUGIN_PATH", nullptr);
     SetEnvironmentVariableW(L"QT_QPA_PLATFORMTHEME", nullptr);
@@ -22,8 +22,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW,
                         nullptr, root.c_str(), &si, &pi)) {
-        MessageBoxW(nullptr, L"启动失败。请重新安装 YoRHaDIve，原有设置将保留。",
-                    L"YoRHaDIve", MB_ICONERROR);
+        MessageBoxW(nullptr, L"启动失败。请重新安装 spacedive，原有设置将保留。",
+                    L"spacedive", MB_ICONERROR);
         return 1;
     }
     CloseHandle(pi.hThread);

@@ -6,8 +6,8 @@ import sys
 from PySide6.QtGui import QImage
 from PySide6.QtWidgets import QApplication
 
-from localdive.config import INSTALLED
-from localdive.ui.widgets import orb_pixmap
+from spacedive.config import INSTALLED
+from spacedive.ui.widgets import orb_pixmap
 
 if not INSTALLED:
     raise RuntimeError("Use the staged interpreter")

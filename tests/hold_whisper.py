@@ -8,7 +8,7 @@ from pathlib import Path
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "localdive"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "spacedive"))
 os.environ.setdefault("HF_HUB_CACHE", r"D:\AI\hf-cache\hub")
 import stt_worker  # noqa: E402
 

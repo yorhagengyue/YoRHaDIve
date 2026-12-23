@@ -18,8 +18,8 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-VERSION = "1.0.2"
-PRODUCT = "YoRHaDIve"
+VERSION = "2.0.0"
+PRODUCT = "spacedive"
 ASSETS = json.loads((HERE / "assets.json").read_text("utf-8"))
 PYTHON = "python-3.13.17-embed-amd64.zip"
 CODEX = "a6820f2e507da17ca63f7d27b0ab1dae8481895f99f8f3192924c6c0fddd2213"
@@ -34,10 +34,6 @@ def sha(path):
 def acquire(cache, name):
     spec = ASSETS[name]
     path = cache / name
-    if name in {"tokens.txt", "model.int8.onnx"} and not path.is_file():
-        local = ROOT / "data/sensevoice" / name
-        if local.is_file() and sha(local) == spec["sha256"]:
-            path = local
     if not path.is_file():
         print("Downloading", name, flush=True)
         tmp = path.with_suffix(path.suffix + ".part")
@@ -95,6 +91,15 @@ def stage(cache, tmp, payload):
     with tarfile.open(assets["codex.tgz"]) as tf:
         with closing(tf.extractfile("package/vendor/x86_64-pc-windows-msvc/bin/codex.exe")) as src, codex.open("wb") as dst:
             shutil.copyfileobj(src, dst)
+    with tarfile.open(assets["x-asr.tar.bz2"]) as tf:                # the files the recogniser reads, without the samples
+        for item in tf:
+            name = Path(item.name).name
+            if item.isfile() and (name.endswith(".onnx") or name == "tokens.txt"):
+                (payload / "models/x-asr").mkdir(parents=True, exist_ok=True)
+                with closing(tf.extractfile(item)) as src, (payload / "models/x-asr" / name).open("wb") as dst:
+                    shutil.copyfileobj(src, dst)
+    if len(list((payload / "models/x-asr").glob("*"))) != 4:
+        raise ValueError("Unexpected speech model archive")
     if sha(codex) != CODEX:
         raise ValueError("Unexpected Codex binary")
     wheels = tmp / "wheels"
@@ -114,11 +119,11 @@ def stage(cache, tmp, payload):
     # The embedded runtime also needs the C++ runtime used by Qt / ONNX.
     for path in (wheels / "PySide6").glob("*140*.dll"):
         copy(path, payload / "runtime" / path.name)
-    tracked = subprocess.check_output(["git.exe", "ls-files", "-z", "--", "localdive"], cwd=ROOT)
+    tracked = subprocess.check_output(["git.exe", "ls-files", "-z", "--", "spacedive"], cwd=ROOT)
     for name in tracked.decode("utf8").split("\0"):
-        if name.endswith(".py"):
+        if name.endswith((".py", ".vocab")):
             copy(ROOT / name, payload / name)
-    if not (payload / "localdive/onboarding.py").is_file():
+    if not (payload / "spacedive/onboarding.py").is_file():
         raise ValueError("Build from a tracked checkout, including the installed app modules.")
     copy(HERE / "NOTICES.md", payload / "NOTICES.md")
     copy(HERE / "assets.json", payload / "licenses/assets.json")
@@ -152,11 +157,11 @@ def native(tmp, payload):
     if not (tmp / "app.res").exists():
         raise RuntimeError("Windows icon resource was not generated")
     flags = ["/nologo", "/std:c++17", "/O2", "/MT", "/EHsc", "/utf-8", "/DUNICODE", "/D_UNICODE", "/W4"]
-    run("cl.exe", *flags, str(HERE / "launcher.cpp"), "app.res", "/Fe:YoRHaDIve.exe", "user32.lib",
+    run("cl.exe", *flags, str(HERE / "launcher.cpp"), "app.res", "/Fe:spacedive.exe", "user32.lib",
         "/link", "/SUBSYSTEM:WINDOWS")
     run("cl.exe", *flags, str(HERE / "encoder.cpp"), "/Fe:encoder.exe", "mfplat.lib", "mfreadwrite.lib",
         "mfuuid.lib", "ole32.lib")
-    for name in ("YoRHaDIve.exe", "encoder.exe"):
+    for name in ("spacedive.exe", "encoder.exe"):
         copy(tmp / name, payload / name)
 
 

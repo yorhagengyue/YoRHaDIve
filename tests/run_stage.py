@@ -1,6 +1,6 @@
 """Run the real app against the sandbox stage and save cropped screenshots of the stage only.
 
-    python tests/run_stage.py [--shots N] [--every SECONDS] -- <args passed to localdive>
+    python tests/run_stage.py [--shots N] [--every SECONDS] -- <args passed to spacedive>
 
 Screenshots are cropped to the stage window, so nothing else on the desktop is captured.
 """
@@ -39,7 +39,7 @@ def main() -> int:
         time.sleep(0.1)
     time.sleep(0.6)
     rect = json.loads(STATE.read_text("utf-8"))["rect"]
-    app = subprocess.Popen([str(PY), "-m", "localdive", "--log", *extra], cwd=ROOT)
+    app = subprocess.Popen([str(PY), "-m", "spacedive", "--log", *extra], cwd=ROOT)
     n = 0
     with mss.mss() as grab:
         box = {"left": rect[0], "top": rect[1], "width": rect[2], "height": rect[3]}
