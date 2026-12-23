@@ -2,20 +2,18 @@
 from __future__ import annotations
 
 import argparse
-import ctypes
 import json
 import sys
 import time
-from ctypes import wintypes
 
-from PySide6.QtCore import QAbstractNativeEventFilter, QObject, QTimer, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QGuiApplication, QIcon
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
-from . import listen, selfset
+from . import desk, listen, selfset, system
 from .actions import parse_combo
 from .agent import Agent
-from .config import DATA, INSTALLED, Config
+from .config import APP, DATA, INSTALLED, Config
 from .instance import ControlServer, instance_lock, request
 from .stt import Stt
 from .ui import glass
@@ -24,36 +22,12 @@ from .ui import widgets as W
 from .ui.recorder import Recorder
 from .ui.widgets import Annotation, Callout, InputBar, Panel, Pointer, orb_pixmap
 
-user32 = ctypes.WinDLL("user32", use_last_error=True)
-user32.RegisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.UINT, wintypes.UINT]
-user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
-user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
-user32.GetAsyncKeyState.restype = ctypes.c_short
-user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
-user32.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
-
-WM_HOTKEY = 0x0312
-MODS = {0x11: 0x2, 0x12: 0x1, 0x10: 0x4, 0x5B: 0x8}
 HK_OPEN, HK_MODE, HK_YES, HK_NO = 1, 2, 3, 4
 
 
 class Bridge(QObject):
     agent = Signal(dict)
     stt = Signal(dict)
-
-
-class HotkeyFilter(QAbstractNativeEventFilter):
-    def __init__(self, on_hotkey) -> None:
-        super().__init__()
-        self.on_hotkey = on_hotkey
-
-    def nativeEventFilter(self, event_type, message):
-        if event_type == b"windows_generic_MSG":
-            msg = wintypes.MSG.from_address(int(message))
-            if msg.message == WM_HOTKEY:
-                self.on_hotkey(int(msg.wParam))
-                return True, 0
-        return False, 0
 
 
 class App(QObject):
@@ -100,16 +74,17 @@ class App(QObject):
         self.bar.submitted.connect(lambda t: self.agent.submit(t, "typed"))
         self.bar.closed.connect(lambda: self.set_typing(False))
 
-        self.filter = HotkeyFilter(self.on_hotkey)
-        qt.installNativeEventFilter(self.filter)
+        self.keys = desk.Hotkeys(qt, self.on_hotkey)
         self._hotkey(HK_OPEN, cfg.hotkey_open)
 
         self.tray = QSystemTrayIcon(QIcon(orb_pixmap(64)), self)
         self.tray.setToolTip(f"spacedive · {self.agent.model_label}")
         self.tray.setContextMenu(self._menu())
-        self.tray.activated.connect(lambda reason: self.set_open(not self.open)
-                                    if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
+        if not desk.TRAY_OPENS_MENU:               # else one click would do both
+            self.tray.activated.connect(lambda reason: self.set_open(not self.open)
+                                        if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
         self.tray.show()
+        desk.opened_again(qt, lambda: self.open or self.closing or self.set_open(True))
 
         self._poll = QTimer(self)
         self._poll.timeout.connect(self._tick)
@@ -117,7 +92,7 @@ class App(QObject):
 
         self.agent.start()
         if not args.no_stt:
-            self.stt.start()
+            self._listen()
         self.set_open(True)
         if args.typing:
             QTimer.singleShot(120 if INSTALLED else 1200, lambda: self.set_typing(True) if self.open else None)
@@ -127,7 +102,7 @@ class App(QObject):
     # -- menu -----------------------------------------------------------------
     def _menu(self) -> QMenu:
         m = QMenu()
-        act = QAction(f"展开或收起面板  ({self.cfg.hotkey_open})", m)
+        act = QAction(f"展开或收起面板  ({system.keys_shown(self.cfg.hotkey_open, False)})", m)
         act.triggered.connect(lambda: self.set_open(not self.open))
         m.addAction(act)
         m.addSeparator()
@@ -166,6 +141,13 @@ class App(QObject):
         self._menu_ref = m
         return m
 
+    def _listen(self) -> None:
+        start = lambda: self.closing or self.args.no_stt or self.stt.start()  # noqa: E731
+        if self.args.wav:
+            start()
+        else:
+            desk.microphone(start, lambda: self.closing or self.args.no_stt or self.hear({"type": "error", "text": "没有麦克风权限，听不到你说话。"}))
+
     def _voice(self, enabled: bool) -> None:
         """Keyboard-only mode owns no microphone handle."""
         self.args.no_stt = self.cfg.keyboard_only = not enabled
@@ -173,7 +155,7 @@ class App(QObject):
         self.panel.muted = not enabled
         if enabled:
             self.set_typing(False)
-            self.stt.start()
+            self._listen()
         else:
             self.agent.answers.cancel(clear=True)
             self.sync_scenes()
@@ -234,7 +216,7 @@ class App(QObject):
         """Record the screen with the overlay in it (other recorders cannot see the overlay)."""
         if on and self.recorder is None:
             from pathlib import Path
-            out = Path(path) if path else Path.home() / "Videos" / time.strftime("spacedive-%Y%m%d-%H%M%S.mp4")
+            out = Path(path) if path else Path.home() / desk.FILMS / time.strftime("spacedive-%Y%m%d-%H%M%S.mp4")
             rec = Recorder(out, self._overlays)
             if rec.start():
                 self.recorder = rec
@@ -242,7 +224,7 @@ class App(QObject):
                 if not path:
                     self.panel.set_line("开始录屏，说「停止录屏」结束", "hint", seconds=3.0)
             else:
-                msg = "无法启动录屏，请检查 Windows 媒体功能和保存目录" if INSTALLED else "录屏需要 ffmpeg，没有找到"
+                msg = "无法启动录屏，请检查 Windows 媒体功能和保存目录" if INSTALLED and not APP else "录屏需要 ffmpeg，没有找到"
                 self.panel.set_line(msg, "error", seconds=6.0)
         elif not on and self.recorder is not None:
             rec, self.recorder = self.recorder, None
@@ -256,20 +238,13 @@ class App(QObject):
     def _hotkey(self, ident: int, combo: str, on: bool = True) -> None:
         if not on:
             if ident in self._registered:
-                user32.UnregisterHotKey(None, ident)
+                self.keys.take_off(ident)
                 self._registered.discard(ident)
             return
         if ident in self._registered:
             return
         codes = parse_combo(combo) or []
-        mods = 0x4000  # no auto-repeat
-        vk = 0
-        for c in codes:
-            if c in MODS:
-                mods |= MODS[c]
-            else:
-                vk = c
-        if vk and user32.RegisterHotKey(None, ident, mods, vk):
+        if codes and self.keys.put_on(ident, codes):
             self._registered.add(ident)
         elif ident in (HK_OPEN, HK_MODE):
             self.panel.set_line(f"快捷键 {combo} 被别的程序占用了", "error", seconds=8)
@@ -289,7 +264,7 @@ class App(QObject):
 
     def _tick(self) -> None:
         # Esc twice within a second stops the current task (and never eats the key)
-        down = bool(user32.GetAsyncKeyState(0x1B) & 0x8000)
+        down = desk.esc_down()
         if down and not self._esc_down and self.open:
             now = time.monotonic()
             if now - self._esc_at < 1.0 and not self.agent.idle() and self.agent.state != "confirm":
@@ -384,7 +359,7 @@ class App(QObject):
     # The line under the orb is only for what has no place of its own.
     def _physical(self, x: float, y: float) -> tuple[int, int]:
         scr = QGuiApplication.primaryScreen()
-        g, dpr = scr.geometry(), scr.devicePixelRatio()
+        g, dpr = scr.geometry(), desk.per_point(scr)
         return int(g.x() + (x - g.x()) * dpr), int(g.y() + (y - g.y()) * dpr)
 
     def _anchor(self, ev: dict, below_tag: bool = False) -> tuple[int, int, int, int]:
@@ -598,7 +573,7 @@ class App(QObject):
         elif kind == "error":
             self.panel.set_line(ev["text"], "error", seconds=9.0)
         elif kind == "ready":
-            hint = "仅用键盘  ·  可在托盘启用麦克风" if self.args.no_stt else f"说话就行  ·  {self.cfg.hotkey_mode.title()} 打字  ·  连按两下 Esc 停"
+            hint = "仅用键盘  ·  可在托盘启用麦克风" if self.args.no_stt else f"说话就行  ·  {system.keys_shown(self.cfg.hotkey_mode)} 打字  ·  连按两下 Esc 停"
             self.panel.set_line(hint, "hint", seconds=7.0)
         elif kind == "task_done":
             self._beat += 1
@@ -645,9 +620,9 @@ class App(QObject):
         self.closing = True
         self._poll.stop()
         self.open = False
-        self.qt.removeNativeEventFilter(self.filter)
         for ident in list(self._registered):
             self._hotkey(ident, "", on=False)
+        self.keys.close()
         self.tray.hide()
         for window in self._overlays():
             if window is not None:
@@ -685,6 +660,7 @@ def main(argv: list[str] | None = None) -> int:
     DATA.mkdir(parents=True, exist_ok=True)
     qt = QApplication(sys.argv[:1])
     qt.setQuitOnLastWindowClosed(False)
+    desk.ready()
     # Never let a double launch register the hotkeys twice or compete for the mic.
     lock = instance_lock()
     if not lock.tryLock(0):
@@ -709,6 +685,11 @@ def main(argv: list[str] | None = None) -> int:
                 return 0
         if cfg.keyboard_only:
             args.no_stt = args.typing = True
+        if not desk.permissions(cfg):
+            if runtime:
+                runtime.close()
+            lock.unlock()
+            return 0
     app = App(qt, cfg, args, runtime=runtime)
     qt.aboutToQuit.connect(app.shutdown)
     control = ControlServer(app)
@@ -727,9 +708,7 @@ def main(argv: list[str] | None = None) -> int:
             elif kind == "chip":
                 app.on_chip(text)
             elif kind == "touch":                 # the person nudges the mouse
-                pt = wintypes.POINT()
-                user32.GetCursorPos(ctypes.byref(pt))
-                user32.SetCursorPos(pt.x + 240, pt.y + 120)
+                desk.nudge(240, 120)
             elif kind == "quit":
                 app.quit()
 

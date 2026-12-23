@@ -769,7 +769,7 @@ class Opening(unittest.TestCase):
                 self.assertFalse(self.l.is_url("notes.com"))
                 with patch.object(A.os, "startfile") as start:
                     self.assertTrue(self.l.launch("notes.com"))
-                start.assert_called_once_with("notes.com")                # and not https://notes.com
+                start.assert_called_once_with(os.path.abspath("notes.com"), cwd=self.l.HOME)       # and not https://notes.com, nor out of our own folder
             finally:
                 os.chdir(here)
 
@@ -1613,6 +1613,7 @@ class ExcelRead(unittest.TestCase):
             self.assertEqual(own["A1"], "85")
         self.assertIn(2, per._bad_parts[1])
 
+    @unittest.skipUnless(sys.platform == "win32", "a real text box of Windows")
     def test_windows_answers_for_its_own_text_boxes(self):
         """Seen live: Excel said nothing to UI Automation for some seconds after a cell was filled in. Its Name Box was not clicked for
         that, 2 s were lost, and the model was asked again. That box is a window of its own."""

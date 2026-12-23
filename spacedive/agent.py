@@ -28,8 +28,9 @@ from .config import DATA, Config
 from .dialogue import RESUME, ending, is_order, people_talk, repair, slip
 from .executor import OK, UNNAMED, Control, Executor, Outcome, shut, thin, unnamed
 from .fastpath import SIMPLE, FastPath, first_clause
-from .routing import ABOUT_IT, AS_SAID, WAITING_S, Ctx, Decision, decide, on_partial, only_looks, touches
+from .routing import ABOUT_IT, AS_SAID, WAITING_S, Ctx, Decision, decide, on_partial, only_looks, to_us, touches
 from .skills import Front, fix_name
+from . import system
 
 _TRIM = " \t\r\n,，。.!！?？;；、"
 # a question: its answer has to be read off the window
@@ -56,6 +57,7 @@ class Job:
     asked: str = ""            # answer: the question
     of: dict | None = None     # the record of the request that question was about, when it is not the last one
     careful: bool = False      # the model has to read the whole sentence: no shortcuts
+    heard: bool = False        # by the microphone, which hears everybody in the room
 
     def line(self) -> str:
         """For the model, which takes orders from `Task:` and `The user ...:` only."""
@@ -170,7 +172,7 @@ class Agent(threading.Thread):
         self._codex = runtime or CodexRuntime(cfg)
         self._refresh_lock = threading.Lock()
         self.brain = CodexBrain(self._codex, system_prompt(cfg.vision != "off", cfg.ignore_chatter))
-        self.answers = Answers(cfg, self._answer_event, self._codex)
+        self.answers = Answers(cfg, self._answer_event, self._codex, act=self._to_do, ignore=self._not_us)
         self.fast: FastPath | None = None
         self._talk = threading.RLock()     # one sentence is dealt with at a time; never held while waiting for anything
         self._lock = threading.Lock()      # the inbox and what is said about the running task. Taken last, let go at once
@@ -231,6 +233,7 @@ class Agent(threading.Thread):
 
         # the planner
         self._steps = 0
+        self._heard_only = False
         self._from_model = False           # the command being run was written by a model, not matched from the person's words
         self._waiting_model = False        # a model's line is being waited for; no command is running
         self._waiting_since = 0.0
@@ -432,7 +435,7 @@ class Agent(threading.Thread):
                    well=not over and self._last is not None and _ended(self._last) == _DONE and bool(self._last["journal"]) and not self._last["guide_only"],
                    since_task=0.0 if over else since(self._last_done_at), undone=_undone(self._last) is not None, previous=self._previous, since_heard=since(self._heard_at),
                    ignored=self._ignored[0] if self._ignored and now - self._ignored[1] < 15 else "",
-                   answering=self.answers.active, last_answer=last, names=tuple(self.names()),
+                   answering=self.answers.active, weighing=self.answers.weighing, last_answer=last, names=tuple(self.names()),
                    apps=tuple(a["name"] for a in self.executor.launcher.apps), confidence=heard.get("logprob"),
                    duration=heard.get("voice_s"), settings=self.cfg)
 
@@ -508,7 +511,7 @@ class Agent(threading.Thread):
                 self.emit({"type": "say", "text": known})
                 self._asked_again()
             else:
-                self.answers.ask(d.text, d.route, self._work())
+                self.answers.ask(d.text, d.route, self._work(), heard=ctx.source == "voice" and not to_us(t))
         elif kind == "add":
             if d.route == "go":
                 self.executor.draft_only = False   # "先别发" held until now
@@ -529,15 +532,33 @@ class Agent(threading.Thread):
                 self.emit({"type": "stopped", "why": "replaced", "next": d.text})
             elif kind == "replace":
                 self._let_go()
-            self._begin(Job(d.text, "rollback" if kind == "rollback" else "", careful=d.careful), d.wait)
+            self._begin(Job(d.text, "rollback" if kind == "rollback" else "", careful=d.careful, heard=ctx.source == "voice" and d.why != "照做"), d.wait)
         elif kind == "continue_previous":
             self._go_on(self._previous, d)
         elif kind == "unclear":
             self.emit({"type": "unclear", "text": d.why})
+        elif kind == "not_for_me" and d.route == "doubt" and not self.cfg.codex_paused:
+            self.answers.ask(t, "chat", self._work(), weigh=True)
         elif kind == "not_for_me":
             self._ignored = (t, time.monotonic())
             self._away |= ctx.state == "paused" and aside
             self.emit({"type": "ignored", "text": t})
+
+    def _to_do(self, text: str, heard: bool, still: Callable[[], bool]) -> None:
+        """What was taken for a question, or for nothing, is something to do."""
+        with self._talk:
+            if self.control.quit.is_set() or not still():
+                return
+            self._previous = text
+            if self.busy:
+                self._tell(Job(text, "add"))
+            else:
+                self._begin(Job(text, heard=heard))
+
+    def _not_us(self, text: str) -> None:
+        self._ignored = (text, time.monotonic())
+        self.emit({"type": "ignored", "text": text})
+        self._asked_again()
 
     def _answer_event(self, ev: dict) -> None:
         self.emit(ev)
@@ -549,7 +570,7 @@ class Agent(threading.Thread):
         with self._lock:
             busy, now, asked = self.busy, self._current, self._confirming
         if busy:
-            how = {"paused": "现在停着，等用户说继续。", "confirm": f"现在在等用户确认：{asked.text if asked else ''}。"}.get(self.state, "")
+            how = {"paused": "现在停着，等用户说继续。", "confirm": f"现在在等用户确认：{self.control.told or asked.text if asked else ''}。"}.get(self.state, "")
             return f"正在替用户做：{now}。{how}"
         rec = self._last
         if not rec or time.monotonic() - rec["at"] > 300:
@@ -873,7 +894,7 @@ class Agent(threading.Thread):
         if self.control.go_on():
             return
         if self.state == "paused":             # "wait" and "go on" both came before the next command was due
-            self.executor.baseline()               # where the person left the pointer is where it now belongs
+            self.executor.go_on()                  # where the person left the pointer is where it now belongs
             self._waiting_since = time.monotonic()
             self._turn("working")
 
@@ -905,6 +926,8 @@ class Agent(threading.Thread):
             self.refresh_models()
         self.control.set_state("listening")
         self.emit({"type": "ready"})
+        if why := system.not_allowed():
+            self.emit({"type": "say", "text": why})
         try:
             self._serve()
         finally:
@@ -930,7 +953,11 @@ class Agent(threading.Thread):
                     self.control.stop.clear()
                     self.control.preempt = False   # (a "wait" said since it was asked for still holds)
             if job is None:
-                self._between_tasks()
+                try:
+                    self._between_tasks()
+                except Exception as e:  # noqa: BLE001 - a program that does not answer must not end this thread
+                    self.emit({"type": "log", "text": f"between tasks: {type(e).__name__}: {e}"})
+                    self.inbox.ready.wait(0.15)
                 continue
             try:
                 self._run_task(job)
@@ -940,9 +967,12 @@ class Agent(threading.Thread):
                 with self._lock:
                     self.busy = self._planning = False
                     late = [*self._additions, *([self._grown] if self._grown else [])]
-                    self._put_down(job, [j.text for j in late])
+                    if self._outcome == "pass":    # nobody asked us for anything: what was done last is still that
+                        self._previous = "" if self._previous == job.text else self._previous
+                    else:
+                        self._put_down(job, [j.text for j in late])
+                        self._last_done_at = time.monotonic()
                     self._current = ""
-                    self._last_done_at = time.monotonic()
                     self._additions, self._grown = [], None
                     for j in late:
                         self.inbox.put(j)
@@ -1021,6 +1051,8 @@ class Agent(threading.Thread):
         if before is not None:
             parts += ["Changed since last time:", *(self.executor.changes_since(before).lines() or ["(nothing)"])]
         parts += self._around(task)[1 if task else 0:]
+        if not snap.strange:
+            system.showing(snap.hwnd)
         parts.append(f'Window in front: "{snap.title[:60]}" ({snap.process})')
         parts.append("Elements:\n" + (snap.listing(taskbar=self._taskbar_wanted(snap)) or "(none readable)"))
         return "\n".join(parts)
@@ -1032,8 +1064,8 @@ class Agent(threading.Thread):
         # derails a small model and has no business steering it
         apps: list[str] = []
         for w in self.executor.windows():
-            p = w.process.removesuffix(".exe").removesuffix(".EXE")
-            label = w.title[:24] if p.lower() in ("applicationframehost", "") else p
+            p = system.app_name(w.process).removesuffix(".exe").removesuffix(".EXE")
+            label = w.title[:24] if system.WHOLE_SCREEN and p.lower() in ("applicationframehost", "") else p
             if label and label not in apps:
                 apps.append(label)
         parts.append("Open apps: " + ", ".join(apps[:14]))
@@ -1056,12 +1088,12 @@ class Agent(threading.Thread):
         # a window that lists next to nothing (a game, a canvas, a self-drawn app), or an explicit
         # `see`: read the text off the screen so there is something to act on. Other windows are only read when asked for:
         # what stands in them goes to the model
-        see = self.executor.want_see
-        pictured = self.cfg.vision != "off" and (self.cfg.vision == "always" or thin(snap) or see or shut(snap))
-        if (thin(snap) or see) and not pictured:
+        see = self.executor.want_see and not snap.strange
+        pictured = self.cfg.vision != "off" and not snap.strange and (self.cfg.vision == "always" or thin(snap) or see or shut(snap))
+        if (thin(snap) or see) and not pictured and not snap.strange:
             self.executor.per.add_screen_text(snap, region=None if see or not snap.hwnd else snap.rect)
         text = (note + "\n" if note else "") + self._context(task, snap, extra, before)
-        if self._reading and snap.hwnd:
+        if self._reading and snap.hwnd and not snap.strange:
             more = self.executor.per.below_the_fold(snap.hwnd)
             if more:
                 text += ("\nFurther down in this window, out of view (readable; scroll there before clicking any of it):\n"
@@ -1071,8 +1103,8 @@ class Agent(threading.Thread):
         if pictured:
             # the window in front by default; the whole screen when the model asked to `see`,
             # or when there is no usable window at all
-            whole = self.executor.want_see or not snap.hwnd
-            shot = self.executor.per.screenshot(0 if whole else snap.hwnd, self.cfg.vision_max_edge, jpeg=True)
+            whole = system.WHOLE_SCREEN and (self.executor.want_see or not snap.hwnd)
+            shot = self.executor.per.screenshot(0 if whole else snap.hwnd, self.cfg.vision_max_edge, jpeg=True) if whole or snap.hwnd else None
             if shot:
                 self.executor.view = shot
                 self.executor.pictured = (snap.hwnd, P.window_rect(snap.hwnd), shot) if snap.hwnd else None
@@ -1149,12 +1181,17 @@ class Agent(threading.Thread):
         t0 = time.perf_counter()
         ex = self.executor
         self._from_model = self._declined = False
+        self._heard_only = job.heard               # until something was done about it, the model may find that it was not said to us
         self._steps = 0
         self.control.set_state("paused" if self.control.hold.is_set() else "working")
         self.emit({"type": "task", "text": job.text})
         parked, self._parked = self._parked, None
+        why = system.not_allowed()
         try:
-            if parked and job.how in _ABOUT_LAST:
+            if why:
+                self.emit({"type": "say", "text": why})
+                path, outcome = "fast", "fail"
+            elif parked and job.how in _ABOUT_LAST:
                 path, outcome = "model", self._answered(parked, job)
             else:
                 path, outcome = self._new_task(job)
@@ -1466,6 +1503,9 @@ class Agent(threading.Thread):
             ex.look()
         if ex.guide_only:
             note += " Guide only. Use point, or tap once to indicate the spot on the attached image. No actions."
+        self._heard_only = self._heard_only and not ex.journal and not said
+        if self._heard_only:
+            note = "(heard)\n" + note.strip()
         early = self._use_ahead(text)
         if early:
             return self._plan(Talk(text, [early.message], ex.snap, note=note.strip(), ahead=early, blind=True))
@@ -1536,6 +1576,9 @@ class Agent(threading.Thread):
                 return "fail"
             with self._lock:
                 more = bool(self._additions)       # something was said meanwhile: not finished after all
+            if r.status == "pass" and not more:
+                self._not_us(talk.task)
+                return "pass"
             if r.status in ("fail", "ask") and not more:
                 self._execute(Command("say", text=r.note))
                 if r.status == "ask":
@@ -1571,8 +1614,11 @@ class Agent(threading.Thread):
             if ex.dirty and not ex.settled:
                 ex.settle()
             ex.look()
+            news = self._news()
+            if system.stranger and ex.uninvited(talk.seen) and not news:       # (said since: in the window that is in front)
+                ex.snap = system.stranger(ex.snap)
             talk.messages.append({"role": "assistant", "content": "\n".join(r.ran)})
-            talk.messages.append(self._user_msg(None, ex.snap, self._news(), "\n".join([*r.remarks, *([r.note] if r.note else [])]),
+            talk.messages.append(self._user_msg(None, ex.snap, news, "\n".join([*r.remarks, *([r.note] if r.note else [])]),
                                                 before=None if talk.blind else talk.seen))
             talk.blind = False
             self._trim(talk.messages)
@@ -1628,7 +1674,10 @@ class Agent(threading.Thread):
                 if self.brain.last_stats.get("steered", 0) != plan:
                     plan += 1
                     self._new_plan(talk, r)
-                c = parse(line)
+                c = parse(system.heard(line))
+                if c is None and self._heard_only and not r.ran and self._steps == 1 and line.strip().lower().strip("`.") == "pass":
+                    r.status = r.cmd = "pass"
+                    break
                 if c is None:
                     if malformed(line):            # to go on would run the plan with a step missing
                         r.status, r.cmd = "malformed", line.strip()

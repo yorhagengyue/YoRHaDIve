@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from .codex import CodexError, CodexRuntime, SignInRequired, model_name
+from . import MAC, desk, system
 from .config import EFFORT
 from .instance import ControlServer
 from .ui.widgets import orb_pixmap
@@ -39,7 +40,7 @@ QPushButton#primary:disabled { background: #20334f; color: #91a7c6; border-color
 QPushButton:disabled { color: #91a7c6; border-color: #334663; }
 QComboBox::drop-down { border: none; width: 32px; }
 QComboBox QAbstractItemView { background: #1c293e; color: white; selection-background-color: #386cad; }
-"""
+""".replace("Microsoft YaHei UI", desk.TEXT_FONT).replace("Segoe UI", desk.FONT)
 
 
 class ModelBox(QComboBox):
@@ -120,8 +121,8 @@ class Welcome(QDialog):
     def _display(self, page, title, body, secondary, primary, note=""):
         self.page = page
         self.title.setText(title)
-        self.body.setText(body)
-        self.note.setText(note)
+        self.body.setText(system.shown(body))
+        self.note.setText(system.shown(note))
         self.note.setVisible(bool(note))
         self.models.setVisible(page == "ready")
         self.secondary.setText(secondary)
@@ -129,6 +130,11 @@ class Welcome(QDialog):
         self.badge.setText("Codex 已连接" if page == "ready" else "Codex")
         self._enable()
         self.adjustSize()
+        if MAC:                                    # it reckons with letters that have not been given their size yet, and squeezes the buttons
+            for w in self.findChildren(QLabel) + self.findChildren(QPushButton):
+                w.ensurePolished()
+            self.layout().invalidate()
+            self.setFixedHeight(self.layout().totalHeightForWidth(self.width()))
 
     def _fast_clicked(self, checked):
         self._prefer_fast = checked

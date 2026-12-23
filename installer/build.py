@@ -18,7 +18,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-VERSION = "2.0.0"
+VERSION = "2.1.0"
 PRODUCT = "spacedive"
 ASSETS = json.loads((HERE / "assets.json").read_text("utf-8"))
 PYTHON = "python-3.13.17-embed-amd64.zip"

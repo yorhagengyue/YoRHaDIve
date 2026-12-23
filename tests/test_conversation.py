@@ -1669,6 +1669,112 @@ class ItsOwnQuestion(Running):
                 self.finish()
 
 
+class SaidInTheRoom(Running):
+    """Orders come in words no list has, and so does what people say to each other. Where the words do not settle it a channel that
+    can do nothing is asked what they are, and the planner may still find that nobody spoke to us."""
+    ORDERS = ("圆角再大一点，按钮看着太硬了", "投到会议室那个大屏上", "打两份出来，双面的")
+    ROOM = ("汤盛出来凉一凉", "第三排往后挪一点")
+
+    def judge(self, *verdicts, wait=0.0):
+        self.asked, left = [], list(verdicts)
+
+        def live(req, **kw):
+            self.asked.append(req[-1])
+            time.sleep(wait)
+            yield left.pop(0) if len(left) > 1 else left[0]
+        self.a.answers.client.live = live
+
+    def test_what_is_typed_is_done_unless_it_only_asks(self):
+        for text in ("B列和D列对调，对调完把表头加粗", "能不能让这张表打印出来刚好一页", "右边那堆图标排整齐", "刚下的安装包在哪 帮我点开装上", "全英文看着头疼", "任务栏能挪到左对齐吗"):
+            self.assertEqual(decide(text, Ctx(source="typed")).kind, "request", text)
+        for text in ("怎么在 Excel 里冻结表头？", "这个#REF!是什么意思", "mp4 和 mov 有什么不一样", "你能帮我做哪些事", "你好", "讲个笑话"):
+            self.assertEqual(decide(text, Ctx(source="typed")).kind, "question", text)
+
+    def test_an_order_in_unknown_words_is_done(self):
+        for text in self.ORDERS:
+            self.assertEqual(decide(text).route, "doubt", text)
+            self.start(['type "1"', "done"])
+            self.judge("ACT")
+            self.assertEqual(self.task(text), "done")
+            self.assertTrue(self.asked[0]["content"].startswith("【旁听】" + text))
+            self.assertNotIn("images", self.asked[0])          # what is on the screen stays here until it is known to be for us
+            self.assertTrue(self.model.last.startswith("(heard)"), self.model.last)
+            self.assertEqual((self.of("answer_start"), self.of("answer_end"), self.of("ignored")), ([], [], []))
+            self.finish()
+
+    def test_what_they_say_to_each_other_does_nothing(self):
+        for text in self.ROOM:
+            self.start(['type "1"', "done"])
+            self.judge("PASS")
+            self.say(text)
+            self.settled()
+            self.assertEqual((self.hands.did, self.model.sent, self.of("answer_start")), ([], [], []))
+            self.assertEqual([e["text"] for e in self.of("ignored")], [text])
+            self.a.run_ignored()                               # 照做: it was for us after all
+            self.settled()
+            self.assertEqual(self.hands.did, ['type "1"'])
+            self.assertNotIn("(heard)", self.model.last)
+            self.finish()
+
+    def test_no_link_is_no_order(self):
+        self.start(["done"])
+
+        def broken(req, **kw):
+            raise TimeoutError
+            yield
+        self.a.answers.client.live = broken
+        self.say(self.ORDERS[0])
+        self.settled()
+        self.assertEqual((len(self.of("ignored")), self.model.sent, self.of("answer_end")), (1, [], []))
+
+    def test_with_the_filter_on_nothing_of_it_leaves_the_room(self):
+        self.start(["done"], ignore_chatter=True)
+        self.judge("ACT")
+        self.say(self.ORDERS[0])
+        self.settled()
+        self.assertEqual((self.asked, self.model.sent, len(self.of("ignored"))), ([], [], 1))
+
+    def test_one_sentence_after_the_other(self):
+        self.start(['type "1"', "done"])
+        self.judge("PASS", "ACT", wait=0.1)
+        self.say(self.ROOM[0])
+        self.say(self.ORDERS[0])
+        self.settled()
+        self.assertEqual([m["content"].removeprefix("【旁听】") for m in self.asked], [self.ROOM[0], self.ORDERS[0]])
+        self.assertEqual(self.hands.did, ['type "1"'])
+
+    def test_stop_before_it_is_settled(self):
+        self.start(['type "1"', "done"])
+        self.judge("ACT", wait=0.3)
+        self.say(self.ORDERS[0])
+        self.say("停")
+        time.sleep(0.4)
+        self.settled()
+        self.assertEqual((self.hands.did, self.model.sent), ([], []))
+
+    def test_the_planner_finds_that_nobody_spoke_to_us(self):
+        self.start(['type "1"', "done"], ["pass"], ["pass"])
+        self.assertEqual(self.task("第一行写上标题", typed=True), "done")
+        last = self.a._last
+        self.assertEqual(self.task("把书翻到第四十七页"), "pass")
+        self.assertIn("(heard)", self.model.last)
+        self.assertIs(self.a._last, last)                      # "撤销" is still about what was done
+        self.assertEqual((len(self.of("ignored")), self.of("say"), self.hands.did), (1, [], ['type "1"']))
+        self.task("把书翻到第四十七页", typed=True)             # what is typed is for us, whatever it says
+        self.assertNotIn("(heard)", self.model.last)
+        self.assertEqual(len(self.of("ignored")), 1)
+
+    def test_a_question_that_is_an_order_is_done(self):
+        for typed in (True, False):
+            self.start(['type "1"', "done"])
+            self.judge("ACT")
+            self.say("这几页的标题位置怎么都对不齐", typed=typed)
+            self.settled()
+            self.assertEqual(self.hands.did, ['type "1"'])
+            self.assertEqual((len(self.of("answer_start")), len(self.of("answer_cancel")), self.of("answer_end")), (1, 1, []))
+            self.finish()
+
+
 class ManyThreads(Running):
     def test_everybody_talks_at_once(self):
         """Sentences, clicks and timers come from threads of their own. Nothing may hang, and after the last

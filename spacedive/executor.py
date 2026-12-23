@@ -6,7 +6,6 @@ Automation objects.
 """
 from __future__ import annotations
 
-import ctypes
 import os
 import re
 import threading
@@ -15,7 +14,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Callable, Sequence
 
-from . import effects, folders, skills, targets
+from . import effects, folders, skills, system, targets
 from . import perception as P
 from .actions import DIRECT, Input, Launcher, parse_combo
 from .commands import CLICKS, ENDS, Command
@@ -23,19 +22,18 @@ from .config import Config
 from .fastpath import BROWSERS
 from .phrases import describe
 from .rollback import CHAT_APPS, MAIL_APPS, SHEETS, is_search_box, undoable
+from .system import user32
 
-user32 = ctypes.WinDLL("user32", use_last_error=True)
-user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
-user32.GetAsyncKeyState.restype = ctypes.c_short
 
 RISKY = re.compile(
     r"发送|发布|发表|提交|删除|移除|清空|卸载|格式化|支付|付款|购买|下单|转账|确认订单|永久|"
     r"\b(send|post|publish|submit|delete|remove|erase|uninstall|format|pay|buy|purchase|order|transfer|"
-    r"empty|discard|sign out|log out)\b", re.I)
+    r"empty|discard|sign out|log out)\b" + (f"|{system.RISKS}" if system.RISKS else ""), re.I)
 _SEND = re.compile(r"发送|发布|提交|确认回复|\b(?:send|submit|publish|post)\b",re.I)
-_SEND_KEYS = ("enter", "ctrl+enter", "alt+s")
+_SEND_KEYS = ("enter", "ctrl+enter", "alt+s", *system.SENDS_ANYWHERE)
+_ERASING = re.compile(r"删|清|移除|抹|扔|丢|倒|卸载|永久|格式化|delete|remove|erase|empty|discard|trash|uninstall|format", re.I)
+_EMPTIES = ("清倒废纸篓", "倾倒废纸篓", "清空废纸篓", "empty trash", "empty bin")         # the same question by the key and by the button
 _CARET = 60                                      # so much of the text before the caret tells where in a document one is
-_DELETE_KEYS = ("delete", "shift+delete", "ctrl+d")          # in a list of files, and in a list of mails
 _PHOTO_APPS = {"photos.exe", "microsoft.photos.exe"}          # Delete there is for the picture that is shown, whatever has the keyboard
 _ITEMS = (50007, 50024, 50029)            # a row, a tree item, a line of a table: Delete does away with what it stands for
 _DECKS = {"powerpnt.exe", "wpp.exe"}
@@ -81,7 +79,7 @@ _STARTERS = {"explorer.exe", "searchhost.exe", "searchapp.exe", "startmenuexperi
              "windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe"}
 _HELPERS = {"explorer.exe", "rundll32.exe", "dllhost.exe", "openwith.exe", "pickerhost.exe", "control.exe", "mmc.exe", "systemsettings.exe",
             "applicationframehost.exe", *(b + ".exe" for b in BROWSERS)}
-_ADDRESS = re.compile(r"地址|搜索或输入|输入网址|address|search (?:with|or enter)", re.I)
+_ADDRESS = re.compile(r"地址|搜索或输入|输入网址|address|search (?:with|or enter)" + (f"|{system.ADDRESS}" if system.ADDRESS else ""), re.I)
 _URL = re.compile(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+(?::\d+)?/\S*")
 _is_address = lambda e: e.kind in ("edit", "combo") and bool(_ADDRESS.search(e.name)) or bool(_URL.fullmatch(e.name))  # noqa: E731    (a tab is called that while it loads)
 _BLANKS = {"Excel": ("空白工作簿", "Blank workbook"), "Word": ("空白文档", "Blank document"),
@@ -139,6 +137,7 @@ class Control:
         self.emit = emit
         self.ask = ask                         # ask(text, rect=None): the person's yes, for something on screen at `rect`
         self.settings = settings               # carries out `set`, `preset`, `record`
+        self.told = ""                         # the question that is open, as a model may hear of it where it names more than that
         self.speaking_since = speaking_since   # when the sentence began that is not understood yet, else None
         self.state = "starting"                # listening | working | paused | confirm
         self.stop = threading.Event()          # drop the task now
@@ -226,6 +225,11 @@ class Executor:
         self._in_box = False                       # a text box was used last: what hangs off the window are its suggestions
         self._shown = (0, 0)
         self._used = ""
+        self._granted = self._covered = None       # a yes just given, for the question that the program puts after it: (what its button may be called, that window)
+        self._doing = ("", "", 0)                  # the command that is being carried out, and the window that was in front then
+        self._mine: set[int] = set()               # the windows this task was in
+        self.excused = 0.0                         # what the person pressed up to then was forgiven: they told us to go on
+        self.invited = False                       # and that was said in the window that is in front
         self.new_batch()
         self.grace()
 
@@ -328,7 +332,11 @@ class Executor:
 
         snap, idle, n, lost = first, 0, 0, 0
         folder = times is not None and P.window_class(hwnd) in _FOLDERS
-        names = lambda snap: sorted(e.name for e in snap.elements if e.kind == "item" and not e.zone)  # noqa: E731
+        at = folders.place(hwnd) if folder else None
+        # The disk is asked where it can be: the window may be late, and what looks lost then is pressed once more and takes
+        # back something the person did before.
+        names = lambda snap: folders.names(at) if at else sorted(e.name for e in snap.elements if e.kind == "item" and not e.zone)  # noqa: E731
+        before = names(snap) if folder else None
         while n < (25 if times is None else times + lost) and idle < 2 and self._undo_once(n + 1, hwnd, still=not folder):
             n += 1
             if times is None:                      # else one look at the end is enough
@@ -339,10 +347,11 @@ class Executor:
             elif folder:
                 # Explorer takes a file back in its own time, 0.1 to 0.4 s, and a Ctrl+Z that comes before that is lost: a
                 # folder made at the moment of "stop" was left over. Another one only for what was lost, and is seen to be left.
-                was = snap
-                seen = self._until(lambda: names(self.look()) != names(was), 1.2)
+                seen = self._until(lambda: names(snap if at else self.look()) != before, 2.0 if at else 1.2)
                 self.settle(0.6)                   # (a name that is taken back goes, and then the old one comes)
                 snap = self.look()
+                now = names(snap)
+                seen, before = seen or now != before, now      # (it may have come just now)
                 lost += not seen and n <= times
                 if n >= times and (gone(snap) or not seen and n > times):
                     break
@@ -455,6 +464,11 @@ class Executor:
         self.pictured, self.touched_at = None, []
         self.baseline()
 
+    def go_on(self) -> None:
+        """They said "go on" before we had come to stand still: what they did until now was no taking over."""
+        self.excused, self.invited = time.monotonic(), True
+        self.baseline()
+
     def baseline(self) -> None:
         """Where the pointer is now is where it belongs."""
         self._cursor_ref, self._ref_at = self.input.cursor(), time.monotonic()
@@ -488,7 +502,7 @@ class Executor:
                 self.touched_at = [*self._cursor_ref, x, y]
                 return True
         if now - self.input.last_inject < 0.18:
-            return False                           # keys we pressed ourselves may still read as down
+            return system.pressed_since(max(self._task_started, self.excused) + 0.35)         # keys we pressed ourselves may still read as down
         return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in _WATCH)
 
     def _away_from(self, x: int, y: int) -> bool:
@@ -712,6 +726,9 @@ class Executor:
         """The look the commands that come now were written on."""
         self.base = snap
         hwnd = snap.hwnd if snap else self._front_window()
+        if snap and snap.strange:                  # it was not shown: nothing in there can be meant
+            hwnd = 0
+        self._mine.add(hwnd)
         self._known = {hwnd, user32.GetWindow(hwnd, 4) or 0}      # 4: the window this dialog belongs to
         self._menus = set(self._shape()[1:])
         self._were = {w.hwnd for w in self.windows()}
@@ -749,6 +766,7 @@ class Executor:
         """A command has named something in this window: it belongs to the plan from here on."""
         front, *menus = self._shape()
         self._known.add(hwnd or front)
+        self._mine.add(hwnd or front)
         self._menus |= set(menus)
         self._linger, self._due = 0.0, ""
 
@@ -762,8 +780,38 @@ class Executor:
         program = lambda h: P.process_name(P.window_pid(h)).lower()  # noqa: E731
         ours, its = {program(h) for h in self._known if h}, program(hwnd)
         e, title = self._pressed, P.window_title(hwnd)
-        return (its in ours or any(n and targets.grade(n, title, cover=0.3) is not None for n in (named, e and e.name))
+        if system.stranger and hwnd in self._mine:
+            return True
+        return (its in ours and not (system.stranger and self._apart(hwnd, its)) or any(n and targets.grade(n, title, cover=0.3) is not None for n in (named, e and e.name))
                 or hwnd == self._opened and (bool(ours & _STARTERS) or its in _HELPERS or e is not None and e.zone == "taskbar"))
+
+    def _apart(self, hwnd: int, program: str) -> bool:
+        """Where windows are kept from the model one by one: is this another one of the program the task works in, which the task has not
+        opened? One that was there before, the desktop, another page or conversation."""
+        if hwnd == self._opened or P.window_class(hwnd) == "#32770":
+            return False
+        return hwnd in self._were or program.removesuffix(".exe") in BROWSERS or program in CHAT_APPS or P.window_class(hwnd) in _DESKTOP
+
+    def _brought(self, hwnd: int) -> bool:
+        """Can the command that is being carried out have opened this window?"""
+        op, text, front = self._doing
+        if P.window_pid(front) == self.per.self_pid and self.base:         # (the request was typed into our own bar)
+            front = self.base.hwnd
+        its, by = (P.process_name(P.window_pid(h)).lower() for h in (hwnd, front))
+        return its == by or system.brought_up(op, text, self._pressed, by, its, its in CHAT_APPS)
+
+    def uninvited(self, seen: P.Snapshot | None) -> bool:
+        """Is what is in front none of the task's windows: it came up by itself, or the person went there without a word? `seen`: what
+        the last reply was written on."""
+        invited, self.invited = self.invited, False
+        hwnd = self.snap.hwnd if self.snap else 0
+        if not hwnd or invited or self.base is None and seen is None:
+            return False
+        if self.base is None:                      # nothing was done since: its first window may have given way to the next
+            program = P.process_name(P.window_pid(hwnd)).lower()
+            return seen.strange if seen.hwnd == hwnd else hwnd not in self._mine and (
+                P.window_pid(hwnd) != P.window_pid(seen.hwnd) or program.removesuffix(".exe") in BROWSERS or program in CHAT_APPS)
+        return not self._belongs(hwnd)
 
     def _akin(self, hwnd: int) -> bool:
         """Is it of a program the plan already works in, or of one through which Windows shows its own windows?"""
@@ -778,7 +826,7 @@ class Executor:
             front, *menus = self._shape()
             if (front and front not in self._known and P.window_pid(front) != self.per.self_pid
                     and not (over and (front in self._were or P.window_class(front) in _DESKTOP))):
-                return f'a window came up%s: "{P.window_title(front)[:60]}"'
+                return f'a window came up%s: "{system.named(front, P.window_title(front))[:60]}"'
             return "a menu or a list came up%s" if set(menus) - self._menus and not self._in_box else ""
         return self._until(look, self._acted_at + wait - time.monotonic()) or ""
 
@@ -853,15 +901,21 @@ class Executor:
                 return None, self._ended() or STOPPED
         if m.snapshot is not None:
             self._saw(m.snapshot)
+        if system.stranger and not m.ok and self.snap and not self._belongs(self.snap.hwnd, within):       # (nor is it said what stands in there instead)
+            return None, self._came(self.snap)
         if m.why == "missing" and not c.maybe and thin(self.snap) and self.per.add_screen_text(self.snap, region=self.snap.rect):
             m = targets.resolve(self.snap, name, None, kind, within)
         if not m.ok:
             return None, _nowhere(m, name)
         hwnd = self.snap.hwnd
         if not self._belongs(hwnd, within):
-            return None, Outcome("stale", f'"{self.snap.title[:40]}" ({self.snap.process}) came to the front by itself. Nothing was done in it.')
+            return None, self._came(self.snap)
         self._reckon(hwnd)
         return m.element, None
+
+    @staticmethod
+    def _came(snap: P.Snapshot) -> Outcome:
+        return Outcome("stale", f'"{system.named(snap.hwnd, snap.title)[:40]}" ({snap.process}) came to the front by itself. Nothing was done in it.')
 
     def _stands(self, e: P.Element) -> bool:
         """Is it still there as the plan saw it? (When the program does not answer, or for words that were read off the
@@ -881,6 +935,9 @@ class Executor:
         t0 = time.perf_counter()
         was_settled, front = self.settled, user32.GetForegroundWindow() or 0
         self._used = c.text                        # what it was done to or with, for the journal
+        self._doing = c.op, c.text, front
+        if c.op in _CHANGES or c.op in _SETTLES:   # a yes is for one thing
+            self._covered, self._granted = self._granted, None
         if not self.caret[0] and (c.op == "type" or c.op == "key" and c.text == "enter") and self.per.focused_type() == effects.DOCUMENT:
             self.caret = (front, self.per.text_before_caret(_CARET))
         res = self._execute_inner(c, upcoming)
@@ -931,7 +988,7 @@ class Executor:
                 self.emit({"type": "say", "text": "没定位到目标，已保持画面不动。"})
                 return Outcome("refused")
         # An explicit draft-only constraint outranks a proposed confirmation.
-        if self.draft_only and (c.op == "confirm" and _SEND.search(c.text) or c.op == "key" and self._on_send(c.text)
+        if self.draft_only and (c.op == "confirm" and _SEND.search(c.text) or c.op == "key" and (self._on_send(c.text) or self._own_send_key(c.text))
                                 or c.op == "key" and c.text in _SEND_KEYS and self._may_send(user32.GetForegroundWindow() or 0, c.text)
                                 and not (c.text == "enter" and self.per.focused_type() in (*_LIST_THINGS, 50003))):      # it only picks something
             return self._drafted()
@@ -1038,7 +1095,9 @@ class Executor:
             return self._drafted()
         # a picture without a name, in a task that speaks of paying or deleting, may be just the button for that
         names = [re.sub(r"(?<=[a-z])(?=[A-Z])", " ", n) if re.search(r"\w", n) else self.risk for n in names]
-        out = self._yes(next((n for n in names if RISKY.search(n)), ""), "{}", e.rect)
+        risk = next((n for n in names if RISKY.search(n)), "") or system.overwrites(e)
+        covered = bool(risk and self._covered) and e.hwnd == self._covered[1] and _bare(risk) in self._covered[0]
+        out = self._yes("" if covered else risk, "{}", e.rect)
         if out:
             return out
         self._menus &= set(self._shape()[1:])      # a menu that closed is over: the next one may get the same handle
@@ -1049,12 +1108,19 @@ class Executor:
             return out
         self._shown = e.center
         out = self._did(act(), e)
+        if risk and not covered:
+            self._grant(risk)
         self.sent |= out.effect.sent and any(_SEND.search(n) for n in names)
         name = e.name.strip()
         self._linger = 0.6 if self._linger and (name.endswith(("...", "…")) or e.popup) else self._linger      # such a name promises a dialog
         if out.effect.sent and not self._opened and (e.popup or name.endswith(("...", "…"))) and _PROMISES.search(name) and not _MORE.match(name):
             self._due = name
         return out
+
+    def _grant(self, *names: str) -> None:
+        """They have said yes, and the program asks the same once more in a window of its own ("清倒废纸篓…" does): that needs no second yes."""
+        if system.RISKS and self._opened and P.window_class(self._opened) == "#32770":
+            self._granted = {_bare(n) for n in names}, self._opened
 
     def _show(self, x: int, y: int, to: tuple[int, int] | None = None) -> None:
         """Right before it happens. The control may have moved while the pointer was on its way."""
@@ -1076,7 +1142,7 @@ class Executor:
             self._linger = 0.0 if eff.evidence in ("focus_moved", "value_matches") and eff.clear else 0.22
             self._unsure = not eff.clear or eff.evidence == "none"
             self._opened, self._due = user32.GetForegroundWindow() if eff.evidence == "window_opened" else 0, ""
-            if self._opened and not (self._belongs(self._opened) and (opens or self._akin(self._opened))):
+            if self._opened and not (self._brought(self._opened) and self._belongs(self._opened) and (opens or self._akin(self._opened))):
                 self._opened = 0
             if self.cfg.action_speed == "deliberate":
                 self._sleep(self._acted_at + self.pause - time.monotonic())      # who chose that wants to watch each step
@@ -1161,17 +1227,32 @@ class Executor:
         except in the search box; in a mail Enter begins a new line and Ctrl+Enter sends."""
         program = P.process_name(P.window_pid(fg)).lower()
         web = program.removesuffix(".exe") in BROWSERS
+        if key == system.SEND_KEYS.get(program):
+            return True
         if not (web or program in CHAT_APPS) or is_search_box(self.per.focused_name()) or self.per.focused_type() in _LIST_THINGS:
             return False
         return key != "enter" or (bool(_CHAT_SITE.search(P.window_title(fg))) if web else program not in MAIL_APPS)
+
+    def _own_send_key(self, key: str) -> bool:
+        """A key that sends in the program in front and nowhere else."""
+        return key in system.SEND_KEYS.values() and system.SEND_KEYS.get(P.process_name(P.window_pid(user32.GetForegroundWindow() or 0)).lower()) == key
 
     def _writes(self, fg: int) -> bool:
         """Is Enter a part of writing here: a new line, the next cell, the name of a file, the start of a search?"""
         if self._sends(fg):
             return False
         program = P.process_name(P.window_pid(fg)).lower()
+        if system.keys_only(program):              # what stands there is no text of theirs, and Enter runs what was typed
+            return False
         return (self._naming(fg) or program in SHEETS or program in MAIL_APPS or is_search_box(self.per.focused_name())
                 or self.per.focused_type() == effects.DOCUMENT)
+
+    def _erases(self, fg: int) -> str:
+        """What this key does away with where files are not concerned, in the person's words: more than a character of a text, or a line that
+        is being typed."""
+        if self.per.focused_type() in (effects.EDIT, effects.DOCUMENT) or system.keys_only(P.process_name(P.window_pid(fg)).lower()):
+            return ""
+        return self.risk if _ERASING.search(self.risk) else ""
 
     def _naming(self, fg: int) -> bool:
         """Is a name being written, of a file or of a new folder? Enter ends that, and opens nothing."""
@@ -1191,20 +1272,21 @@ class Executor:
     def _discards(self, fg: int, key: str) -> bool:
         """Does this key do away with a whole thing: files in a folder, a mail, a photo, a row of a list? Not a letter in a text,
         and not what is edited in a sheet or on a slide."""
-        if key not in _DELETE_KEYS:
+        program, folder = P.process_name(P.window_pid(fg)).lower(), P.window_class(fg) in _FOLDERS
+        if key not in system.DELETE_KEYS and (folder or not system.EMPTIES or key not in system.ERASES) or system.keys_only(program):
             return False
-        program, kind = P.process_name(P.window_pid(fg)).lower(), self.per.focused_type()
+        kind = self.per.focused_type()
         mail = program in MAIL_APPS
         if kind == effects.EDIT:
             return False
-        if P.window_class(fg) in _FOLDERS:
+        if folder:
             return kind != effects.DOCUMENT
         if P.window_class(fg) != _DIALOG and (key == "ctrl+d" and not mail or program in _TAKES_BACK):
             return False
         if kind == effects.DOCUMENT:               # a mail that is read, not one that is written
             now = self.per.focus() if mail else None
             return now is not None and now.readonly
-        return mail or program in _PHOTO_APPS or kind in _ITEMS
+        return mail or program in _PHOTO_APPS or kind in _ITEMS or kind in system.WHOLE_LISTS
 
     def _doomed(self, fg: int, key: str) -> str:
         """What this key would do away with, by name, or ""."""
@@ -1212,6 +1294,9 @@ class Executor:
             return ""
         folder = P.window_class(fg) in _FOLDERS
         names, count = folder and folders.selected(fg) or ([], 0)          # (Explorer knows of those that are out of view, too)
+        if not count and folder:
+            names = system.selected(self, fg)
+            count = len(names)
         if not count:
             things = [e for e in self.per.snapshot().elements if e.kind in ("item", "row", "tree") and not e.zone]
             chosen = [e for e in things if "selected" in e.state]
@@ -1250,11 +1335,14 @@ class Executor:
             shown = self.per.focused_value()
             if shown and not _EXT.search(shown):
                 text = _EXT.sub("", text)
+        # a box of several lines takes a line break for one: the Enter that sends has to be a key
+        apart = sends and system.SENDS_APART and bool(text.strip()) and bool((self.per.native_edit() or (0, False))[1])
+        box = self.per.focus() if apart else None
         self._acting()
         ends = text.endswith("\n") and self._naming(fg)
         self.input.soft = soft                     # a line that ends in the middle of what must not be sent
         try:
-            eff = effects.act(self.per, self.input, "type", None, text, hwnd=fg, stop=self._cut, between=self._between)
+            eff = effects.act(self.per, self.input, "type", None, text[:-1] if apart else text, hwnd=fg, stop=self._cut, between=self._between)
         finally:
             self.input.soft = False
         if ends and eff.sent:
@@ -1265,6 +1353,23 @@ class Executor:
             self.nav = there or self.nav           # the next look is for the page, not for the one before it
         self._used = eff.part if eff.why == "cut" else text
         out = self._did(eff, opens=P.window_class(fg) not in _FOLDERS or text.endswith("\n") and not ends)
+        if apart and out.ok:
+            stop = self._interrupted()
+            if stop:
+                return stop
+            now = self.per.focus()
+            if user32.GetForegroundWindow() != fg or box is not None and now is not None and now.key != box.key:
+                return Outcome("stale", "The keyboard went elsewhere before Enter was pressed: the text stands in its box and was not sent.", effect=eff)
+            left = (self.per.focused_value() or "").strip()
+            self.input.combo("enter")
+            if not left:
+                eff.ok, eff.note = False, "Enter was pressed, but the program does not tell what stands in its box: it is not known whether this was sent."
+                return self._did(eff)
+            if not self._until(lambda: (self.per.focused_value() or "").strip() != left, 0.8):
+                eff.ok, eff.note = False, "It still stands in the box it was typed into: nothing shows that it was sent."
+                return self._did(eff)
+        elif apart:
+            return out
         self._sent = sends and eff.sent and eff.why != "cut"
         self.sent |= self._sent
         return out
@@ -1276,18 +1381,27 @@ class Executor:
         if out:
             return out
         fg = user32.GetForegroundWindow() or 0
-        sends = c.text in _SEND_KEYS and self._sends(fg, c.text)
+        there = system.folder_key(c.text)
+        moves = system.EMPTIES and c.text == "ctrl+alt+v"        # (where the bin has keys, that takes files along)
+        if (there != c.text or moves) and P.window_class(fg) in _FOLDERS and self.per.focused_type() != effects.EDIT:
+            c = replace(c, text=there)
+            if moves or there in system.DELETE_KEYS:             # under the name `rollback` knows it by
+                self._used = "ctrl+v" if moves else there
+        sends = (c.text in _SEND_KEYS or self._own_send_key(c.text)) and self._sends(fg, c.text)
+        empties = c.text in system.EMPTIES and P.process_name(P.window_pid(fg)).lower() == "explorer.exe"
         button = self._on_send(c.text)
         other = Outcome("stale", "What has the keyboard or is selected now is not what the user said yes to. Nothing was pressed. Look again.")
+        question = ""
         if self.approved:
             if self._prev_op == "confirm" and self._at_yes and not self._still_aimed(self._at_yes):
                 return self._ended() or other
         else:
-            question = ""
             doomed = self._doomed(fg, c.text)
             if sends:
                 draft = (self.per.focused_value() or (self._typed if self._typed_in == fg else "")).strip()
                 question = f"发送「{draft[:24]}」" if draft else f"按 {c.text}，把输入框里的内容发出去"
+            elif empties:
+                question = "清倒废纸篓，里面的东西都会永久删除"
             elif button:
                 question = f"按下「{button[:24]}」"
             elif doomed:
@@ -1298,18 +1412,22 @@ class Executor:
                 file = P.window_class(fg) == _DIALOG and kind != effects.EDIT
                 edits = not file and (program in _TAKES_BACK or kind == effects.EDIT or kind == effects.DOCUMENT and program not in MAIL_APPS)
                 mail = program in MAIL_APPS and kind != effects.EDIT
-                risk = ("" if edits else "永久删除") if c.text == "shift+delete" else self.risk if (
+                risk = ("" if edits else "永久删除") if c.text == "shift+delete" else self._erases(fg) if system.EMPTIES and c.text in system.ERASES else self.risk if (
                     c.text in _SEND_KEYS and not self._writes(fg)
                     or c.text == "delete" and (file or mail or not self._writes(fg) and program not in _DECKS)) else ""
                 question = f"按 {c.text} 执行「{risk}」" if risk else ""
             if question and not (doomed and c.text != "shift+delete" and self._agreed_to(doomed)):
                 aimed = self._aimed()
-                if not self.control.ask(question):
+                self.control.told = ("删除选中的文件" if P.window_class(fg) in _FOLDERS else "删除选中的内容") if doomed and system.EMPTIES else ""
+                yes = self.control.ask(question)
+                self.control.told = ""
+                if not yes:
                     return self._refused("没有发送，草稿还在输入框里" if sends else "")
                 if self._in_our_bar():
                     self._front(fg)
                 if not self._still_aimed(aimed) or doomed and self._doomed(fg, c.text) != doomed:
                     return self._ended() or other
+        agreed = self.approved or bool(question)
         self.approved, self._agreed = False, ("", "")
         out = self._interrupted()
         if out:
@@ -1323,7 +1441,7 @@ class Executor:
         base = self._before
         left = (self.per.focused_value() or "").strip() if sends else ""
         self._acting()
-        opens = (P.window_class(fg) not in _FOLDERS or bool(_LAUNCHES.fullmatch(c.text)) and not (c.text == "enter" and self._naming(fg))
+        opens = (P.window_class(fg) not in _FOLDERS or (bool(_LAUNCHES.fullmatch(c.text)) or c.text in system.LAUNCHES) and not (c.text == "enter" and self._naming(fg))
                  or bool(self._shape()[1:]))       # (a letter picks something from a menu)
         quiet, loud = _QUIET_KEYS.fullmatch(c.text), _LOUD_KEYS.fullmatch(c.text)
         placed = (self._prev_op in _BY_PLACE and c.text in ("enter", "delete") and not sends
@@ -1337,7 +1455,7 @@ class Executor:
             eff = effects.Effect(bool(pressed), "keys", sent=bool(pressed), note="" if pressed else f"{c.text} could not be pressed.")
         else:
             eff = effects.act(self.per, self.input, "key", text=c.text, hwnd=fg, stop=self._cut, base=base,
-                              budget=5.0 if leaving else 1.5 if loud else 0.25)
+                              budget=5.0 if leaving else 1.5 if loud or empties else 0.25)
             # most keys have no sign of their own (saving what is saved, a format that shows in the picture only):
             # the planner is told, but nothing has gone wrong
             eff.ok = eff.ok or eff.sent and not loud and not self._cut()
@@ -1353,11 +1471,17 @@ class Executor:
                 self._in_box = False               # that menu takes the keys, wherever it hangs
         out = self._did(eff, opens=opens)
         self._all = fg if c.text == "ctrl+a" and eff.sent else 0
+        if agreed and (empties or c.text in system.DELETE_KEYS):
+            self._grant(*(_EMPTIES if empties else ("删除", "delete")))
         self._sent = bool(sends or button) and eff.sent and eff.ok
         self.sent |= self._sent
         if copies and out.ok and not self._copied(held, c.text, fg):
             return self._interrupted() or Outcome("failed", "Nothing was copied: the clipboard still holds what was there before, so a paste would put "
                                                   "in something else. Look at what is selected, select it again and copy again.", effect=eff)
+        if c.text == "ctrl+x" and system.EMPTIES:
+            self.input.took()
+        if c.text == "ctrl+v" and system.EMPTIES and out.ok and self.input.as_copy:
+            return Outcome("unproved", "Something else was copied after the files were cut, so what was pasted is a copy: the originals are still in their folder.", effect=eff)
         if c.text == "ctrl+v" and out.ok and eff.evidence == "none":
             self.doubt = eff.note
         if c.text == "ctrl+s" and out.ok and not self._opened and not _NEW_DOC.match(P.window_title(fg)):
@@ -1366,7 +1490,7 @@ class Executor:
             self._linger = 0.0
         elif eff.evidence == "focus_moved" and self.per.focused_type() == effects.EDIT:
             self._linger = 0.0                     # to the address bar, a search box: that was what it was for
-        elif (eff.evidence == "window_opened" and _OPENERS.fullmatch(c.text) and (self._opened or c.text.startswith(("win", "alt")))
+        elif (eff.evidence == "window_opened" and (_OPENERS.fullmatch(c.text) or c.text in system.OPENERS) and (self._opened or c.text.startswith(("win", "alt")) and self._brought(user32.GetForegroundWindow() or 0))
               and not (c.text == "ctrl+n" and P.window_class(self._opened) == "#32770")):
             self._reckon()                         # (a small dialog after ctrl+n asks what to do with the unsaved text)
         elif eff.sent and not self._opened and c.text in _PROMISING_KEYS:
@@ -1497,7 +1621,7 @@ class Executor:
             if self._until(lambda: targets.says(c.text, P.window_title(self._front_window())), secs):
                 self._reckon()
                 return OK
-            return self._ended() or Outcome("missing", f'the window in front is "{P.window_title(self._front_window())[:60]}"')
+            return self._ended() or Outcome("missing", f'the window in front is "{system.named(self._front_window(), P.window_title(self._front_window()))[:60]}"')
 
         # Once it has been sent, what stands in the box it was typed into only shows that it was typed
         sent = self._sent or self._pressed is not None and bool(_SEND.search(self._pressed.name))
@@ -1523,7 +1647,9 @@ class Executor:
             if self._until(lambda: self.look() and there(), secs):
                 # "报告二 is there already. Replace it?" names what was typed or used, and shows that it has not been done
                 if self._asks() and any(targets.says(c.text, name) for _, name, _ in self.journal):
-                    return Outcome("stale", f'"{self.snap.title[:40]}" came up and wants an answer.')
+                    return Outcome("stale", f'"{system.named(self.snap.hwnd, self.snap.title)[:40]}" came up and wants an answer.')
+                if system.stranger and not self._belongs(self.snap.hwnd):
+                    return self._came(self.snap)
                 self._reckon()
                 return OK
             if not (cell and self.snap.cells()) and not self._ended() and self.per.add_screen_text(self.snap, region=self.snap.rect) and there():     # drawn, not listed
@@ -1576,7 +1702,7 @@ class Executor:
     def _expect_file(self, path: str, secs: float) -> Outcome:
         """Is it there, and is that this task's doing? A file of that name may have been there before."""
         if not os.path.isabs(path):
-            return Outcome("unknown", "A file can only be checked by its whole path, like C:\\folder\\name.ext.")
+            return Outcome("unknown", f"A file can only be checked by its whole path, like {system.PATH_EXAMPLE}.")
 
         # moving and renaming leave the time of the file as it was, not that of the folder. A program that saves changes
         # the folder with a lock file, before it has saved anything
@@ -1604,7 +1730,7 @@ class Executor:
         self.dirty = True
         if self._until(lambda: (user32.IsIconic if c.op == "minimize" else user32.IsZoomed)(hwnd), 0.7):
             return OK
-        return self._ended() or Outcome("unproved", f'"{P.window_title(hwnd)[:40]}" does not take that size.')
+        return self._ended() or Outcome("unproved", f'"{system.named(hwnd, P.window_title(hwnd))[:40]}" does not take that size.')
 
     def _switch(self, c: Command) -> Outcome:
         w = self.launcher.find_window(c.text, self.windows())
@@ -1617,7 +1743,7 @@ class Executor:
         self.dirty = True
         self.settle(limit)
         if not there:
-            return self._ended() or Outcome("failed", f'"{P.window_title(hwnd)[:40]}" does not come to the front.')
+            return self._ended() or Outcome("failed", f'"{system.named(hwnd, P.window_title(hwnd))[:40]}" does not come to the front.')
         self._in_box = False
         self._reckon()
         return self._ended() or OK
@@ -1650,9 +1776,10 @@ class Executor:
             if url:
                 return w.process.lower().removesuffix(".exe") in BROWSERS
             if uri:
-                return w.title in ("设置", "Settings") if name.lower().startswith("ms-settings") else w.hwnd not in before
+                return (w.title in ("设置", "Settings") if system.SETTINGS is None else w.process == "systemsettings.exe") if name.lower().startswith(
+                    system.SETTINGS_PAGE.rstrip(":")) else w.hwnd not in before
             if path:
-                return targets.grade(os.path.basename(os.path.normpath(name)) or name, w.title, cover=0.0) is not None
+                return targets.grade(os.path.basename(os.path.normpath(name)) or name, w.title, cover=0.0) is not None or system.same_folder(w.hwnd, name)
             return L.find_window(name, [w]) is not None
 
         def up() -> int:
@@ -1679,8 +1806,10 @@ class Executor:
         if not hwnd:
             cur = self._front_window()
             return self._ended() or Outcome("failed", f'"{name}" did not open a window.' + (
-                f' What came to the front is "{P.window_title(cur)[:40]}"; nothing was done in it.' if cur not in (0, front) else ""))
+                f' What came to the front is "{system.named(cur, P.window_title(cur))[:40]}"; nothing was done in it.' if cur not in (0, front) else ""))
         out = self._bring(hwnd, 1.5 if page else 1.2)
+        if not page and out.ok:
+            system.opened(self, name)
         # what is typed next needs something in there that has the keyboard, not only the window (50032) or a pane (50033)
         self._until(lambda: self.per.focused_type() not in (0, 50032, 50033), 0.4, 0.03)
         return out
@@ -1749,20 +1878,24 @@ class Executor:
     def _save_as(self, c: Command) -> Outcome:
         """Save the document in front under this path: open the Save As dialog with the key the program
         uses for it, put the whole path into the file name box, confirm, and wait for the file."""
-        path = os.path.normpath(c.text.strip().strip('"'))
+        path = os.path.normpath(os.path.expanduser(c.text.strip().strip('"')) if system.save_as else c.text.strip().strip('"'))
         out = self._astray()
         if out:
             return out
         fg = user32.GetForegroundWindow() or 0
-        if not re.match(r"[A-Za-z]:\\", path) or not fg or P.window_pid(fg) == self.per.self_pid:
-            return Outcome("failed", "saveas needs a full path like C:\\folder\\name.ext and a document window in front.")
+        if not re.match(system.PATH, path) or not fg or P.window_pid(fg) == self.per.self_pid:
+            return Outcome("failed", f"saveas needs a full path like {system.PATH_EXAMPLE} and a document window in front.")
         old = os.path.getmtime(path) if os.path.exists(path) else 0.0
         out = self._yes(os.path.basename(path) if old else "", "覆盖已有的 {}", None)
         if out:
             return out
         if not self._front(fg):                    # (the question may have taken the keyboard)
-            return Outcome("failed", f'"{P.window_title(fg)[:40]}" does not come to the front. Nothing was saved.')
+            return Outcome("failed", f'"{system.named(fg, P.window_title(fg))[:40]}" does not come to the front. Nothing was saved.')
         os.makedirs(os.path.dirname(path), exist_ok=True)
+        if system.save_as:
+            self._acted()
+            self.dirty = True
+            return system.save_as(self, path, fg)
         proc = P.process_name(P.window_pid(fg)).lower()
         f12 = proc in ("excel.exe", "winword.exe", "powerpnt.exe", "mspaint.exe", "wps.exe", "et.exe", "wpp.exe", "visio.exe")
         if f12:
@@ -1873,6 +2006,10 @@ def _splash(hwnd: int) -> bool:
 def _meant(c: Command, second: bool) -> tuple[str, int | None, str | None, str | None]:
     """The target of a command, or with `second` where it is dragged to: name, number, kind, window or group."""
     return (c.name2, c.target2, c.kind2 or None, c.within2 or None) if second else (c.name, c.target, c.kind or None, c.within or None)
+
+
+def _bare(name: str) -> str:
+    return targets.norm(name.rstrip(".… "))
 
 
 def _nowhere(m: targets.Match, name: str) -> Outcome:

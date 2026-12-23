@@ -40,7 +40,7 @@ class Stt:
             DATA.mkdir(parents=True, exist_ok=True)
             with open(DATA / "stt_stderr.log", "w", encoding="utf-8") as err:
                 self.proc = subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
-                                             creationflags=0x08000000, text=True, encoding="utf-8", bufsize=1)
+                                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), text=True, encoding="utf-8", bufsize=1)
         except OSError:
             self.emit({"type": "error", "text": "无法启动本地语音识别。"})
             return

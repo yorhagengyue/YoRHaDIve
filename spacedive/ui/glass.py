@@ -12,102 +12,24 @@ do not show the overlay either. The app's own recorder (see app.py, --record) pu
 """
 from __future__ import annotations
 
-import ctypes
 import math
-from ctypes import wintypes
 from dataclasses import astuple, dataclass
 
 import numpy as np
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QBrush, QColor, QImage, QLinearGradient, QPen
 
-user32 = ctypes.WinDLL("user32")
-gdi32 = ctypes.WinDLL("gdi32")
-user32.GetDC.restype = wintypes.HDC
-user32.GetDC.argtypes = [wintypes.HWND]
-user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-gdi32.CreateCompatibleDC.restype = wintypes.HDC
-gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
-gdi32.SelectObject.restype = wintypes.HGDIOBJ
-gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
-gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
-gdi32.BitBlt.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                         wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD]
-gdi32.BitBlt.restype = wintypes.BOOL
-SRCCOPY, CAPTUREBLT = 0x00CC0020, 0x40000000
-user32.SetWindowDisplayAffinity.argtypes = [wintypes.HWND, wintypes.DWORD]
-user32.MonitorFromPoint.restype = wintypes.HANDLE
-user32.MonitorFromPoint.argtypes = [wintypes.POINT, wintypes.DWORD]
+from .. import desk
 
-
-class _MONITORINFO(ctypes.Structure):
-    _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
-                ("dwFlags", wintypes.DWORD)]
-
-
-user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
-
-
-class _BITMAPINFOHEADER(ctypes.Structure):
-    _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
-                ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
-                ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
-                ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
-
-
-gdi32.CreateDIBSection.restype = wintypes.HBITMAP
-gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.POINTER(_BITMAPINFOHEADER), wintypes.UINT,
-                                   ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
-
-
-class _Grabber:
-    """Copies a piece of the screen into memory. One bitmap per size is kept and reused."""
-
-    def __init__(self) -> None:
-        self.screen = user32.GetDC(None)
-        self.mem = gdi32.CreateCompatibleDC(self.screen)
-        self._bmps: dict[tuple[int, int], tuple[int, np.ndarray]] = {}
-
-    def _bitmap(self, w: int, h: int) -> tuple[int, np.ndarray]:
-        hit = self._bmps.get((w, h))
-        if hit:
-            return hit
-        if len(self._bmps) > 24:                       # sizes come and go while a pane changes width
-            for bmp, _ in self._bmps.values():
-                gdi32.DeleteObject(bmp)
-            self._bmps.clear()
-        head = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
-        bits = ctypes.c_void_p()
-        bmp = gdi32.CreateDIBSection(self.screen, ctypes.byref(head), 0, ctypes.byref(bits), None, 0)
-        if not bmp or not bits.value:
-            raise OSError("CreateDIBSection failed")
-        view = np.ctypeslib.as_array((ctypes.c_ubyte * (w * h * 4)).from_address(bits.value)).reshape(h, w, 4)
-        self._bmps[(w, h)] = (bmp, view)
-        return bmp, view
-
-    def grab(self, x: int, y: int, w: int, h: int, layered: bool = False) -> np.ndarray:
-        bmp, view = self._bitmap(w, h)
-        old = gdi32.SelectObject(self.mem, bmp)
-        ok = gdi32.BitBlt(self.mem, 0, 0, w, h, self.screen, x, y, SRCCOPY | (CAPTUREBLT if layered else 0))
-        gdi32.SelectObject(self.mem, old)
-        if not ok:
-            raise OSError("BitBlt failed")
-        return view.copy()
-
-
-_grabber: _Grabber | None = None
 SOURCE = None        # tests put a function here: (x, y, w, h) -> BGRA pixels, instead of the real screen
 
 
 def grab(x: int, y: int, w: int, h: int, layered: bool = False) -> np.ndarray:
     """BGRA pixels of a screen rectangle (physical pixels). Windows marked with hide_from_captures
     are not in it."""
-    global _grabber
     if SOURCE is not None:
         return SOURCE(x, y, w, h)
-    if _grabber is None:
-        _grabber = _Grabber()
-    return _grabber.grab(int(x), int(y), int(w), int(h), layered)
+    return desk.grab(int(x), int(y), int(w), int(h), layered)
 
 
 def window_rect_px(widget) -> tuple[int, int, int, int]:
@@ -116,9 +38,7 @@ def window_rect_px(widget) -> tuple[int, int, int, int]:
     if origin is not None:
         dpr = widget.devicePixelRatioF()
         return origin[0], origin[1], origin[0] + round(widget.width() * dpr), origin[1] + round(widget.height() * dpr)
-    r = wintypes.RECT()
-    user32.GetWindowRect(int(widget.winId()), ctypes.byref(r))
-    return r.left, r.top, r.right, r.bottom
+    return desk.window_rect(widget)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -153,10 +73,7 @@ def set_style(style: str | None = None, tone: str | None = None, capturable: boo
 def hide_from_captures(widget) -> None:
     """Mark a top-level overlay window so that screen copies leave it out. That is what lets a pane
     copy the screen and get what is *behind* it. With CAPTURABLE the mark is taken off again."""
-    try:
-        user32.SetWindowDisplayAffinity(wintypes.HWND(int(widget.winId())), 0 if CAPTURABLE else 0x11)
-    except (OSError, ctypes.ArgumentError):
-        pass
+    desk.leave_out(widget, not CAPTURABLE)
 
 
 @dataclass(frozen=True)
@@ -340,21 +257,12 @@ class _Form:
         return out.reshape(self.ch, self.cw, 4), behind
 
 
-def _monitor_rect(x: int, y: int) -> tuple[int, int, int, int]:
-    mon = user32.MonitorFromPoint(wintypes.POINT(int(x), int(y)), 2)
-    info = _MONITORINFO()
-    info.cbSize = ctypes.sizeof(_MONITORINFO)
-    user32.GetMonitorInfoW(mon, ctypes.byref(info))
-    r = info.rcMonitor
-    return r.left, r.top, r.right, r.bottom
-
-
 def backdrop(x: int, y: int, w: int, h: int) -> np.ndarray:
     """Screen pixels for a rectangle that may hang over the edge of its monitor: what is off the
     monitor repeats the nearest pixels on it."""
     if SOURCE is not None:
         return SOURCE(x, y, w, h)
-    mx0, my0, mx1, my1 = _monitor_rect(x + w // 2, y + h // 2)
+    mx0, my0, mx1, my1 = desk.monitor_rect(x + w // 2, y + h // 2)
     cx0, cy0, cx1, cy1 = max(x, mx0), max(y, my0), min(x + w, mx1), min(y + h, my1)
     if cx1 <= cx0 or cy1 <= cy0:
         return np.full((h, w, 4), 128, np.uint8)

@@ -124,6 +124,19 @@ def _aside(fn, secs: float):
     return said[0] if said else None
 
 
+def place(hwnd: int, secs: float = 1.0) -> str | None:
+    """`where`, for a thread that is busy with other things."""
+    return _aside(lambda: where(hwnd), secs)
+
+
+def names(path: str) -> frozenset[str] | None:
+    """What is in this folder on the disk. A window of Explorer may tell of it seconds later."""
+    try:
+        return frozenset(os.listdir(path))
+    except OSError:
+        return None
+
+
 def selected(hwnd: int, secs: float = 1.5) -> tuple[list[str], int] | None:
     """What is selected in this window of Explorer: the first names, and how many there are. None: it cannot be told."""
     def ask():

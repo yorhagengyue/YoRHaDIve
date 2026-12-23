@@ -16,3 +16,6 @@ data/
 *.log
 *.mp4
 *.wav
+
+# 语音模型：从哪来写在 installer/assets.json
+models/

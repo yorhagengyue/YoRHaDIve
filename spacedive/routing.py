@@ -42,9 +42,10 @@ from . import selfset
 from .answers import question_kind
 from .config import Config
 from .dialogue import (_ASK, _COMPUTER, _ENDS_ASKING, _HOLD_WHY, _REMARK, _SEP, DO_IT, HALT, HOLD, NOD, RESUME, STOP, announces_more, bare, continues, dictation,
-                       ending, is_order, join, mask, people_talk, repair, slip, taken_back, unfill)
+                       ending, is_order, join, mask, only_asks, people_talk, repair, slip, taken_back, unfill)
 from .fastpath import NO, SIMPLE, YES
 from .rollback import ROLLBACK
+from .system import SAME_MOMENT
 
 # A bare yes counts while the question is fresh: not before a person can have read it, not much later.
 YES_FROM_S, YES_UNTIL_S = 0.3, 6.0
@@ -75,6 +76,7 @@ class Ctx:
     since_heard: float = inf              # since the last sentence that was not a mere nod (the worker's gap_s)
     ignored: str = ""                     # the last sentence let pass, while "照做" may still mean it
     answering: bool = False               # a read-only answer is being given
+    weighing: bool = False                # and that is only whether the last sentence was for us
     last_answer: str = ""                 # what its last answer was about, while a follow-up may refer to it
     names: tuple = ()                     # names of controls on the screen
     apps: tuple = ()                      # names of programs that are installed or open
@@ -241,6 +243,11 @@ _WONDER = re.compile(r"吧$|[啊呢吗嘛]$|[?？]$|什么|怎么|为什么|明�
 # spoken to the assistant about itself or its work
 _TO_ME = re.compile(r"^(?:现在到哪|到哪一?步|为什么(?:停|不动|没反应|这么慢)|你(?:现在)?(?:在(?:干|做|弄|忙|搞)?(?:什么|嘛|吗|啥)?|(?:做|弄|搞|干)到哪|好了吗|听(?:得|不)?(?:见|到)|能(?:看|听)|会(?:什么|做什么)|是谁)|"
                     r"怎么(?:还没好|这么慢|停了|不动了)|(?:弄|做|搞|写)?(?:好|完)了?没有?啊?$|(?:做|弄|搞|写|干|进行|现在(?:做|弄))[到成](?:哪|第几|什么)|(?:好|完成|做完|弄完|搞定)了(?:吗|没有?)$|还(?:要|得)多久|还没好吗|听得[见到]吗|能听[见到]吗|进度怎么样)")
+def to_us(text: str) -> bool:
+    """A question that nobody else in the room could be asked ("到哪一步了", "听得见吗")."""
+    return bool(_TO_ME.match(text))
+
+
 # Looking inside something that is named ("在命令行里看一下 code.txt", "在设置里帮我看看") takes hands: what is
 # there is not on the screen yet. "看看屏幕上的数字" is about what is.
 _LOOK_IN = re.compile(r"^(?:请你?|麻烦你?|帮我|给我|替我|你|再|先|能不能)*(?:在|去|到|用|打开)(?P<place>[^，,。]{0,16}?)(?:里面?|中|上面?)?(?:再|帮我|给我|替我|你)*(?:看|查|找|搜|读|念)(?![见到来])", re.I)
@@ -254,6 +261,10 @@ _THAT_ONE_BACK = re.compile(rf"^(?!.*被)(?:(?:把|将)[^，,。发]{{1,8}}{_DID
 _BACK_WRONG = re.compile(rf"^(?:(?:哎呀?|啊|不对){_SEP}*)*(?:你|刚才|好像|怎么)*(?:(?:撤销?|退)(?:错|多|过头)了?|(?:不该|不用|别|不要|没让你|没叫你)(?:撤销?|撤回|退|回退)的?了?)(?:啊|呀|吧)?$")
 # reading something out or explaining it changes nothing on the screen
 _LOOK = re.compile(r"^(?:请你?|麻烦你?|帮我|给我|替我|你|再|先|能不能)*(?:看|读|念|讲|解释|告诉我|说说|总结|概括|分析|描述|介绍|比较|(?:把|将).{0,24}(?:总结|概括|分析|读|解释|比较|描述|念|讲))")
+
+
+# Typed, and nothing to do on the computer
+_CHAT = re.compile(r"^(?:你好|您好|hi|hello|hey|早|早上好|晚安|晚上好|下午好|在吗|在不在|你是谁|(?:你)?辛苦了|(?:给我)?(?:讲|说)个?(?:笑话|故事).*|陪我聊.*|聊聊.*)[啊呀呢吗]*$", re.I)
 
 
 def only_looks(text: str) -> bool:
@@ -490,7 +501,7 @@ def decide(text: str, ctx: Ctx = Ctx()) -> Decision:
     if ahead and ahead.group("b") and (ahead.group("ok") or ahead.group("end")) and (ctx.state in ("working", "paused") or ctx.since_task < DRAFT_S) and (
             ctx.since_heard > 6 or ending(ctx.previous) != "open"):
         return _give("add", t, route="go")     # "先别发，我看一眼" and then "行，发吧"; not the end of "写好这封信，然后" "发吧"
-    if ctx.previous and not typed and not quiet and not (ctx.question and ctx.asked_s < ctx.since_heard) and continues(ctx.previous, said, ctx.since_heard):
+    if ctx.previous and not typed and not quiet and not (ctx.question and ctx.asked_s + SAME_MOMENT < ctx.since_heard) and continues(ctx.previous, said, ctx.since_heard):
         if ctx.settled == "answered":              # what they answered would be missing from the two of them
             return _give("add", t, why="more of the answer")
         return _give("continue_previous", join(ctx.previous, said), wait=0.8 if announces_more(join(ctx.previous, said)) else 0.0)
@@ -557,6 +568,10 @@ def decide(text: str, ctx: Ctx = Ctx()) -> Decision:
         if not typed and ending(t) == "open":
             return Decision("unclear", t, t + "……")
         return _give("correct", t) if wrong else _new(t, ctx)
+    if typed and not only_asks(text) and not _TO_ME.match(t) and not (route and _LOOK.match(t)) and not _CHAT.match(t):
+        return _give("correct", t) if wrong else _new(t, ctx)
+    if typed and not route:
+        route = question_kind(t, conversational=True) or "chat"
     if route and (typed or not people_talk(t, things=ctx.busy)):
         if route != "chat" or _TO_ME.match(t) or typed or ctx.state == "confirm" and _ABOUT_IT.match(t):
             return Decision("question", t, ABOUT_IT if ctx.state == "confirm" and _ABOUT_IT.match(t) else "", route=route)
@@ -565,8 +580,6 @@ def decide(text: str, ctx: Ctx = Ctx()) -> Decision:
         return Decision("not_for_me", t, "a question to nobody in particular")
     if _TO_ME.match(t):
         return Decision("question", t, route="chat")
-    if typed:
-        return _new(t, ctx) if ctx.busy else Decision("question", t, route=question_kind(t, conversational=True) or "chat")
     if ctx.state == "paused" and _DETAIL.match(t) and not people_talk(t) and not _WONDER.search(t):
         return _give("correct", t, why="they paused it to say this")
     if dictation(t) and ctx.busy and not people_talk(t):
@@ -580,6 +593,8 @@ def decide(text: str, ctx: Ctx = Ctx()) -> Decision:
         return Decision("unclear", t, t + "……")
     if not ctx.busy and not ctx.settings.ignore_chatter and (_COMPUTER.search(t) or any(len(n) > 1 and n.casefold() in t.casefold() for n in ctx.names + ctx.apps)):
         return _new(t, ctx, why="about something on the computer")     # "屏幕太亮了", "光标移到末尾"
+    if ctx.state == "listening" and not (ctx.answering and not ctx.weighing or ctx.question or ctx.settings.ignore_chatter) and len(t) > 2:
+        return Decision("not_for_me", t, route="doubt")        # "投到大屏上", "汤盛出来": no list tells these apart
     return Decision("not_for_me", t)
 
 

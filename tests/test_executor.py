@@ -8,6 +8,7 @@ import ast
 import os
 import re
 import statistics
+import sys
 import tempfile
 import threading
 import time
@@ -249,6 +250,29 @@ class Desk(unittest.TestCase):
         return out
 
 
+class AsBefore(Desk):
+    """What the Mac's part had changed here by accident."""
+
+    def test_a_page_of_the_settings_that_are_open_already(self):
+        self.w.open(5, "设置", process="systemsettings.exe")
+        self.w.on["launch"] = None
+        self.launcher.launch = lambda n: self.w.open(5, "设置", process="systemsettings.exe") or True
+        self.launcher.find_window = lambda n, ws: None
+        with patch.object(self.ex, "_until", lambda met, secs, every=0.1: next((got for _ in range(20) if (got := met()) or time.sleep(0.05)), 0)):
+            for page in ("ms-settings:display", "ms-settings-wifi:"):
+                self.assertTrue(self.do(f'open "{page}"').ok, page)
+
+    def test_what_has_the_keyboard_is_not_asked_for_every_key_among_files(self):
+        self.w.open(1, "资料", cls="CabinetWClass", process="explorer.exe")
+        asked = []
+        real = self.w.focused_type
+        self.w.focused_type = lambda: asked.append(1) or real()
+        count = lambda key: (asked.clear(), self.do(f"key {key}"), len(asked))[2]  # noqa: E731
+        among_files = count("ctrl+shift+n")
+        self.w.open(1, "资料", process="app.exe")
+        self.assertEqual(among_files, count("ctrl+shift+n"))
+
+
 class TakingBack(Desk):
     """"回退": Undo in the window it was done in, and a look at what became of it."""
 
@@ -298,7 +322,7 @@ class TakingBack(Desk):
         self.assertEqual(self.back(h, 3), ("done", 3))
         self.assertEqual(self.looks, 1)
 
-    def folder(self, *steps, takes=0.15):
+    def folder(self, *steps, takes=0.15, late=0.0):
         """Explorer: each step is what the list shows after one more change. It takes one back in its own time, and a Ctrl+Z before that is lost."""
         self.w.open(1, "资料", cls="CabinetWClass", process="explorer.exe")
         self.busy, self.steps, self.shows = 0.0, list(steps), {}
@@ -317,7 +341,9 @@ class TakingBack(Desk):
                 self.deaf = max(0, self.deaf - 1)
                 return
             self.busy = time.monotonic() + takes
-            threading.Timer(takes, lambda: (self.steps.pop(), show())).start()
+            threading.Timer(takes, lambda: (self.steps.pop(), late or show())).start()
+            if late:
+                threading.Timer(takes + late, show).start()
 
         self.deaf = 0
         self.w.settle = lambda *a, **k: time.sleep(0.05) or "quiet"      # what it shows in between is not yet it
@@ -341,6 +367,16 @@ class TakingBack(Desk):
         h["pre"] = ("", 1, "explorer.exe")
         self.assertEqual(self.back(h, 3), ("done", 3))
         self.assertEqual(self.steps, [["旧的"], old])
+
+    def test_a_window_that_is_late_is_no_reason_to_press_undo_again(self):
+        """Seen on a Mac: folders that Undo had taken away stood in the window on, and what the person had done before went as well."""
+        for deaf in (0, 1):                                              # one that is lost is pressed again as before
+            h = self.folder(["旧的"], ["合同.txt"], ["合同.txt", "素材"], takes=0.05, late=5.0)
+            h["pre"], self.deaf = ("", 1, "explorer.exe"), deaf
+            with patch.object(executor.folders, "place", lambda h: "D:/资料"), \
+                    patch.object(executor.folders, "names", lambda path: frozenset(self.steps[-1])):
+                self.assertEqual(self.back(h, 1)[1], 1 + deaf)
+            self.assertEqual(self.steps, [["旧的"], ["合同.txt"]])
 
     def word(self):
         """A document as Word shows it: what is in it is not listed, but it tells what stands before the caret."""
@@ -1550,11 +1586,13 @@ class Windows(Desk):
         self.ex.settle = lambda *a: None
         return path, self.do(Command("saveas", text=str(path)))
 
+    @unittest.skipUnless(sys.platform == "win32", "paths of Windows")
     def test_saving_under_a_name(self):
         path, out = self.save()
         self.assertEqual((out.status, self.w.typed), ("ok", [(3, str(path))]))
         self.assertTrue(path.exists())
 
+    @unittest.skipUnless(sys.platform == "win32", "paths of Windows")
     def test_an_unexpected_box_is_reported_at_once(self):
         t0 = time.monotonic()
         _, out = self.save(title="Microsoft Word")
@@ -1565,6 +1603,7 @@ class Windows(Desk):
         _, out = self.save(answer="无法保存")
         self.assertIn('"无法保存" is waiting for an answer', out.note)
 
+    @unittest.skipUnless(sys.platform == "win32", "paths of Windows")
     def test_an_old_file_is_replaced_only_after_a_yes(self):
         self.answer = False
         path, out = self.save(old=True)

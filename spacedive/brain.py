@@ -1,6 +1,8 @@
 """Build the command-only prompt sent to the Codex desktop planner, and the reports later turns begin with."""
 from __future__ import annotations
 
+from . import system
+
 # The first part never changes, so that the model provider can keep it cached: what depends on settings
 # (pictures, who is being listened to) comes last.
 _TEMPLATE = r"""You operate a Windows PC for the user. Reply ONLY with commands, one per line, no other text.
@@ -142,6 +144,9 @@ fail "纸张里没有 A3，只有 A4 和 A5，设置没有改"
 {TAIL}"""
 
 
+for _here, _there in system.PROMPT:
+    _TEMPLATE = _TEMPLATE.replace(_here, _there)
+
 _VISION = """# Pictures
 tap X Y                  click a point in the picture you were given (`see` gets you one)
 dtap X Y, rtap X Y       double-click, right-click a point in it
@@ -157,6 +162,9 @@ def system_prompt(vision: bool = False, ignore_chatter: bool = False) -> str:
            if ignore_chatter else
            "- The user is talking to you. Answer conversational questions with `say`, then `done`. "
            "Only operate the computer when the user requests an action.")
+    who += ("\n- A turn that begins with `(heard)`: the microphone picked the task up, and it hears everybody in the room. Said to somebody else, about things "
+            "that are not on this computer (paper, food, clothes, doors, cars), about what somebody has done, or in a film or a call: reply `pass` "
+            "and nothing else. If it can be done on this computer and speaks of nobody else, it is for you.")
     return _TEMPLATE.replace("{SELF}", for_model()).replace("{TAIL}", (_VISION if vision else "") + "# The user\n" + who)
 
 

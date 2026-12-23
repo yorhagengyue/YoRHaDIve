@@ -21,8 +21,9 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from spacedive import control
-from spacedive.app import MODS, parse_combo, user32
+from spacedive.actions import parse_combo
 from spacedive.config import Config, DATA, ROOT
+from spacedive.desk import MODS, user32
 from spacedive.instance import request
 from spacedive.widget import DesktopSwitch
 

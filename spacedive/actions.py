@@ -17,7 +17,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 from . import perception as P
-from .targets import LOOSE, fold, grade
+from .launching import BROWSERS, Names, _web  # noqa: F401
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 
@@ -438,40 +438,9 @@ DIRECT = {
     "settings": "ms-settings:", "terminal": "wt.exe",
 }
 _URI = re.compile(r"^(ms-[a-z-]+|shell|mailto):\S*$", re.I)      # ms-settings:display and the like
-_WEB = re.compile(r"^(?:https?://|www\.)\S+$|^(?:localhost|(?:\d{1,3}\.){3}\d{1,3})(?::\d{1,5})?(?:/\S*)?$", re.I)
-_HOST = re.compile(r"^(?:[\w-]+\.)+([a-z]{2,24})(?::\d{1,5})?(?:[/?#]\S*)?$", re.I)
-# What a bare name.ending must end in to be an address. Everything else is a file (report.docx) or a number (v1.2).
-_TLDS = set("""com net org edu gov mil int info biz app dev xyz online site store shop tech cloud blog wiki page top club vip pro mobi
-    live news group design art space fun today world email link games game media studio academy agency center chat city company digital
-    education events finance health life plus press run social software solutions support systems team tools video zone work""".split())
-_FILES = set("py md sh rs pl ps so js ts cs rb gz xz db hs ml mm vb".split())       # two letters, but no country anyone means
-BROWSERS = {"chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", "360se", "360chrome", "qqbrowser"}
-_AFFIX = {"ms", "microsoft", "app", "win", "desktop", "client", "x64", "x86", "64", "32"}
-_VARIANT = {"insiders", "beta", "dev", "canary", "preview", "nightly", "helper", "webview"}
+class Launcher(Names):
+    ALIASES, HINTS, DIRECT = ALIASES, PROCESS_HINTS, DIRECT
 
-
-def _web(target: str) -> bool:
-    t = target.strip()
-    if _WEB.match(t):
-        return True
-    m = _HOST.match(t)
-    if not m:
-        return False
-    end = m.group(1).lower()
-    return end in _TLDS or (len(end) == 2 and (end not in _FILES or "/" in t))
-
-
-def _runs(hint: str, process: str) -> bool:
-    """Is this the program that was named? Whole names only: notepad is not notepad++, and what draws the web
-    pages inside other programs (msedgewebview2) is not Edge."""
-    stem = process.lower().removesuffix(".exe")
-    if stem == hint:
-        return True
-    bare = "".join(re.sub(r"(?:64|32)$", "", w) for w in re.split(r"[\s._-]+", stem) if w not in _AFFIX)
-    return bare == hint
-
-
-class Launcher:
     def __init__(self, cache_dir: Path) -> None:
         self.cache = cache_dir / "start_apps.json"
         self.apps: list[dict] = []
@@ -496,101 +465,33 @@ class Launcher:
         except (OSError, ValueError, subprocess.SubprocessError, KeyError):
             self.apps = []
 
-    @staticmethod
-    def canonical(name: str) -> str:
-        n = name.strip().strip("\"'“”").lower()
-        return ALIASES.get(n) or ALIASES.get(n.removesuffix(".exe")) or n.removesuffix(".exe")
-
-    @staticmethod
-    def site(name: str) -> str:
-        """The address behind a site's everyday name ("B站" -> bilibili.com), or ""."""
-        got = ALIASES.get(name.strip().strip("\"'“”").lower(), "")
-        return got if _web(got) else ""
-
-    def is_url(self, target: str) -> bool:
-        """Is this a web address? What exists as a file or folder is that, whatever it looks like."""
-        return _web(target) and not os.path.exists(target.strip())
+    HOME = os.path.expanduser("~")     # where a program begins: in our own folder it would keep that from being removed
 
     @staticmethod
     def is_uri(target: str) -> bool:
         return bool(_URI.match(target.strip()))
 
-    def find_window(self, name: str, windows: list[P.WindowInfo], strict: bool = False) -> P.WindowInfo | None:
-        """An open window by the name of its program or, for something that is no program, by its document.
-        A title that merely mentions the name does not count: a web page about calculators is no calculator.
-        `strict`, for closing one: "报告" is not "报告二稿" then, and when two documents are called that, neither is taken."""
-        n = self.canonical(name)
-        hint = PROCESS_HINTS.get(n, n.replace(" ", ""))
-        for w in windows:
-            if _runs(hint, w.process):
-                return w
-        said = {w for w in n.split() if len(w) > 2}
-        for w in windows:                          # "premiere" for "Adobe Premiere Pro.exe"
-            words = set(w.process.lower().removesuffix(".exe").split())
-            if said and said <= words and not words & _VARIANT:
-                return w
-        # the same app under any of its spoken names (计算器 / calculator / calc)
-        names = {n, name.strip().strip("\"'“”").lower()} | {k for k, v in ALIASES.items() if v == n}
-        names = {fold(x) for x in names if len(x) >= 2}
-        program = n in PROCESS_HINTS or n in DIRECT or self.find_app(name) is not None
-        best: tuple[int, P.WindowInfo] | None = None
-        equals = 0
-        for w in windows:
-            parts = [x for x in re.split(r"\s[-–—|]\s", w.title) if x.strip()]
-            if not parts:
-                continue
-            proc = w.process.lower().removesuffix(".exe")
-            score = None
-            if fold(w.title) in names or fold(parts[-1]) in names:
-                score = 0                          # "计算器", "报告.docx - Word"
-            elif proc == "explorer" and fold(parts[0]) in names:
-                score = 0                          # a folder: "下载 - 文件资源管理器"
-            elif not program:
-                enough = LOOSE if proc in BROWSERS else 2 if strict else 9
-                got = [g for x in names if (g := grade(x, parts[0])) is not None and g <= enough]
-                score = 1 + min(got) if got else None
-            if score is not None and (best is None or score < best[0]):
-                best, equals = (score, w), 0
-            equals += best is not None and score == best[0]
-        return best[1] if best and not (strict and equals > 1) else None
-
-    def find_app(self, name: str) -> dict | None:
-        """An installed program by its name or by whole words of it ("code" for Visual Studio Code), the
-        shortest one when several fit. Never what the name is only a part of, nor its uninstaller."""
-        n = self.canonical(name)
-        best: tuple[tuple[bool, int], dict] | None = None
-        for a in self.apps:
-            g = grade(n, a["name"], cover=0.0 if n.isascii() else 0.5) if len(n) > 1 else None
-            if g is None:
-                continue
-            if g <= 1:
-                return a
-            key = (g > LOOSE, len(a["name"]))
-            if best is None or key < best[0]:
-                best = (key, a)
-        return best[1] if best else None
-
     def launch(self, name: str) -> bool:
         target = name.strip().strip("\"'“”")
         if self.is_uri(target) or os.path.exists(target):       # what is really there comes before what it looks like
-            os.startfile(target)
+            os.startfile(target if self.is_uri(target) else os.path.abspath(target), cwd=self.HOME)
             return True
         spoken = ALIASES.get(target.lower(), "")
         if spoken and self.is_url(spoken):          # a site by the name people call it
             target = spoken
         if self.is_url(target):
             url = target if re.match(r"^https?://", target, re.I) else "https://" + target
-            os.startfile(url)
+            os.startfile(url, cwd=self.HOME)
             return True
         n = self.canonical(target)
         if n in DIRECT:
             try:
-                os.startfile(DIRECT[n])
+                os.startfile(DIRECT[n], cwd=self.HOME)
                 return True
             except OSError:
                 pass
         app = self.find_app(target)
         if app:
-            subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app["id"]], creationflags=0x08000000)
+            subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + app["id"]], creationflags=0x08000000, cwd=self.HOME)
             return True
         return False

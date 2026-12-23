@@ -12,20 +12,27 @@ import time
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
+from . import MAC
+
 ROOT = Path(__file__).resolve().parents[1]
 # Only the private, signed embedded interpreter uses the installed layout.
 # Keep all user state out of the program directory, including during upgrades.
 INSTALLED = (Path(sys.executable).resolve().parent == ROOT / "runtime"
              and (ROOT / "runtime" / "python313._pth").is_file())
+# On a Mac: opened as the program that installer/mac/build.py makes, whose launcher says where it is.
+APP = Path(os.environ["SPACEDIVE_APP"]) if MAC and os.environ.get("SPACEDIVE_APP") else None
+INSTALLED = INSTALLED or APP is not None
 
 
 def state_dir() -> Path:
+    if APP:
+        return Path.home() / "Library/Application Support/spacedive"
     return Path(os.environ["LOCALAPPDATA"]) / "spacedive" if INSTALLED else ROOT
 
 
 def adopt() -> None:
     """Up to 1.0.2 the program was called YoRHaDIve. What was set there is taken over; the old files stay as they are."""
-    if not INSTALLED:
+    if not INSTALLED or APP:
         return
     old, new = Path(os.environ["LOCALAPPDATA"]) / "YoRHaDIve", state_dir()
     for name in ("config.json", "data/widget.ini"):
@@ -48,9 +55,9 @@ def adopt() -> None:
 
 
 DATA = state_dir() / "data"
-GUI_PYTHON = ROOT / "runtime/pythonw.exe" if INSTALLED else ROOT / ".venv/Scripts/pythonw.exe"
-SPEECH_PYTHON = ROOT / "runtime/python.exe" if INSTALLED else ROOT / ".venv-stt/Scripts/python.exe"
-SPEECH_MODELS = ROOT / "models" if INSTALLED else DATA
+GUI_PYTHON = ROOT / "runtime/pythonw.exe" if INSTALLED and not APP else ROOT / (".venv/bin/python" if MAC else ".venv/Scripts/pythonw.exe")
+SPEECH_PYTHON = ROOT / "runtime/python.exe" if INSTALLED and not APP else ROOT / (".venv-stt/bin/python" if MAC else ".venv-stt/Scripts/python.exe")
+SPEECH_MODELS = ROOT / "models" if INSTALLED or MAC else DATA
 SPEECH_MODEL = SPEECH_MODELS / "x-asr"
 if not SPEECH_MODEL.is_dir():
     SPEECH_MODEL = SPEECH_MODELS / "sensevoice/model.int8.onnx"      # what the first version came with
@@ -98,7 +105,7 @@ class Config:
     # ears
     stt_python: str = str(SPEECH_PYTHON)
     stt_model: str = str(SPEECH_MODEL)
-    stt_device: str = "cpu" if INSTALLED else "cuda"
+    stt_device: str = "cpu" if INSTALLED or MAC else "cuda"
     stt_language: str = "zh"          # "" lets Whisper detect per utterance
     stt_hotwords: str = "停, 等一下, 继续, 取消, 确认, Chrome, Edge, 微信, 记事本, 计算器, 标签页, Ctrl, Enter"
     adaptive_endpoint: bool = True   # react sooner to stops and complete questions

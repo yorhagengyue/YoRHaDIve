@@ -163,6 +163,7 @@ class WelcomeTests(unittest.TestCase):
             self.assertTrue(Config.load().codex_fast)
         self.assertEqual(list(new.iterdir()), [])
 
+    @unittest.skipUnless(sys.platform == "win32", "files that cannot be renamed while they are open")
     def test_a_scanner_that_reads_the_settings_being_taken_over_costs_neither_them_nor_the_start(self):
         old, new = self.root / "YoRHaDIve", self.state.parent
         old.mkdir()

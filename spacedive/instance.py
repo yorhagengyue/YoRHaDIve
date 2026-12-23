@@ -7,6 +7,7 @@ import os
 from PySide6.QtCore import QLockFile, QTimer
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
+from . import MAC
 from .config import Config, DATA, MODEL_ID, ROOT
 
 
@@ -96,7 +97,10 @@ class ControlServer(QLocalServer):
         self.stopping = False
         self.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self.newConnection.connect(self._accept)
-        if not self.listen(endpoint() + ("-widget" if mode == "widget" else "")):
+        name = endpoint() + ("-widget" if mode == "widget" else "")
+        if MAC:                                    # a file there, which stays behind when a program is killed. (We have the lock: it is nobody's)
+            QLocalServer.removeServer(name)
+        if not self.listen(name):
             raise RuntimeError("spacedive 无法打开本机开关通道")
 
     def _accept(self):

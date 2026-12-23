@@ -20,6 +20,7 @@ import re
 import time
 from dataclasses import dataclass
 
+from . import system
 from .targets import CELL, DATA_TYPE, Element, Snapshot, cell_at, diff, place, same_name, spot
 
 BUTTON, CHECKBOX, EDIT, LINK, RADIO, TAB, DOCUMENT = 50000, 50002, 50004, 50005, 50013, 50019, 50030
@@ -28,7 +29,7 @@ ENDS_CELL = {"enter", "shift+enter", "ctrl+enter", "tab", "shift+tab", "esc", "c
 OPTIONS = {50007, 50011, 50024}                  # a list row, a menu item: of a dropdown on a page they are listed under the page, but drawn in a window of their own
 # Drawn by Windows' own toolkits: their buttons do the same whether they are clicked or invoked. A web page
 # is not in here: many of its buttons listen for the pointer going down, which an invoked one never sees.
-NATIVE = {"Win32", "WinForm", "WPF", "XAML", "DirectUI"}
+NATIVE = {"Win32", "WinForm", "WPF", "XAML", "DirectUI", "AppKit"}
 MOUSE = {"click": (1, "left", 0), "dclick": (2, "left", 0), "rclick": (1, "right", 0),
          "cclick": (1, "left", 0x11), "sclick": (1, "left", 0x10)}
 BUDGET = {"dclick": 2.5}                         # seconds to look for a sign; 0.7 for the rest
@@ -76,7 +77,7 @@ def aim(per, e: Element, hover=None, op: str = "", mouse: bool = True) -> Aim:
         x, y = e.center
         top = per.window_at(x, y)
         if per.own(top) or e.hwnd and top != e.hwnd:
-            over = "The assistant's own panel" if per.own(top) else f'The window "{per.title(top)[:40]}"'
+            over = "The assistant's own panel" if per.own(top) else f'The window "{system.named(top, per.title(top))[:40]}"'
             return Aim("covered", x, y, f"{over} is over {name}.")
         return Aim("ok", x, y)
     p = per.probe(e)
@@ -105,7 +106,7 @@ def aim(per, e: Element, hover=None, op: str = "", mouse: bool = True) -> Aim:
         if e.hwnd and top and top != e.hwnd:
             if p.ctype in OPTIONS and top in per.popups(e.hwnd):
                 return Aim("ok", x, y, now=p)     # the page would name what lies under the dropdown there
-            over = over or ("The assistant's own panel" if per.own(top) else f'The window "{per.title(top)[:40]}"')
+            over = over or ("The assistant's own panel" if per.own(top) else f'The window "{system.named(top, per.title(top))[:40]}"')
             continue
         verdict, what = per.hit(e, x, y)
         if verdict == "other" and hover is not None:
@@ -137,6 +138,9 @@ def way(op: str, p) -> str:
 
 
 # ---------------------------------------------------------------------------- did it do anything
+SILENT = "the program does not answer, so there is no telling whether it did anything"
+
+
 class _Watch:
     """What things were like before, to compare with."""
 
@@ -145,6 +149,7 @@ class _Watch:
         self.per, self.e = per, e if e is not None and e.raw is not None else None
         self.hwnd = hwnd or per.front()
         self.front = per.front()
+        new = system.untold(self.hwnd)            # (before it is asked)
         self.title = per.title(self.hwnd)
         self.popups = set(per.popups(self.hwnd))
         self.was = before if before is not None else per.probe(self.e) if self.e is not None else None
@@ -154,7 +159,7 @@ class _Watch:
         self.before: Snapshot | None = None       # for windows that do not say when they change: how it was
         self.own: set[tuple] = set()              # places in it that change by themselves
         self.quick = per.cost(self.hwnd) < 0.15   # a look at it is cheap enough to take one now and more later
-        self.restless = base is not None and base.title != self.title
+        self.restless = base is not None and base.title != self.title or new
         self.but: tuple | None = None             # what the pointer lights up when it comes: no sign of anything
         self.opens = False                        # it is to open something: that it got selected is no sign of that
         self.picture = 0                          # what the window looks like, where nothing better is to be had
@@ -184,7 +189,7 @@ class _Watch:
         if front and front != self.front and not per.own(front):
             if self.front and not per.exists(self.front):
                 return "tree_changed", "the window closed", True
-            return "window_opened", f'"{per.title(front)[:60]}" came to the front', True
+            return "window_opened", f'"{system.named(front, per.title(front))[:60]}" came to the front', True
         popups = set(per.popups(self.hwnd))
         if any(not per.is_tooltip(h) for h in popups - self.popups):
             return "window_opened", "a menu or a popup opened", True
@@ -217,6 +222,8 @@ class _Watch:
         if self.before is None:
             return "none", "", False
         now = self.per.snapshot(self.hwnd)
+        if system.no_look(self.before) or system.no_look(now):
+            return "none", SILENT if system.no_look(now) else "", False
         if self.before.stale or now.stale:
             return "none", "", False              # it did not answer: one of the two is from an earlier time
         d = diff(self.before, now)
@@ -444,7 +451,7 @@ def _same_value(a: str, b: str) -> bool:
 def _effect(how: str, got: tuple[str, str, bool], e: Element) -> Effect:
     evidence, words, clear = got
     if evidence == "none":
-        return Effect(False, how, "none", "", True, f'"{e.name}" was used, but nothing on screen shows that it did anything.', e.center)
+        return Effect(False, how, "none", "", True, f'"{e.name}" was used, but {words or "nothing on screen shows that it did anything"}.', e.center)
     return Effect(True, how, evidence, words, True, "", e.center, clear)
 
 
@@ -454,7 +461,7 @@ def _in_front(per, inp, hwnd: int) -> str:
     front = per.front()
     if hwnd and front != hwnd and front not in per.popups(hwnd):
         if not inp.focus_window(hwnd):
-            return f'"{per.title(hwnd)[:40]}" does not come to the front; "{per.title(per.front())[:40]}" has the keyboard.'
+            return f'"{system.named(hwnd, per.title(hwnd))[:40]}" does not come to the front; "{system.named(per.front(), per.title(per.front()))[:40]}" has the keyboard.'
     elif not front or per.own(front):
         return "No application window has the keyboard."
     return ""
@@ -485,7 +492,7 @@ def _key(per, inp, combo: str, hwnd: int, stop, base, budget) -> Effect:
     if cell:
         _taken_in(per, cell, stop, combo in ENDS_CELL)
     got = watch.until(budget if budget is not None else 0.7, stop, also=written if f is not None else None)
-    return Effect(got[0] != "none", "keys", got[0], got[1], True, "" if got[0] != "none" else f"{combo} was pressed, but nothing on screen changed.",
+    return Effect(got[0] != "none", "keys", got[0], got[1], True, "" if got[0] != "none" else f"{combo} was pressed, but {got[1] or 'nothing on screen changed'}.",
                   None, got[2])
 
 
@@ -576,7 +583,7 @@ def _type(per, inp, e: Element | None, text: str, replace: bool, stop, hwnd: int
             _soon(lambda: per.seat() != seat, per, 0.6)
             n += inp.text(text[len(head):], stop=between or stop)
         if inp.cut:
-            why = "it was stopped" if inp.cut == "stopped" else f'"{per.title(per.front())[:40]}" came to the front'
+            why = "it was stopped" if inp.cut == "stopped" else f'"{system.named(per.front(), per.title(per.front()))[:40]}" came to the front'
             return Effect(False, how, "none", "", n > 0, f"After {n} of {len(text)} characters {why}; the rest was not typed.", why="cut", part=text[:n])
     if f is not None and f.password:
         return Effect(False, how, sent=True, note="It was typed into a password box, which does not let itself be read.")

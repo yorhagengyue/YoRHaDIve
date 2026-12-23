@@ -101,6 +101,7 @@ class Snapshot:
     more: Callable[[], list[Element]] | None = field(default=None, repr=False)    # reads the taskbar, when it is needed
     writing: tuple[str, str, str] | None = None     # of the document in it: what stands before the caret, what is selected, what stands behind
     last_match: Match | None = field(default=None, repr=False)
+    strange: bool = False           # it is none of the task's windows, and what is in it was left out
 
     def by_id(self, n: int) -> Element | None:
         return self.elements[n] if 0 <= n < len(self.elements) else None

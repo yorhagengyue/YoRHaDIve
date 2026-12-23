@@ -260,6 +260,10 @@ eq("own resume", _own("恢复 Codex"), ["set codex_paused False"])
 eq("own pause", _own("只用本地"), ["set codex_paused True"])
 eq("no automatic model switching", _own("你自己选模型"), None)
 eq("own preset", _own("切到演示模式"), ["preset 演示"])
+for t, on in (("打开闲聊过滤", True), ("把闲聊过滤关了吧", False), ("闲聊过滤打开", True), ("关掉闲聊过滤", False)):
+    eq("own switch by name: " + t, [c.text for c in selfset.parse(t, _c) or []], [f"ignore_chatter={on}"])
+for t in ("打开记事本", "把灯关掉", "打开闲聊过滤的说明"):
+    eq("not a setting: " + t, selfset.parse(t, _c), None)
 eq("own preset alias", selfset.preset("demo", _c), selfset.PRESETS["演示"])
 eq("own system dark mode is not ours", _own("深色模式"), None)
 eq("own airplane mode is not ours", _own("飞行模式"), None)

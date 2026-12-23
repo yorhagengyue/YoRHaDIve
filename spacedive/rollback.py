@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import re
 
+from . import system
+
 # what a person says to take the last thing back (a bare "撤销" stays one Ctrl+Z)
 ROLLBACK = re.compile(
     r"^(?:请|帮我)?(?:把)?(?:(?:刚才|刚刚|上一步|上一个|上一条|这一步|那一步|最后(?=[一做加写改输添]+[步次的]))(?:做的|加的|写的|改的|输入的|添加的)?(?:那|这)?(?:[行个步条句段张页]|一[行个步条句段])?"
@@ -38,8 +40,8 @@ _LAST_THING = re.compile(r"刚才|刚刚|上一|最后|不要了?|不用|不对|
 # programs through which words reach other people
 CHAT_APPS = {"weixin.exe", "wechat.exe", "wechatappex.exe", "qq.exe", "tim.exe", "discord.exe", "slack.exe", "whatsapp.exe",
              "whatsapp.root.exe", "ms-teams.exe", "teams.exe", "telegram.exe", "dingtalk.exe", "feishu.exe", "lark.exe",
-             "kook.exe", "wemeetapp.exe", "olk.exe", "outlook.exe", "thunderbird.exe", "skype.exe", "lync.exe", "oopz.exe"}
-MAIL_APPS = {"olk.exe", "outlook.exe", "thunderbird.exe"}       # those of them in which Enter is a new line
+             "kook.exe", "wemeetapp.exe", "olk.exe", "outlook.exe", "thunderbird.exe", "skype.exe", "lync.exe", "oopz.exe", *system.CHATS}
+MAIL_APPS = {"olk.exe", "outlook.exe", "thunderbird.exe", *system.MAILS}       # those of them in which Enter is a new line
 _SEARCH_BOX = re.compile(r"搜索|查找|search|find", re.I)
 
 

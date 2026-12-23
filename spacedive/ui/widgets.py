@@ -16,11 +16,11 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QGuiApplication,
                            QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import QLineEdit, QWidget
 
+from .. import desk, system
+from ..desk import FONT, POINTS, TEXT_FONT
 from . import glass
 from .glass import Blob, Drop, Pane
 
-FONT = "Segoe UI"
-TEXT_FONT = "Microsoft YaHei UI"   # for words meant to be read: clear Chinese at larger sizes
 TEXT_PT = 15        # what the agent is doing, answers, questions: read at a glance from a normal seat
 LINE_PT = 13        # the one line under the orb
 PILL_PT = 11        # the state word in the pill
@@ -33,11 +33,11 @@ LABELS = {"starting": "Starting", "listening": "Listening", "working": "Working"
 def to_logical(px: float, py: float) -> QPointF:
     """Physical screen pixel -> Qt logical coordinate, per monitor."""
     for s in QGuiApplication.screens():
-        g, dpr = s.geometry(), s.devicePixelRatio()
+        g, dpr = s.geometry(), desk.per_point(s)
         if g.x() <= px < g.x() + g.width() * dpr and g.y() <= py < g.y() + g.height() * dpr:
             return QPointF(g.x() + (px - g.x()) / dpr, g.y() + (py - g.y()) / dpr)
     s = QGuiApplication.primaryScreen()
-    return QPointF(px / s.devicePixelRatio(), py / s.devicePixelRatio())
+    return QPointF(px / desk.per_point(s), py / desk.per_point(s))
 
 
 def flower(cx: float, cy: float, r: float, rot: float = 0.0, lobes: int = 8) -> QPainterPath:
@@ -111,14 +111,14 @@ def set_scale(v: float) -> None:
 
 def _font(pt: float) -> QFont:
     font = QFont(TEXT_FONT)
-    font.setPointSizeF(pt * SCALE)
+    font.setPointSizeF(pt * SCALE * POINTS)
     return font
 
 
 def _pill_font() -> QFont:
     """The state word: Latin in Segoe UI, Chinese in YaHei, a little heavier so it holds on glass."""
     font = QFont([FONT, TEXT_FONT])
-    font.setPointSizeF(PILL_PT * SCALE)
+    font.setPointSizeF(PILL_PT * SCALE * POINTS)
     font.setWeight(QFont.Weight.DemiBold)
     return font
 
@@ -223,7 +223,7 @@ class Panel(QWidget):
 
     def set_line(self, text: str, kind: str = "heard", chip: tuple[str, str] | None = None,
                  seconds: float = 3.0) -> None:
-        self.line, self.line_kind, self.line_chip = text, kind, chip
+        self.line, self.line_kind, self.line_chip = system.shown(text) if kind in ("hint", "error") else text, kind, chip
         self._line_until = time.monotonic() + seconds
         self.update()
 
@@ -430,7 +430,7 @@ class Panel(QWidget):
     def mouseMoveEvent(self, e) -> None:
         pos = e.position()
         hint = ("退出 spacedive，释放麦克风和快捷键" if self._close_rect().contains(pos) else
-                "收起面板，保留托盘图标" if self._minimize_rect().contains(pos) else "")
+                system.shown("收起面板，保留托盘图标") if self._minimize_rect().contains(pos) else "")
         if hint != self.toolTip():
             self.setToolTip(hint)
         if self._press is not None and e.buttons() & Qt.MouseButton.LeftButton:
@@ -642,7 +642,7 @@ class Annotation(QWidget):
         self.text = text
         tl, br = to_logical(rect_px[0], rect_px[1]), to_logical(rect_px[2], rect_px[3])
         self.inner_w, self.inner_h = max(8.0, br.x() - tl.x()), max(8.0, br.y() - tl.y())
-        fm = QFontMetrics(QFont(FONT, 10))
+        fm = QFontMetrics(QFont(FONT, round(10 * POINTS)))
         self.label_w = fm.horizontalAdvance(text) + 22 if text else 0
         w = int(max(self.inner_w + 2 * self.PAD, self.label_w + 26))
         h = int(self.inner_h + 2 * self.PAD + self.LABEL_H)
@@ -683,7 +683,7 @@ class Annotation(QWidget):
             p.setBrush(QColor("#2F8CFF"))
             p.drawRoundedRect(lab, 11, 11)
             p.setPen(QColor(255, 255, 255))
-            p.setFont(QFont(FONT, 10))
+            p.setFont(QFont(FONT, round(10 * POINTS)))
             p.drawText(lab, Qt.AlignmentFlag.AlignCenter, self.text)
         p.end()
 
@@ -870,7 +870,7 @@ class InputBar(QWidget):
         if dark != self._dark or self._scale != SCALE:
             self._dark, self._scale = dark, SCALE
             self.edit.setStyleSheet(
-                f"QLineEdit{{background:transparent;color:{'#FFFFFF' if dark else '#15161B'};font:{LINE_PT * SCALE:.1f}pt '{TEXT_FONT}';"
+                f"QLineEdit{{background:transparent;color:{'#FFFFFF' if dark else '#15161B'};font:{LINE_PT * SCALE * POINTS:.1f}pt '{TEXT_FONT}';"
                 f"placeholder-text-color:{'rgba(255,255,255,170)' if dark else 'rgba(21,22,27,150)'};"
                 f"selection-background-color:{'#2F6FD0' if dark else '#9CCBFF'};}}")
 

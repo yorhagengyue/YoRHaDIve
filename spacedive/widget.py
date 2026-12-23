@@ -10,6 +10,7 @@ from PySide6.QtCore import (QEasingCurve, QLockFile, QPoint, QPointF, QRectF, QS
 from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
+from . import MAC, system
 from .codex import cached_models
 from .config import Config, DATA, adopt
 from .instance import ControlServer, choose_fast, choose_model
@@ -18,13 +19,18 @@ from .control import Power, STATES
 
 BUSY = ("starting", "stopping", "busy")
 
-_user32 = ctypes.WinDLL("user32", use_last_error=True)
-_user32.GetShellWindow.restype = _user32.GetForegroundWindow.restype = wintypes.HWND
-_user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
-_user32.GetWindow.restype = wintypes.HWND
-_user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
-_user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
-                                ctypes.c_int, ctypes.c_int, wintypes.UINT]
+WORDS, LETTERS = "Microsoft YaHei UI", "Cascadia Mono"
+if MAC:
+    from . import desk
+    WORDS, LETTERS = desk.TEXT_FONT, desk.MONO
+else:
+    _user32 = ctypes.WinDLL("user32", use_last_error=True)
+    _user32.GetShellWindow.restype = _user32.GetForegroundWindow.restype = wintypes.HWND
+    _user32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+    _user32.GetWindow.restype = wintypes.HWND
+    _user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+    _user32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                                    ctypes.c_int, ctypes.c_int, wintypes.UINT]
 
 
 def place_on_desktop(hwnd, shell, foreground):
@@ -82,6 +88,8 @@ class DesktopSwitch(QWidget):
             self.last_layer = None
             self._sync_layer()
             self.layer.start(200)
+        elif MAC:
+            desk.on_desktop(self)
 
     def _sync_layer(self):
         if self.dragging or QApplication.activePopupWidget():
@@ -125,7 +133,7 @@ class DesktopSwitch(QWidget):
         action = "打开设置" if state == "setup" else "启动" if state == "off" else "关闭"
         self.setAccessibleName(f"spacedive {STATES[state]}")
         info = STATES[state] if busy else f"{STATES[state]}  ·  单击{action} spacedive"
-        self.setToolTip((self.power.error or info) + "\n按住拖动位置，右键打开菜单")
+        self.setToolTip((system.shown(self.power.error) or info) + "\n按住拖动位置，右键打开菜单")
         self.update()
 
     def _slide(self, value):
@@ -158,11 +166,11 @@ class DesktopSwitch(QWidget):
         busy = state in BUSY
         if busy or self.power.error:
             message = "请重试" if self.power.error else STATES[state]
-            font = QFont("Microsoft YaHei UI")
+            font = QFont(WORDS)
             font.setPixelSize(14)
         else:
             message = "spacedive"
-            font = QFont("Cascadia Mono")
+            font = QFont(LETTERS)
             font.setPixelSize(16)
             font.setLetterSpacing(QFont.SpacingType.AbsoluteSpacing, 1.7)
         p.setFont(font)
@@ -302,6 +310,8 @@ def main():
     adopt()
     DATA.mkdir(parents=True, exist_ok=True)
     qt = QApplication(sys.argv[:1])
+    if MAC:
+        desk.ready()
     lock = QLockFile(str(DATA / "desktop-widget.lock"))
     lock.setStaleLockTime(0)
     if not lock.tryLock(0):

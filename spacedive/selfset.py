@@ -177,6 +177,9 @@ _RULES: list[tuple[re.Pattern, object]] = [(re.compile(p, re.I), f) for p, f in 
     (_A + r"(?:开始|开启)?(?:录屏|录像|录一段|录下来)", lambda m, c: [Command("record", text="on")]),
     (_A + r"(?:停止|结束|别|不要|关掉|停)(?:再)?(?:录屏|录像|录了?)", lambda m, c: [Command("record", text="off")]),
 )]
+# "打开闲聊过滤", "把闲聊过滤关了吧": a setting that is on or off, by its name
+_SWITCH = re.compile(_A + r"(?:(打开|开启|启用|开)|(关闭|关掉|关上|停用|关))(?:一下)?(.+?)(?:吧|啊)?|"
+                     + _A + r"(.+?)(?:给我)?(?:(打开|开启|启用|开开|开)|(关闭|关掉|关上|停用|关))(?:一下|了)?(?:吧|啊)?")
 _BY_NAME = re.compile(_A + r"(.+?)\s*(?:改成|改为|设成|设为|调到|调成|换成|=)\s*(.+)")
 
 
@@ -191,6 +194,12 @@ def parse(text: str, cfg: Config) -> list[Command] | None:
             got = make(m, cfg)
             if got is not None:
                 return got
+    m = _SWITCH.fullmatch(s)
+    if m:
+        name = (m.group(3) or m.group(4)).strip(_TRIM)
+        for knob in KNOBS.values():
+            if name in (knob.name, knob.key) and isinstance(getattr(cfg, knob.key), bool):
+                return [_set(knob.key, bool(m.group(1) or m.group(5)))]
     m = _BY_NAME.fullmatch(s)                      # "把动作速度调到快", "字号改成 1.3"
     if m:
         name = m.group(1).strip(_TRIM)

@@ -45,7 +45,7 @@ _NOD1 = (r"(?:嗯+|啊+|哦+|噢+|呃+|额+|唉+|哎+呀?|哈+|呵+|嘿+|哇+|�
          r"ok|okay|yeah|yes|yep|no problem|no|uh+|um+|hmm+|mhm|thanks?|thank you|bye|great|nice|cool|sure)")
 NOD = re.compile(rf"^(?:我|你|都|那|好|真|就)?(?:{_NOD1}(?:了|啊|呀|哈|啦|吧|的|你)*{_SEP}*(?:我|那|就)?)+$", re.I)
 _LEAD_FILL = re.compile(r"^(?:(?:嗯+|呃+|额+)[\s,，。、]*(?=.)|(?:啊|哎|um+|uh+|ok|okay)[\s,，。、]+|"
-                        r"(?:那个|这个|就是说?|然后呢|好了?|好的|行|来|对了)(?:\s*[,，。、]\s*|(?=(?:那个|就是)?(?:帮我|请|打开|把|给我))))+", re.I)
+                        r"(?:那个|这个|就是说?|然后呢|好了?|好的|行|来|对了)(?:\s*[,，。、]\s*|(?=(?:那个|就是)?(?:帮我|请|打开|把|给我)))|[哎欸诶](?=帮我|给我|把|请))+", re.I)
 _HANGING = re.compile(r"[\s,，、]*(?:呃+|额+|嗯+|(?<![的边面头色])那个|就是说?|然后|um+|uh+)$", re.I)
 _SOUNDS = re.compile(r"[\s,，、]*(?:呃+|额+|嗯+|就是说?|um+|uh+)$", re.I)
 
@@ -163,6 +163,48 @@ _IN_ROW = re.compile(r"第.{1,3}[行列页段]|单元格")                      
 _THAT_LINE = re.compile(r"^[^，,。]{0,3}?[那这]一?[行列格段页]")        # 把菜谱那行删掉
 
 
+# The thing first, then what is to happen to it: 日期那列统一成年月日, 计算器调出来. Half of all orders are said this way, and so is
+# much of what people say to each other (衣服收一下, 菜端出来), so the deed has to be one that is done on computers only, or the thing
+# one that is found there.
+_DEED = (r"(?:重命名|改名|另存|保存|存[成为到]|复制到|拷[贝到]|粘[贴到]|双击|右键|新建|截[图屏个张]|压缩|解压|下载|上传|加粗|居中|左对齐|右对齐|选中|勾选|[最]?[大小]化|导[出入成]|"
+         r"标[个成]?[红黄绿蓝橙]|冻结|对调|倒序|升序|降序|筛选|排序|放映|快[进退]|同步|全屏|静音|循环|加密|缩放|卸载|打包|投[屏到]|置顶|调[出到成]|拼成|抄到|统一[成为用改]|"
+         r"(?:弄|改|换|设|变)[成为](?:横向|竖向|[^，,。]{0,4}[号磅列行页栏色])|压[到成]一|"
+         r"(?<![a-z])(?:rename|merge|copy|paste|save|commit|push|format|export|import|delete|zoom|mute)(?![a-z]))")
+_FIRST = re.compile(rf"^(?:{_ASKING}\s*)*(?!.*(?:昨天|前天|上次|刚才|刚刚|已经|正在|要不要|怎么|什么|为什么|谁|哪|的时候))(?P<what>[^，,。]{{1,16}}?)"
+                    rf"(?:全部?|都|统一|整[个体]|重新|再|往\S|给我|帮我|自动)?{_DEED}(?!了(?!吧|$)|[过着得]|的(?:时候|人|那)|失败|成功|完)", re.I)
+
+
+def _thing_first(t: str) -> bool:
+    return bool(_FIRST.match(t)) and not t.endswith(("了", "的人", "过", "呢"))
+
+
+def clauses(text: str) -> list[str]:
+    """The parts of a sentence. Whoever types leaves a space where others put a comma."""
+    return [c for c in (bare(c) for c in re.split(r"[,，;；。!！?？]|(?<=[\u4e00-\u9fff\ufffc])\s+(?=[\u4e00-\u9fff])", mask(text))) if c]
+
+
+# A question about how, what, which: an answer is wanted, also where there is a deed in it (怎么冻结表头). 能不能, 可以…吗 with a deed is an order.
+_WHICH = re.compile(r"怎么(?!又)|怎样|如何|什么(?!都)|为啥|为何|干嘛|哪|谁|多少|多[久长远大高重快](?=[啊呀呢吗了]?$)|几(?=[个条种件行次页款级点天岁月号块分张年]|$)|是不是|是否|是什么|会不会|对不对|行不行|好不好|"
+                    r"区别|意思|\b(?:what|why|how|who|when|which|where)\b", re.I)
+_WHETHER = re.compile(r"吗|[呢么不没]$|有没有|了没有|\?|？|\b(?:is|are|does|do)\b", re.I)
+_CAN = re.compile(r"能不能|可不可以|能否|可否|能|可以|麻烦|\b(?:can|could)\b", re.I)
+_ANY_DEED = re.compile(rf"{_V}|{_DEED}|{_BA_V.pattern}", re.I)
+
+
+def only_asks(text: str) -> bool:
+    """For what was typed, which is always meant for us: does it want an answer and nothing done? Where that is open it is no
+    question: whoever does things can answer as well, and whoever only answers can do nothing."""
+    asked = False
+    for c in clauses(text) or [text]:
+        if _WHICH.search(c) and not re.match(r"^(?:帮我|给我|请|把|列|找|查)", c):
+            asked = True
+        elif _WHETHER.search(c) and not (_CAN.search(c) and _ANY_DEED.search(c)):
+            asked = True
+        elif is_order(c) or _ANY_DEED.search(c) and not re.match(r"^(?:我|看着|感觉|好像|因为)", c):
+            return False
+    return asked or bool(re.search(r"[?？]\s*$", text)) and not any(_CAN.search(c) and _ANY_DEED.search(c) for c in clauses(text))
+
+
 def _outside(t: str) -> bool:
     """Doors, coffee and lifts. In "新建两个文件夹，分别叫合同、菜谱" the dish is only what something is to be called."""
     t = _CALLED.sub("", t)
@@ -210,7 +252,7 @@ def is_order(text: str) -> bool:
     if _DO.match(t) or _GIVE.match(t) or _LINK.search(t) or _FOR_ME.match(t):
         return True
     m = _BA.match(t)
-    return bool(m and _BA_V.search(m.group(1)) or _TOPIC.match(t) or _ALSO.match(t) and _COMPUTER.search(t) or _MINOR.match(t) or _names(t) or _ROWS.match(t) or sets_a_value(t))
+    return bool(m and _BA_V.search(m.group(1)) or _TOPIC.match(t) or _ALSO.match(t) and _COMPUTER.search(t) or _MINOR.match(t) or _thing_first(t) or _names(t) or _ROWS.match(t) or sets_a_value(t))
 
 
 # ------------------------------------------------------------------ starting a sentence over

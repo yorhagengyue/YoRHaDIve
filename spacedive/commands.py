@@ -17,6 +17,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from . import system
+
 CLICKS = ("click", "dclick", "rclick", "cclick", "sclick")     # cclick = with Ctrl held, sclick = with Shift held
 OPS = {*CLICKS, "turn", "type", "key", "scroll", "open", "switch", "wait", "say",
        "confirm", "drag", "done", "look", "minimize", "maximize",
@@ -273,7 +275,7 @@ def parse(line: str) -> Command | None:
     if op in _TEXT_OPS:
         return Command(op, text=_take_text(rest)) if rest else None
     if op == "key":
-        return Command(op, text=one_spelling(rest)) if rest else None
+        return Command(op, text=rest.lower().replace(" ", "") if system.ONE_NAME else one_spelling(rest)) if rest else None
     if op == "set":                                  # set KEY VALUE   (also KEY=VALUE)
         m2 = re.match(r"^([A-Za-z_]+)\s*(?:=|\s)\s*(.+)$", rest)
         return Command(op, text=f"{m2.group(1).lower()}={m2.group(2).strip().strip(chr(34))}") if m2 else None

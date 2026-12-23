@@ -10,7 +10,7 @@ from PySide6.QtCore import QCoreApplication, QObject, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QFont, QIcon
 from PySide6.QtWidgets import QApplication, QDialog, QHBoxLayout, QLabel, QPushButton, QVBoxLayout
 
-from .config import Config, GUI_PYTHON, INSTALLED, ROOT
+from .config import APP, Config, GUI_PYTHON, INSTALLED, ROOT
 from .instance import request
 
 
@@ -28,10 +28,12 @@ STATES = {
 
 
 def launch():
+    if APP:                                        # by way of the system, or it would be a part of the program that starts it. Waits until it has ended
+        return subprocess.Popen(["/usr/bin/open", "-W", "-g", str(APP)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     flags = ["-B", "-X", "utf8"] if INSTALLED else []
     return subprocess.Popen([str(GUI_PYTHON), *flags, "-m", "spacedive", "--timings"], cwd=str(ROOT),
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            creationflags=subprocess.CREATE_NO_WINDOW)
+                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
 
 class Power(QObject):
@@ -112,6 +114,7 @@ class Switch(QDialog):
 
     def __init__(self, action=None):
         super().__init__()
+        from . import desk
         from .ui.widgets import orb_pixmap
 
         self.setWindowTitle("spacedive 开关")
@@ -130,7 +133,7 @@ class Switch(QDialog):
         title = QVBoxLayout()
         title.setSpacing(2)
         name = QLabel("spacedive")
-        name.setFont(QFont("Segoe UI", 16, QFont.Weight.DemiBold))
+        name.setFont(QFont(desk.FONT, round(16 * desk.POINTS), QFont.Weight.DemiBold))
         self.status = QLabel()
         title.addWidget(name)
         title.addWidget(self.status)

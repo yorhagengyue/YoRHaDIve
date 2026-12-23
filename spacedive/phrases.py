@@ -12,25 +12,26 @@ from __future__ import annotations
 
 import re
 
+from . import system
 from .commands import Command
 
 _KEY = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "win": "Win", "enter": "回车", "esc": "Esc", "tab": "Tab",
         "space": "空格", "backspace": "退格", "delete": "Delete", "up": "↑", "down": "↓", "left": "←", "right": "→",
         "pagedown": "PageDown", "pageup": "PageUp", "home": "Home", "end": "End", "plus": "+", "minus": "-",
-        "volumeup": "音量+", "volumedown": "音量-", "mute": "静音", "playpause": "播放/暂停"}
+        "volumeup": "音量+", "volumedown": "音量-", "mute": "静音", "playpause": "播放/暂停", **system.KEYS}
 _SHORTCUT = {"ctrl+c": "复制", "ctrl+v": "粘贴", "ctrl+x": "剪切", "ctrl+z": "撤销", "ctrl+y": "重做", "ctrl+a": "全选",
              "ctrl+s": "保存", "ctrl+t": "新标签页", "ctrl+w": "关标签页", "ctrl+l": "到地址栏", "ctrl+f": "查找",
              "alt+f4": "关窗口", "alt+left": "后退", "alt+right": "前进", "alt+up": "上一级", "alt+tab": "切换窗口",
              "f5": "刷新", "f2": "重命名", "ctrl+shift+n": "新建文件夹", "win+left": "靠左", "win+right": "靠右",
              "win+up": "最大化", "win+down": "还原", "win+d": "显示桌面", "ctrl+end": "到底部", "ctrl+home": "到顶部",
              "ctrl+tab": "下一个标签页", "ctrl+shift+tab": "上一个标签页", "win": "开始菜单", "win+shift+s": "截图",
-             "enter": "回车", "esc": "Esc", "delete": "删除"}
+             "enter": "回车", "esc": "Esc", "delete": "删除", **system.SHORTCUTS}
 
 
 # programs by the name people call them, for the line that says what is being opened
 _APP = {"calculator": "计算器", "calc": "计算器", "notepad": "记事本", "paint": "画图", "file explorer": "资源管理器",
         "settings": "设置", "this pc": "此电脑", "downloads": "下载", "documents": "文档", "recycle bin": "回收站",
-        "terminal": "终端", "task manager": "任务管理器", "chrome": "Chrome", "edge": "Edge"}
+        "terminal": "终端", "task manager": "任务管理器", "chrome": "Chrome", "edge": "Edge", **system.APPS}
 
 
 def clip(s: str, n: int = 14) -> str:
@@ -80,7 +81,7 @@ def describe(c: Command, name: str = "") -> str:
         return f"按 {' '.join(out.split())}" if out.strip() else "按键"
     if op == "open":
         t = c.text
-        if t.lower().startswith("ms-settings:"):
+        if t.lower().startswith(system.SETTINGS_PAGE):
             return "打开设置页"
         if re.match(r"^[A-Za-z]:\\", t):
             return f"打开 {clip(t.rstrip(chr(92)).rsplit(chr(92), 1)[-1] or t, 16)}"

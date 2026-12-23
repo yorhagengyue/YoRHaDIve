@@ -17,6 +17,7 @@ import re
 from dataclasses import dataclass
 from decimal import Decimal, DivisionByZero, InvalidOperation, getcontext
 
+from . import system
 from .commands import Command
 from .written import number
 
@@ -137,7 +138,7 @@ def arithmetic(clause: str, front: Front) -> list[Command] | None:
 
 
 # ---------------------------------------------------------------------------- folders
-_PATH = r"[A-Za-z]:\\[^\s,，。；;、]*"
+_PATH = system.PATH + r"[^\s,，。；;、]*"
 _NAME_OK = re.compile(r"^[\w\u4e00-\u9fff .()（）\-+&@#]{1,40}$")
 _NAME_BAD = re.compile(r"把|然后|窗口|文件夹|并且|之后|名字|结果|内容|刚才|上面|里面|显示")
 _NEWDIR = re.compile(
@@ -268,7 +269,7 @@ def files(clause: str, front: Front, find_item) -> list[Command] | None:
     if m:
         item = find_item(m.group(1))
         return None if item is None else [Command("click", target=item), Command("key", text="ctrl+c"), Command("key", text="ctrl+v"),
-                                          _listed(m.group(1).strip(_QUOTES), r" - (?:副本|Copy).*", 4000)]
+                                          _listed(m.group(1).strip(_QUOTES), system.COPY_NAME, 4000)]
     m = _F_DELETE.match(s)
     if m:
         name = (m.group(1) or m.group(2) or "").strip()
@@ -338,6 +339,7 @@ SETTINGS = {
     "about": "about", "personalization": "personalization", "apps": "appsfeatures", "update": "windowsupdate",
     "storage": "storagesense", "notifications": "notifications", "mouse": "mousetouchpad",
 }
+SETTINGS = system.SETTINGS or SETTINGS
 _KEYS = "|".join(sorted((re.escape(k) for k in SETTINGS), key=len, reverse=True))
 _SET_A = re.compile(_P + rf"(?:打开|进入|去|到|看看|看一下|open|go to)?\s*(?:系统|windows|电脑)?\s*设置\s*(?:里面?|中)?的?\s*({_KEYS})\s*"
                     r"(?:设置|页面?|选项|那一页)?$", re.I)
@@ -355,4 +357,4 @@ def settings(clause: str) -> list[Command] | None:
     m = _SET_A.match(s) or _SET_B.match(s)
     if not m:
         return None
-    return [Command("open", text="ms-settings:" + SETTINGS[m.group(1).lower().replace(" ", "")])]
+    return [Command("open", text=system.SETTINGS_PAGE + SETTINGS[m.group(1).lower().replace(" ", "")])]

@@ -12,6 +12,7 @@ import os
 
 from . import selfset
 from . import skills
+from . import system
 from .commands import Command
 from .dialogue import dictation, mask
 from .skills import Front
@@ -30,7 +31,7 @@ _CONNECT = re.compile(
     r"\s*(?:[,，。;；]?\s*(?:然后再|然后|接着|之后|再然后|and then|then)\s*"
     r"|[,，;；]\s*(?:再|并且|并|最后|同时|建完|做完|弄完|完成后|好了之后|完了之后|建好后|建好之后)\s*"
     rf"|[,，;；。]\s*(?={_VERBS}))", re.I)
-_GOTO = re.compile(r"^(?:请|帮我|please\s+)?(?:去|到|进入|转到|定位到|跳到|go to)\s*([A-Za-z]:\\[^\s,，。；;、]*)\s*(?:这个)?(?:文件夹|目录)?$", re.I)
+_GOTO = re.compile(r"^(?:请|帮我|please\s+)?(?:去|到|进入|转到|定位到|跳到|go to)\s*(" + system.PATH + r"[^\s,，。；;、]*)\s*(?:这个)?(?:文件夹|目录)?$", re.I)
 _CLOSE = re.compile(r"^(?:请|帮我|please\s+)?(?:关闭|关掉|关了|退出|close|quit)\s*(.+?)(?:窗口|应用|程序)?$", re.I)
 _TRIM = " \t\r\n,，。.!！?？;；、"
 
@@ -40,7 +41,7 @@ KEYS_ZH = {
     "控制": "ctrl", "加": "+", "键": "", "换行": "enter", "上箭头": "up", "下箭头": "down",
     "左箭头": "left", "右箭头": "right", "向上": "up", "向下": "down",
     "control": "ctrl", "escape": "esc", "windows": "win", "command": "win", "option": "alt",
-    "return": "enter", "page down": "pagedown", "page up": "pageup",
+    "return": "enter", "page down": "pagedown", "page up": "pageup", **system.SPOKEN_KEYS,
 }
 
 # phrase -> list of commands, tried as full-string matches
@@ -109,7 +110,7 @@ _SEARCH = re.compile(r"^(?:请|帮我|please\s+)?(?:搜索|搜一下|搜|查一�
 _SCROLL_N = re.compile(r"^(?:向|往)?(上|下)(?:滚动?|翻|滑)\s*(\d+)\s*(?:下|格|次)?$|^scroll (up|down) (\d+)$", re.I)
 _WAIT = re.compile(r"^(?:等|等待|wait)\s*(\d+)\s*(秒|毫秒|s|ms|seconds?)?$", re.I)
 
-BROWSERS = ("chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc")
+BROWSERS = ("chrome", "msedge", "firefox", "brave", "opera", "vivaldi", "arc", *system.BROWSERS)
 
 
 def first_clause(partial: str) -> tuple[str, str] | None:
@@ -187,7 +188,7 @@ _LONE_STOP = re.compile(r"^([^，。！？；、,.!?;\n]+)[。.]$")
 _OFFICE_JOIN = re.compile(r"(打开|启动)\s*(excel|word|powerpoint|ppt)\s*[,，]\s*(新建|创建|建)", re.I)
 _OFFICE_NEW = re.compile(r"^(?:打开|启动|开)\s*(excel|word|powerpoint|ppt)\s*(?:并|然后|再)?\s*(?:新建|创建|建|开)(?:一个|一份|个)?(?:新的?)?(?:空白)?(?:的)?"
                          r"(?:工作簿|工作表|表格|文档|演示文稿|幻灯片|ppt|文件)?$", re.I)
-_SAVE_AS = re.compile(r"^(?:把(?:它|这个文件|这个文档|文档|表格|这个表格?)?)?(?:另存为|另存到|保存到|保存为|保存成|存到|存成|存为)\s*[\"'“「]?([A-Za-z]:[\\/].+?)[\"'”」]?$")
+_SAVE_AS = re.compile(r"^(?:把(?:它|这个文件|这个文档|文档|表格|这个表格?)?)?(?:另存为|另存到|保存到|保存为|保存成|存到|存成|存为)\s*[\"'“「]?(" + (r"[A-Za-z]:[\\/]" if system.SETTINGS is None else system.PATH) + r".+?)[\"'”」]?$")
 
 
 class FastPath:
@@ -312,6 +313,9 @@ class FastPath:
             return [Command("open", text=m.group(1))]
         m = _CLOSE.match(s)
         keys = self.closing(m.group(1).strip(_TRIM)) if m else ""
+        if keys and system.QUIT and keys == "alt+f4" and re.match(r"(?:请|帮我|please\s+)?(?:退出|quit)", s, re.I) and not re.search(
+                r"\.\w{1,5}$", m.group(1).strip(_TRIM)):         # (of a document only its window)
+            keys = system.QUIT
         if keys:
             return [Command("switch", text=m.group(1).strip(_TRIM)), Command("key", text=keys)]
         m = _SCROLL_N.match(s)
@@ -362,6 +366,7 @@ class FastPath:
         m = _PRESS.match(s)
         if m:
             combo = to_combo(m.group(1))
+            combo = combo and system.said_keys(combo, self.foreground_process())
             if combo and self.valid_combo(combo):
                 return [Command("key", text=combo)]
             if first:

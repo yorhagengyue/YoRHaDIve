@@ -31,6 +31,7 @@ import numpy as np
 
 if __package__ in (None, ""):                      # started as a file: the package is one folder up
     sys.path.append(str(Path(__file__).resolve().parents[1]))
+from spacedive import MAC  # noqa: E402
 from spacedive.dialogue import dictation, ending, fix_names, patience  # noqa: E402
 from spacedive.written import written  # noqa: E402
 
@@ -47,6 +48,8 @@ PARTIAL_EVERY_S = 0.7
 MAX_NAMES = 40                 # names from the screen given to the recogniser as hotwords, first ones first
 # Orders that are said every day and that a recogniser without them hears as other words (在家一行, 从命名, 中搞)
 COMMANDS = ("再加一行", "加一行", "重命名", "终稿", "初稿", "撤销", "撤回", "保存", "提交", "新建", "刚才建的", "先别发", "文件夹", "浏览器", "删掉", "加粗")
+if MAC:                        # (measured there with nine voices: 停 by itself was heard as Ting one time in three, and never with this)
+    COMMANDS = ("停一下", "先停一下", *COMMANDS)
 # What folders and files are usually called. By ear 旅行 cannot be told from 履行. (Measured: sentences that do mean the other
 # word, 公司没有履行合同里的义务, come out as before)
 FILED = ("归档", "旅行", "发票", "合同", "照片", "素材", "账单", "报销", "预算", "报告", "报表", "简历", "作业", "课件", "论文", "笔记", "资料", "模板", "备份",
@@ -167,7 +170,8 @@ def make_transcriber(args):
 
         return sensevoice
 
-    os.environ.setdefault("HF_HUB_CACHE", r"D:\AI\hf-cache\hub")
+    if os.name == "nt":
+        os.environ.setdefault("HF_HUB_CACHE", r"D:\AI\hf-cache\hub")
     patch_cuda_path()
     from faster_whisper import WhisperModel
     compute = args.compute or ("float16" if args.device == "cuda" else "int8")
@@ -217,6 +221,13 @@ _NAME_IS = re.compile(r"((?:名字(?:那一?[栏格])?(?:就|都)?填[写上]?|(
                       r"([\u4e00-\u9fff])(?=[\u4e00-\u9fff]{1,2}(?:[，,。.；;、\s]|$))")
 
 
+# What the words that have to stop everything come out as when they are all that was said. Measured with three voices at four
+# speeds: 停 was Ting eight times in twelve, 暂停 was Senting three times. Whoever says 听 and nothing else stops it too.
+_ALONE = {"ting": "停", "senting": "暂停", "别懂": "别动"}
+if MAC:                        # (there 停一下 was heard as this every time; elsewhere never, and 听一下 is something to say)
+    _ALONE["听一下"] = "停一下"
+
+
 def tidy(text: str, voice_s: float) -> str:
     """Undo what a recogniser is known to do to words it heard well enough."""
     text = _NAME_IS.sub(lambda m: m[1] + _SURNAMES.get(m[2], m[2]), text)
@@ -232,7 +243,7 @@ def tidy(text: str, voice_s: float) -> str:
     text = re.sub(r"(?<=..)鞋上[。.，,]?$", "写上", text)
     if voice_s < 0.6 and text.strip(" 。，,.!！") in ("挺", "廷", "庭", "亭", "婷", "霆"):
         return "停"
-    return text
+    return _ALONE.get(text.strip(" 。，,.!！").lower(), text)
 
 
 @dataclass

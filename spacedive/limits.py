@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 
+from . import system
 from .answers import guide_only
 from .dialogue import dictation, mask
 
@@ -23,7 +24,7 @@ _STAKE = re.compile(
     r"(?<![已未待被刚])(?:发送|发布|发表|提交|删除|删[掉了]|删(?=[这那第所全选旧])|移除|清空|清除|清掉|卸载|格式化|支付|付款|购买|下单|转账|"
     rf"确认订单|永久|[扔丢](?:掉|了|[进到])){_THING}|"
     r"(?:^|\b(?:please|and|then|to|now|it)\s+)(?:send|post|publish|submit|buy|purchase|order|pay|transfer)\b(?!\s+(?:date|number|by))|"
-    r"\b(?:delete|remove|erase|uninstall|empty|discard|sign out|log out)\b|\bformat (?:the |my )?(?:disk|drive|usb|card|[a-z]:)", re.I)
+    r"\b(?:delete|remove|erase|uninstall|empty|discard|sign out|log out)\b|\bformat (?:the |my )?(?:disk|drive|usb|card|[a-z]:)" + (f"|{system.STAKES}" if system.STAKES else ""), re.I)
 
 
 def draft_only(text: str) -> bool:

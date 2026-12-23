@@ -362,6 +362,9 @@ class Worker(unittest.TestCase):
                            "帮我吧。": "帮我把", "打开记事本鞋上。": "打开记事本写上", "不对，不对，不对，打开画图": "不对，打开画图",
                            "输入一，一，一，一，二": "输入一，一，一，一，二", "挺好": "挺好"}.items():
             self.assertEqual(W.tidy(said, 0.4), kept)
+        # the words that have to stop everything, as X-ASR hears them when they are said alone
+        for said, kept in {"Ting.": "停", "ting": "停", "Senting": "暂停", "别懂。": "别动", "Ting Ting 是谁": "Ting Ting 是谁", "听一下这首歌": "听一下这首歌", "别懂装懂": "别懂装懂"}.items():
+            self.assertEqual(W.tidy(said, 1.2), kept)
         for text, lp, ok in (("取消订阅", -0.5, True), ("打开字幕", -0.5, True), ("订阅", -0.3, True), ("请不吝点赞 订阅 转发 打赏支持明镜与点点栏目", -0.2, False),
                              ("字幕志愿者 杨栋梁", -0.2, False), ("停", -1.5, True), ("对", -1.5, False)):
             self.assertEqual(W.plausible(text, lp, 0.0), ok, text)
