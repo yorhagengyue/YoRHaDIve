@@ -10,7 +10,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR args, int) {
     const std::wstring file(path, n);
     const auto root = file.substr(0, file.find_last_of(L'\\'));
     const auto exe = root + L"\\runtime\\pythonw.exe";
-    const bool widget = wcscmp(args, L"--widget") == 0;
+    std::wstring asked(args);                      // (PowerShell puts a blank behind it)
+    asked.erase(asked.find_last_not_of(L" \t") + 1);
+    const bool widget = asked == L"--widget";
     auto cmd = L"\"" + exe + L"\" -B -X utf8 -m " +
                (widget ? L"spacedive.widget" : L"spacedive --timings");
     SetEnvironmentVariableW(L"QT_PLUGIN_PATH", nullptr);

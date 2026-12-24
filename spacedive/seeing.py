@@ -174,7 +174,7 @@ class Probe:
     raw: Any = field(default=None, repr=False, compare=False)
 
 
-AROUND = 1500            # so many characters of a document before the caret, and as many behind it
+AROUND = 5000            # so many characters of a document before the caret, and as many behind it
 
 
 def _lines(text: str) -> str:
@@ -204,6 +204,46 @@ def _reads(want: str, got: str) -> bool:
         return want in got
     return any(4 * sum(x == y for x, y in zip(want, got[i:])) >= 3 * n and all(x == y for x, y in zip(want, got[i:]) if x.isdigit())
                for i in range(len(got) - n + 1))
+
+
+def _repeats(strip) -> bool:
+    """Does it look the same again some way further down, as the rows of a table do? Then it may have moved by that much, and nobody sees it."""
+    import numpy as np
+    most = 0
+    for down in range(1, len(strip) // 2):
+        other = np.count_nonzero(abs(strip[down:] - strip[:-down]) > 8)
+        most = max(most, other)
+        if 5 * other < most:
+            return True
+    return False
+
+
+def has_moved(was: str, now: str, spots) -> bool:
+    """They have turned the wheel somewhere in a window: may something else lie at one of these spots now? Two pictures of it (JPEG in base64), and
+    spots in them. All that has changed is taken for one area, as rows look alike in parts. A button beside it that looks as before may be that
+    of another row, unless a line or an edge from top to bottom lies in between, and what is beyond it is no other column of the same table."""
+    if was == now:
+        return False
+    import base64
+    import io
+
+    import numpy as np
+    from PIL import Image
+    try:
+        a, b = (np.asarray(Image.open(io.BytesIO(base64.b64decode(p))).convert("L"), np.int16) for p in (was, now))
+        ys, xs = np.nonzero(abs(a - b) > 8)
+    except (OSError, ValueError):                  # no picture, or one of another size
+        return True
+    if not len(ys):
+        return False
+    l, t, r, bottom = int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
+    for x, y in ((round(x), round(y)) for x, y in spots):       # (they come as fractions)
+        if t - 12 <= y <= bottom + 12:
+            beside = b[t:bottom + 1, min(x, r):max(x, l) + 1]
+            lines = np.flatnonzero((abs(np.diff(beside, axis=1)) > 2).mean(axis=0) > 0.9) if not l - 12 <= x <= r + 12 else ()
+            if not len(lines) or _repeats(beside[:, lines[-1] + 2:][:, -60:] if x > r else beside[:, :lines[0]][:, :60]):
+                return True
+    return False
 
 
 def changed_spots(a, b, cell: int = 16) -> list[tuple[int, int, int, int]]:

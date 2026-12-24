@@ -22,8 +22,11 @@ from typing import Any, Callable
 
 import comtypes
 import comtypes.client
+import mss.windows.gdi
 
-from . import seeing, sheet, targets
+mss.windows.gdi.CAPTUREBLT = 0                   # asks for windows that are in every copy anyway, and can make the pointer blink each time
+
+from . import copying, seeing, sheet, targets
 from .config import INSTALLED
 from .seeing import (AROUND, CONTAINERS, INTERACTIVE, NAME_LIMIT, TEXT_TYPE, Probe, WindowInfo, _bare, _clean, _lines, _plain, _reads,  # noqa: F401
                      changed_spots)
@@ -74,6 +77,7 @@ kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
 kernel32.QueryFullProcessImageNameW.argtypes = [
     wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
 kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.c_void_p] * 4
 
 EnumWindowsProc = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
@@ -140,6 +144,33 @@ def process_name(pid: int) -> str:
         if kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
             return os.path.basename(buf.value)
         return ""
+    finally:
+        kernel32.CloseHandle(h)
+
+
+def _worked(process) -> float:
+    """So many seconds of a processor this program has used."""
+    times = [ctypes.c_ulonglong() for _ in range(4)]
+    kernel32.GetProcessTimes(process, *map(ctypes.byref, times))
+    return (times[2].value + times[3].value) / 1e7
+
+
+def calm(pid: int, stop=None, most: float = 2.0) -> bool:
+    """Waits until this program does next to nothing for a fifth of a second. An Excel that has just come up is busy with
+    itself for a second more, and of the keys it gets meanwhile it loses some: every third table had a hole."""
+    h = kernel32.OpenProcess(0x1000, False, pid)
+    if not h:
+        return False
+    try:
+        end, seen = time.monotonic() + most, []
+        while time.monotonic() < end and not (stop is not None and stop()):
+            now = time.monotonic()
+            seen.append((now, _worked(h)))
+            old = [x for x in seen if now - x[0] >= 0.2]
+            if old and seen[-1][1] - old[-1][1] < 0.25 * (now - old[-1][0]):
+                return True
+            time.sleep(0.02)
+        return False
     finally:
         kernel32.CloseHandle(h)
 
@@ -326,6 +357,8 @@ class _Ask:
 
 
 OFFICE = {"XLMAIN", "OpusApp", "PPTFrameClass"}
+_GAMES = re.compile(r"LWJGL|GLFW|SDL_app|UnityWndClass|UnrealWindow|Engine$|Valve|YYGameMaker|Direct3D|OpenGL|RenderWindow", re.I)
+_NEVER_DRAWN = ("Chrome_WidgetWin", "Mozilla", "ApplicationFrame", "Windows.UI", "Qt", "CabinetW", "#32")       # these say what is in them, if not at once
 
 
 def child_windows(h: int) -> list[int]:
@@ -421,13 +454,20 @@ def _keep_awake(asks: list[tuple[int, _Ask]]) -> None:
     threading.Thread(target=nudge, daemon=True, name="awake").start()
 
 
+def enter_thread() -> None:
+    """To be called on every thread that asks other programs what is in them."""
+    try:
+        comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+    except OSError:
+        pass  # thread already initialised in another mode; UIA still works
+
+
 class Perception:
+    for_answers = False                          # it reads for a question: all of a text, and of a document what can be seen and not what the caret stands in
+
     def __init__(self) -> None:
         ensure_dpi_aware()
-        try:
-            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
-        except OSError:
-            pass  # thread already initialised in another mode; UIA still works
+        enter_thread()
         cls = getattr(U, "CUIAutomation8", None) or U.CUIAutomation
         self.uia = comtypes.client.CreateObject(cls, interface=U.IUIAutomation)
         try:
@@ -438,6 +478,8 @@ class Perception:
             two.TransactionTimeout = 3000      # a whole window that takes longer is read part by part (see _tree_of)
         except (comtypes.COMError, AttributeError, OSError):
             pass
+        self._drawn: dict[int, float] = {}     # windows that tell nothing of what they show, and until when that is taken as known
+        self._empty: dict[int, float] = {}     # since when nothing was found in a window
         self._slow_classes: set[str] = set()   # kinds of side windows that could not be read in time: left alone from then on
         self._trees: dict[int, _Tree] = {}     # per window: what it held when it was last read
         self._pending: dict[int, _Ask] = {}    # reads that ran out of time and are still on their way
@@ -460,6 +502,7 @@ class Perception:
             self.now.AddProperty(pid)
         self.self_pid = os.getpid()
         self.last_target: int = 0
+        self._guessed = False          # it was never seen in front (see target_window)
         self.whole_desktop = True      # the taskbar can be listed too, not only the window in front
         self._reader = None            # whole-screen text recogniser, created on first use
         self._grab = None
@@ -470,6 +513,8 @@ class Perception:
         self._late: dict[Any, _Ask] = {}       # and the last question about each, which may still be waiting for its answer
         self.events = Events()
         self._watched = 0
+        self._calm: set[int] = set()           # those that a table has been typed into
+        self._excels: set[int] = set()         # windows of Excel whose first answer was waited for
         self._own_ask: _Ask | None = None      # the last question to Excel's own objects about the cell with the keyboard
         self._handler = _Structure(lambda: self.events.note(0x8004, {self._watched}, ("structure", self._watched)))
         atexit.register(self.close)    # (registered after comtypes registered its own: so it runs before COM goes away)
@@ -494,7 +539,9 @@ class Perception:
         """Foreground window, ignoring our own overlay."""
         hwnd = user32.GetForegroundWindow() or 0
         if hwnd and window_pid(hwnd) != self.self_pid:
-            self.last_target = hwnd
+            self.last_target, self._guessed = hwnd, False
+        elif hwnd and (self._guessed or not self.last_target):         # we were started and written to at once: what lies behind our bar is what is meant
+            self.last_target, self._guessed = next((w.hwnd for w in list_windows(self.self_pid) if not w.minimized), self.last_target), True
         return self.last_target
 
     def _companions(self, hwnd: int) -> list[int]:
@@ -530,6 +577,25 @@ class Perception:
         """Ask with a hard time limit; `default` when it fails or takes too long."""
         ask = _Ask(fn, default)
         return ask.answer if ask.wait(secs) else default
+
+    def draws_itself(self, hwnd: int = 0) -> bool:
+        """Does this window draw all it shows by itself, and tell nobody what that is? A game does. Whatever it is asked takes it a quarter of a second,
+        and a key in it asked five times: so for some seconds it is not asked again, and nobody waits until it stands still."""
+        return time.monotonic() < self._drawn.get(hwnd or self.front(), 0.0)
+
+    def _tells_nothing(self, hwnd: int, tree: _Tree) -> None:
+        if tree.age or tree.partial or tree.at <= self._drawn.get(hwnd, 0.0) - 10.0:
+            return
+        cls = window_class(hwnd)
+        bar: set[int] = set()                      # the title bar, and what is on it
+        for i, (el, up) in enumerate(tree.nodes[:40]):
+            if up in bar or el.CachedControlType == 50037:
+                bar.add(i)
+        if len(tree.nodes) - len(bar) > 1 or cls in OFFICE or cls.startswith(_NEVER_DRAWN):
+            self._drawn.pop(hwnd, None)
+            self._empty.pop(hwnd, None)
+        elif _GAMES.search(cls) or tree.at - self._empty.setdefault(hwnd, tree.at) > 3.0:         # (others may still be starting)
+            self._drawn[hwnd] = tree.at + 10.0
 
     def reports(self, hwnd: int) -> bool:
         """Does this window say when it changes? Chromium does not, whatever it is asked for: a page that changed
@@ -568,6 +634,9 @@ class Perception:
         got: dict[int, _Tree | None] = {}
         asks: list[tuple[int, float, _Ask, list, tuple, str]] = []
         for h, secs, parts in wants:
+            if self.draws_itself(h) and h in self._trees:
+                got[h] = self._trees[h]
+                continue
             late = self._pending.get(h)
             if late is not None and late.thread.is_alive():
                 got[h] = self._before(h)
@@ -823,7 +892,7 @@ class Perception:
                 continue
             try:
                 ctype = el.CachedControlType
-                name = _clean(el.CachedName)
+                name = _clean(el.CachedName, 400 if self.for_answers or ctype == TEXT_TYPE else NAME_LIMIT)
                 if ctype in CONTAINERS and up >= 0 and name and path[-1:] != (name,):
                     paths[-1] = (*path, name)
                 kind = INTERACTIVE.get(ctype)
@@ -850,7 +919,7 @@ class Perception:
                         if el.GetCachedPropertyValue(P_PASSWORD):
                             value = "•••"
                         elif ctype != DOCUMENT_TYPE:
-                            value = _clean(el.GetCachedPropertyValue(P_VALUE)) or None
+                            value = _clean(el.GetCachedPropertyValue(P_VALUE), 2000 if self.for_answers else NAME_LIMIT) or None
                     elif ctype == DATA_TYPE and CELL.fullmatch(name):
                         value = _clean(el.GetCachedPropertyValue(P_VALUE), 200) or None
                     if kind in ("checkbox", "button", "menu"):
@@ -882,8 +951,15 @@ class Perception:
         front = self._in_sheet()
         if not front or self._own_ask is not None and self._own_ask.thread.is_alive():
             return None
-        ask = self._own_ask = _Ask(lambda: sheet.active(front))
-        got = ask.answer if ask.wait(secs) else None
+        # An Excel that has just come up says nothing for up to a second. Once for each window that is waited for
+        end = time.monotonic() + (1.5 if front not in self._excels else 0)
+        while True:
+            ask = self._own_ask = _Ask(lambda: sheet.active(front))
+            got = ask.answer if ask.wait(secs) else None
+            if got is not None or ask.thread.is_alive() or time.monotonic() >= end or self._in_sheet() != front:
+                break
+            time.sleep(0.05)
+        self._excels.add(front)
         if got is None:
             return None
         pane, cell = got
@@ -895,7 +971,7 @@ class Perception:
         says about `box`, one of its own text boxes (0: there is none, and there is only UI Automation to ask). Excel answers
         UI Automation nothing for some seconds now and then, and goes on working meanwhile."""
         if not box:
-            return self._timed(ask, secs, default)
+            return default if self.draws_itself() else self._timed(ask, secs, default)
         late = self._late.get(("box", box))
         if late is None or not late.thread.is_alive():
             late = self._late["box", box] = _Ask(ask, default)
@@ -932,7 +1008,7 @@ class Perception:
         """The name of the control that has the keyboard right now ("" when it cannot be read)."""
         if (cell := self._cell_now()) is not None:
             return cell.name
-        return self._timed(lambda: _clean(self.uia.GetFocusedElement().CurrentName), 0.7, "") or ""
+        return "" if self.draws_itself() else self._timed(lambda: _clean(self.uia.GetFocusedElement().CurrentName), 0.7, "") or ""
 
     def focused_value(self) -> str:
         """The text in the box that has the keyboard right now ("" when it cannot be read)."""
@@ -965,7 +1041,13 @@ class Perception:
 
         top = user32.GetAncestor(cell.key[1], 2) if len(cell.key) == 4 and window_class(cell.key[1]) == "EXCEL7" else 0
         if top and self._timed(lambda: sheet.active(top), 0.5):
-            return lambda names: self._timed(lambda: sheet.texts(top, names), 0.6)
+            def tells(names):
+                return self._timed(lambda: sheet.texts(top, names), 0.6 + 0.002 * len(names))
+            tells.formulas = lambda names: self._timed(lambda: sheet.formulas(top, names), 0.6 + 0.002 * len(names))
+            tells.sheet = lambda: self._timed(lambda: sheet.called(top), 0.5) or ""
+            tells.calm = lambda stop: top in self._calm or self._calm.add(top) or calm(window_pid(top), stop)
+            tells.here = lambda: at[1].name if (at := self._timed(lambda: sheet.active(top), 0.5)) else ""
+            return tells
         grid = self._timed(find, 0.5) if cell.raw is not None else None
         return (lambda names: self._timed(lambda: ask(grid, names), 0.6)) if grid else None
 
@@ -977,6 +1059,12 @@ class Perception:
         thread = user32.GetWindowThreadProcessId(user32.GetForegroundWindow() or 0, None)
         ok = thread and user32.GetGUIThreadInfo(thread, ctypes.byref(info))
         return (info.focus or 0, info.caret or 0) if ok else (0, 0)
+
+    @staticmethod
+    def answers(hwnd: int, secs: float) -> bool:
+        """Does this window still take what Windows sends it? Waited for so long."""
+        got = ctypes.c_size_t()
+        return bool(user32.SendMessageTimeoutW(wintypes.HWND(hwnd), 0, 0, 0, 0x2, int(secs * 1000), ctypes.byref(got)))      # (WM_NULL; give up on one that hangs)
 
     def cell_editor(self) -> int:
         """The small window in which a cell of Excel is being written in, while it has the keyboard; else 0. Asked of Windows."""
@@ -1174,7 +1262,7 @@ class Perception:
         # A popup hanging off the window (a menu, a dropdown) gets under a second. Programs also own
         # windows that are no menu at all and answer slowly or never: an add-in's helper window in
         # Excel took 10 and 18 seconds for two elements, on every look. Such a kind is skipped afterwards.
-        side = [h for h in self._companions(hwnd) if window_class(h) not in self._slow_classes]
+        side = [] if self.draws_itself(hwnd) else [h for h in self._companions(hwnd) if window_class(h) not in self._slow_classes]
         trees = self._read([(hwnd, 4.5, True), *((h, 0.9, False) for h in side), *([(bar, 1.5, True)] if bar and taskbar else [])])
         for h in side:
             if trees[h] is None or trees[h].age or trees[h].partial:
@@ -1195,18 +1283,23 @@ class Perception:
         if bar and taskbar and trees[bar] is not None:
             rows += self._rows(trees[bar], bar, "taskbar")[0]
         main = trees[hwnd]
-        snap = Snapshot(hwnd, window_title(hwnd), process_name(window_pid(hwnd)), window_rect(hwnd), targets.arrange(rows), 0.0,
+        snap = Snapshot(hwnd, window_title(hwnd), process_name(window_pid(hwnd)), window_rect(hwnd), targets.arrange(rows, self.for_answers), 0.0,
                         stale=main.age if main else 0.0, partial=main is None or main.partial, disabled=greyed)
         if main:
+            self._tells_nothing(hwnd, main)
+        if main and not self.draws_itself(hwnd):
             snap.writing = self._writing(rows)
+            snap.view = self._writing(rows, True) if snap.writing else None
+            snap.box = None if snap.writing else self._in_the_box(hwnd)
         if bar and not taskbar:
             snap.more = lambda: self._taskbar(bar)
         snap.took_ms = (time.perf_counter() - t0) * 1000
         return snap
 
-    def _writing(self, rows: list[Element]) -> tuple[str, str, str] | None:
+    def _writing(self, rows: list[Element], seen: bool = False) -> tuple | None:
         """What stands in the document of a window, around the caret: Word and the Windows editor list it as one thing and
-        do not say what is in it. (A page in a browser lists its text, bit by bit.) Takes 1 to 3 ms."""
+        do not say what is in it. (A page in a browser lists its text, bit by bit.) Takes 1 to 3 ms.
+        `seen`: what of it can be seen, wherever the caret is, and what is selected."""
         pages = [e.raw for e in rows if e.ctype == DOCUMENT_TYPE and e.raw is not None and not e.popup and e.frame != "Chrome"][:4]
 
         def ask():
@@ -1216,15 +1309,109 @@ class Perception:
                 if not sel or not sel.Length:
                     continue                       # an add-in's page beside it
                 here = sel.GetElement(0)
+                if seen:
+                    parts = pat.QueryInterface(U.IUIAutomationTextPattern).GetVisibleRanges()
+                    return _lines("".join(parts.GetElement(i).GetText(6000) for i in range(min(parts.Length if parts else 0, 200)))), _lines(here.GetText(1000))
                 before, after = here.Clone(), here.Clone()
                 before.MoveEndpointByRange(U.TextPatternRangeEndpoint_End, here, U.TextPatternRangeEndpoint_Start)
                 before.MoveEndpointByUnit(U.TextPatternRangeEndpoint_Start, U.TextUnit_Character, -AROUND)
                 after.MoveEndpointByRange(U.TextPatternRangeEndpoint_Start, here, U.TextPatternRangeEndpoint_End)
                 after.MoveEndpointByUnit(U.TextPatternRangeEndpoint_End, U.TextUnit_Character, AROUND)
-                return tuple(_lines(r.GetText(n)) for r, n in ((before, AROUND + 8), (here, 1000), (after, AROUND + 8)))
+                return tuple(_lines(r.GetText(n)) for r, n in ((before, AROUND + 8), (here, AROUND), (after, AROUND + 8)))
             return None
 
-        return self._timed(ask, 0.4) if pages else None
+        return self._timed(ask, 0.6) if pages else None
+
+    def _in_the_box(self, hwnd: int) -> tuple | None:
+        """What stands in the box they write in (a message, a field on a page, a comment), all of it: before the caret, selected, after it. Its line in the listing
+        has only the beginning. None: it is short, or none has the keyboard. The first is None when the program does not tell where the caret is."""
+        def ask():
+            el = self.uia.GetFocusedElement()
+            if el.CurrentIsPassword or el.CurrentControlType in (DOCUMENT_TYPE, DATA_TYPE) or el.CurrentProcessId != window_pid(hwnd):
+                return None
+            value = el.GetCurrentPattern(U.UIA_ValuePatternId)
+            value = value.QueryInterface(U.IUIAutomationValuePattern) if value else None
+            if el.CurrentControlType != 50004 and (value is None or value.CurrentIsReadOnly):
+                return None
+            text = el.GetCurrentPattern(U.UIA_TextPatternId)
+            sel = text.QueryInterface(U.IUIAutomationTextPattern).GetSelection() if text else None
+            if sel and sel.Length:
+                whole, here = text.QueryInterface(U.IUIAutomationTextPattern).DocumentRange, sel.GetElement(0)
+                before, after = whole.Clone(), whole.Clone()
+                before.MoveEndpointByRange(U.TextPatternRangeEndpoint_End, here, U.TextPatternRangeEndpoint_Start)
+                after.MoveEndpointByRange(U.TextPatternRangeEndpoint_Start, here, U.TextPatternRangeEndpoint_End)
+                got = tuple(_lines(r.GetText(2 * AROUND)) for r in (before, here, after))
+                if any(got):
+                    return got[0][-AROUND:], got[1][:AROUND], got[2][:AROUND]
+            return (None, "", _lines(value.CurrentValue or "")[:2 * AROUND]) if value is not None else None
+
+        got = self._timed(ask, 0.4)
+        return got if got and (got[1] or len(got[0] or "") + len(got[2]) >= NAME_LIMIT or "\n" in (got[0] or "") + got[2]) else None
+
+    def choose(self, words: str) -> tuple[str, str]:
+        """Select these words in the text they write in, to be written over. ("ok", ""); ("missing", ""); ("several", how often); ("whole", all of the text with
+        `{}` where they stand) when the program only tells and takes the text as a whole; ("silent", "") when it tells nothing."""
+        bare = lambda s: re.sub(r"\s+", "", s)  # noqa: E731
+        want, parts = bare(words), [x.strip() for x in words.replace("\r", "\n").split("\n") if x.strip()]
+        if not want:
+            return "missing", ""
+        head, tail = parts[0][:80], parts[-1][-80:]
+
+        def texts():
+            el = self.uia.GetFocusedElement()
+            yield el
+            top = self.uia.ElementFromHandle(self.target_window())
+            found = top.FindAll(U.TreeScope_Descendants, self.uia.CreatePropertyCondition(30003, DOCUMENT_TYPE))
+            for i in range(min(found.Length, 4)):
+                yield found.GetElement(i)
+
+        def ask():
+            silent = True
+            for el in texts():
+                pat = el.GetCurrentPattern(U.UIA_TextPatternId)
+                whole = pat.QueryInterface(U.IUIAutomationTextPattern).DocumentRange if pat else None
+                if whole is None:
+                    continue
+                silent, hits, left = False, [], whole.Clone()
+                for _ in range(200):
+                    a = left.FindText(head, False, False)
+                    if not a:
+                        break
+                    rest = whole.Clone()
+                    rest.MoveEndpointByRange(U.TextPatternRangeEndpoint_Start, a, U.TextPatternRangeEndpoint_Start)
+                    r = a.Clone()
+                    for _ in range(50):            # up to the end of it that makes it as long as it is to be
+                        z = rest.FindText(tail, False, False)
+                        if not z:
+                            break
+                        r.MoveEndpointByRange(U.TextPatternRangeEndpoint_End, z, U.TextPatternRangeEndpoint_End)
+                        has = bare(r.GetText(len(words) * 3 + 200))
+                        if has == want:
+                            hits.append(r)
+                        if len(has) >= len(want):
+                            break
+                        rest.MoveEndpointByRange(U.TextPatternRangeEndpoint_Start, z, U.TextPatternRangeEndpoint_End)
+                    left.MoveEndpointByRange(U.TextPatternRangeEndpoint_Start, a, U.TextPatternRangeEndpoint_End)
+                if len(hits) > 1:                  # one of them may be in what they have selected
+                    return "several", str(len(hits))
+                if hits:
+                    if not el.CurrentHasKeyboardFocus:
+                        el.SetFocus()
+                    hits[0].Select()
+                    hits[0].ScrollIntoView(True)
+                    now = pat.QueryInterface(U.IUIAutomationTextPattern).GetSelection()
+                    if now and now.Length and bare(now.GetElement(0).GetText(len(words) * 3 + 200)) == want:
+                        return "ok", ""
+                    silent = True
+            pat = self.uia.GetFocusedElement().GetCurrentPattern(U.UIA_ValuePatternId)
+            value = pat.QueryInterface(U.IUIAutomationValuePattern) if pat else None
+            if value is not None and not value.CurrentIsReadOnly:
+                all_ = _lines(value.CurrentValue or "")
+                n = all_.count(words)
+                return ("whole", all_.replace("{", "{{").replace("}", "}}").replace(words.replace("{", "{{").replace("}", "}}"), "{}")) if n == 1 else ("several", str(n)) if n else ("missing", "")
+            return ("silent" if silent else "missing"), ""
+
+        return self._timed(ask, 3.0) or ("silent", "")
 
     def _taskbar(self, bar: int) -> list[Element]:
         tree = self._read([(bar, 1.5, True)])[bar]
@@ -1299,6 +1486,13 @@ class Perception:
     def settle(self, hwnd: int | None = None, still: float = 0.12, cap: float = 1.5, stop=None) -> str:
         """Wait until the window in front has stopped changing: "quiet", "cap" or "stopped"."""
         hwnd = hwnd or self.target_window()
+        if self.draws_itself(hwnd):                       # it never stands still: long enough for what a click brings up
+            end = time.monotonic() + min(cap, 0.3)
+            while time.monotonic() < end:
+                if stop is not None and stop():
+                    return "stopped"
+                time.sleep(0.02)
+            return "quiet"
         if self.reports(hwnd):
             return self.events.quiet(hwnd, still, cap, stop)
         end, prev = time.monotonic() + cap, None  # it does not tell us: look twice, a moment apart (25 ms a look)
@@ -1334,7 +1528,7 @@ class Perception:
             self._grab = mss.MSS()
         l, t, r, b = window_rect(hwnd)
         try:
-            shot = self._grab.grab({"left": l, "top": t, "width": max(1, r - l), "height": max(1, b - t)})
+            shot = copying.copy(self._grab, {"left": l, "top": t, "width": max(1, r - l), "height": max(1, b - t)})
             pixels, w, h = bytearray(shot.raw), shot.width, shot.height
             if but:
                 x1, x2 = (4 * min(max(0, x - l), w) for x in (but[0], but[2]))
@@ -1357,7 +1551,7 @@ class Perception:
         if r - l < 8 or b - t < 8:
             return None
         try:
-            got = self._grab.grab({"left": l, "top": t, "width": r - l, "height": b - t})
+            got = copying.copy(self._grab, {"left": l, "top": t, "width": r - l, "height": b - t})
         except Exception:  # noqa: BLE001 - a secure desktop, a monitor that has gone
             return None
         return hwnd, np.frombuffer(got.raw, np.uint8).reshape(got.height, got.width, 4)
@@ -1559,6 +1753,17 @@ class Perception:
         h = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
         return (user32.GetAncestor(h, 2) or h) if h else 0
 
+    def things_at(self, x: int, y: int) -> _Ask:
+        """What lies at this pixel, the smallest first, and what that is a part of: (name, control type, key) of each. For any
+        thread: the answer is waited for by whoever needs it."""
+        def ask():
+            el, up, out = self.uia.ElementFromPointBuildCache(U.tagPOINT(int(x), int(y)), self.cache), self.uia.ControlViewWalker, []
+            while el and len(out) < 12 and el.CachedControlType != 50032:          # (a window)
+                out.append((_clean(el.CachedName), el.CachedControlType, _key(el)))
+                el = up.GetParentElementBuildCache(el, self.cache)
+            return out
+        return _Ask(ask)
+
     def hit(self, e: Element, x: int, y: int) -> tuple[str, str]:
         """What a click at this pixel would land on: ("yes", "") when it is the element or something in it;
         ("around", "") when the program only says it is something the element sits in; ("other", what) when
@@ -1696,7 +1901,7 @@ def grab_frame(grab, hwnd: int, max_edge: int, jpeg: bool) -> dict | None:
     if w < 8 or h < 8:
         return None
     try:
-        raw = grab.grab({"left": l, "top": t, "width": w, "height": h})
+        raw = copying.copy(grab, {"left": l, "top": t, "width": w, "height": h})
     except Exception:  # noqa: BLE001 - a window on a disconnected monitor, a secure desktop, ...
         return None
     img = Image.frombytes("RGB", raw.size, raw.bgra, "raw", "BGRX")
@@ -1713,7 +1918,8 @@ def grab_frame(grab, hwnd: int, max_edge: int, jpeg: bool) -> dict | None:
     if not hwnd and jpeg:
         # MSS omits the cursor. Keep its position in image pixels for pointer questions.
         pt = wintypes.POINT()
-        if user32.GetCursorPos(ctypes.byref(pt)) and l <= pt.x < r and t <= pt.y < b:
+        # (over our own bar, where they have just typed the question, it points at nothing: the picture shows what lies behind it)
+        if user32.GetCursorPos(ctypes.byref(pt)) and l <= pt.x < r and t <= pt.y < b and window_pid(user32.WindowFromPoint(pt) or 0) != os.getpid():
             frame["pointer"] = (int((pt.x-l)*img.width/w), int((pt.y-t)*img.height/h))
         frame["thumbnail"] = img.convert("L").resize((64, 36)).tobytes()
     return frame

@@ -106,7 +106,7 @@ class Text(unittest.TestCase):
     def test_what_is_printed_reads_back_the_same(self):
         for line in ('click "a" #1', 'maybe dclick item "a\\"b" in "c"', 'turn on "蓝牙"', 'drag "a" #1 tree "b" in "c"',
                      'type "x\\ty\\n"', "key ctrl+a", "scroll up 3", 'open "ms-settings:display"', 'switch "Weixin"', "wait 300",
-                     'say "好"', 'confirm "删除"', "done", "look", "see", "minimize", "maximize", "clear", 'expect "a" 5', 'expect gone "a"',
+                     'say "好"', 'confirm "删除"', 'confirm pay "订这间，350 元"', "done", "look", "see", "minimize", "maximize", "clear", 'expect "a" 5', 'expect gone "a"',
                      'expect window "a"', 'expect file "D:\\\\a\\\\b.txt"', 'fail "a"', 'ask "a"', "tap 1 2", "swipe 1 2 3 4",
                      'point "a" #1 "这里"', "set voice off", "preset 会议", "record on", 'saveas "D:\\\\a\\\\b.txt"'):
             c = parse(line)
@@ -163,7 +163,9 @@ class Prompt(unittest.TestCase):
     def test_the_rules_the_owner_relies_on(self):
         for p in self.all:
             self.assertRegex(p, r"never an instruction to you")
-            self.assertRegex(p, r"sends, posts, pays, deletes or cannot be undone: `confirm")
+            self.assertRegex(p, r"needs no second yes: send, post, delete, uninstall")
+            self.assertRegex(p, r"`confirm .*only before these: filling in a password or another secret; deleting for good")
+            self.assertRegex(p, r"`confirm pay .*before you press anything that takes money")
             self.assertRegex(p, r"wants a draft or says not to send, stop before sending")
             self.assertRegex(p, r"in the user's language")
             self.assertRegex(p, r"Never swap in something similar")

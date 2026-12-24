@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from . import system
 
 CLICKS = ("click", "dclick", "rclick", "cclick", "sclick")     # cclick = with Ctrl held, sclick = with Shift held
-OPS = {*CLICKS, "turn", "type", "key", "scroll", "open", "switch", "wait", "say",
+OPS = {*CLICKS, "turn", "type", "replace", "key", "scroll", "open", "switch", "wait", "say",
        "confirm", "drag", "done", "look", "minimize", "maximize",
        # what must be true now, and the two ways to end without `done`
        "expect", "fail", "ask",
@@ -29,9 +29,9 @@ OPS = {*CLICKS, "turn", "type", "key", "scroll", "open", "switch", "wait", "say"
        # guide mode: show the user where something is instead of pressing it
        "point", "clear",
        # its own settings
-       "set", "preset", "record",
+       "set", "preset", "record", "self",
        # whole errands done in one go
-       "saveas"}
+       "saveas", "uninstall"}
 ENDS = ("done", "fail", "ask")         # nothing after one of these is run
 KINDS = {"button", "checkbox", "radio", "combo", "edit", "link", "menu", "tab", "item", "list", "row", "tree", "cell", "slider",
          "spinner", "text"}            # words that may stand before a name; what each one fits is up to targets.py
@@ -55,7 +55,8 @@ class Command:
     kind2: str = ""                # the same two for the drag destination
     within2: str = ""
     maybe: bool = False            # clicks only: do it if it shows up shortly, else carry on
-    mode: str = ""                 # turn: on | off; expect: seen | gone | window | file
+    look: str = ""                 # say, ask, fail: where, how large and for how long, as it was written: "at top right large for 20"
+    mode: str = ""                 # turn: on | off; expect: seen | gone | window | file; confirm: pay
 
     def __str__(self) -> str:
         if self.op in CLICKS:
@@ -72,14 +73,16 @@ class Command:
         if self.op == "drag":
             return f"drag {self.ref} {_ref(self.kind2, self.name2, self.target2, self.within2)}"
         if self.op in _TEXT_OPS:
-            return f"{self.op} {quote(self.text)}"
+            return f"{self.op} {self.mode + ' ' if self.mode else ''}{quote(self.text)}" + (f" at {self.ref}" if self.op in _WORDS and self.ref else "") + (f" {self.look}" if self.look else "")
+        if self.op == "replace":
+            return f"replace {quote(self.name)} {quote(self.text)}"
         if self.op == "key":
             return f"key {self.text}"
         if self.op in ("keys", "await", "folders"):      # written by skills.py, never by the model
             return f"{self.op} {quote(self.text)}"
         if self.op == "set":
             return "set " + self.text.replace("=", " ", 1)
-        if self.op in ("preset", "record"):
+        if self.op in ("preset", "record", "self"):
             return f"{self.op} {self.text}"
         if self.op == "scroll":
             return f"scroll {self.direction} {self.amount}"
@@ -171,7 +174,8 @@ def _take_text(s: str) -> str:
 
 
 _QUOTE = re.compile(r'(?<!\\)"')
-_OPENS = re.compile(r'^\s*(?:[-*•]\s+|\d+[.)]\s+|`+)?(?:type|say|confirm|ask|fail)\s+"([A-Za-z]:\\|\\\\)?', re.I)
+_PAY = re.compile(r"""(?:pay(?![a-z])|"pay"|'pay'|“pay”|「pay」)[\s:：]*""", re.I)        # confirm pay "…", however it is written
+_OPENS = re.compile(r'^\s*(?:[-*•]\s+|\d+[.)]\s+|`+)?(?:(?:type|replace|say|confirm|ask|fail)\s+|confirm\s+pay[\s:：]*)"([A-Za-z]:\\|\\\\)?', re.I)
 _SPELLINGS = {"del": "delete", "return": "enter", "control": "ctrl", "escape": "esc", "pgup": "pageup", "pgdn": "pagedown",
               "cmd": "win", "super": "win", "windows": "win", "menu": "apps"}
 _HELD = ("ctrl", "shift", "alt", "win")
@@ -187,7 +191,39 @@ def one_spelling(combo: str) -> str:
     return "+".join([*held, *(p for p in parts[:-1] if p not in _HELD), parts[-1]])
 
 
-_TEXT_OPS = ("type", "open", "switch", "say", "confirm", "saveas", "ask", "fail")
+_WORDS = ("say", "ask", "fail")
+# What it can do with itself
+SELF = ("mute", "hide", "type", "move", "aside", "again", "pin", "restart", "quit")
+_ROWS, _COLUMNS = {"top": 0.0, "upper": 0.0, "bottom": 1.0, "lower": 1.0, "middle": 0.5, "center": 0.5, "centre": 0.5}, {"left": 0.0, "right": 1.0}
+_PLACE = r"""(?:(?:the\s+)?(?:top|upper|bottom|lower|middle|center|centre|left|right)(?:[\s-]+(?:left|right|middle|center|centre))?|\d{1,3}\s*%\s*,?\s*\d{1,3}\s*%|orb|mouse)"""
+_HOW = re.compile(r"""(?P<text>".*(?<!\\)")(?=\s)(?:\s+at\s+(?:(?P<ref>(?:[A-Za-z]+\s+)?"(?:\\.|[^"\\])+"(?:\s*\#?\s*\d+)?(?:\s+in\s+"[^"]+")?|\#\d+)|(?P<place>"""
+                  + _PLACE + r""")))?(?P<rest>(?:\s+(?:small|large|huge|wide|narrow|pinned|for\s+\d+(?:\s*s(?:econds?)?)?))*)\s*$""", re.S | re.X | re.I)
+
+
+def place_on_screen(text: str) -> tuple[float, float] | None:
+    """"top right", "80% 20%" -> parts of the screen's width and height."""
+    if m := re.fullmatch(r"(\d{1,3})\s*%\s*,?\s*(\d{1,3})\s*%", text.strip()):
+        return min(int(m[1]), 100) / 100, min(int(m[2]), 100) / 100
+    words = re.split(r"[\s-]+", text.lower().removeprefix("the ").strip())
+    if not words or len(words) > 2 or not all(w in _ROWS or w in _COLUMNS for w in words):
+        return None
+    x = next((_COLUMNS[w] for w in words if w in _COLUMNS), 0.5)
+    return x, next((_ROWS[w] for w in words if w in _ROWS), 0.5)
+
+
+def shown(look: str) -> dict:
+    """What is written behind the words of a `say` -> how the box is to be."""
+    out: dict = {}
+    if m := re.match(r"at (.+?)(?= (?:small|large|huge|wide|narrow|pinned|for)\b|$)", look):
+        out["at"] = m[1] if m[1] in ("orb", "mouse") else place_on_screen(m[1])
+    for w in look.split():
+        out.update({"small": {"size": 0.8}, "large": {"size": 1.4}, "huge": {"size": 2.0}, "wide": {"shape": "wide"}, "narrow": {"shape": "narrow"}, "pinned": {"seconds": -1}}.get(w, {}))
+    if m := re.search(r"\bfor (\d+)", look):
+        out["seconds"] = min(max(int(m[1]), 1), 600)
+    return out
+
+
+_TEXT_OPS = ("type", "open", "switch", "say", "confirm", "saveas", "uninstall", "ask", "fail")
 
 
 def whole_commands(lines):
@@ -272,13 +308,27 @@ def parse(line: str) -> Command | None:
         secs = re.match(r"\s*(\d+)", tail)
         n = int(secs.group(1)) if secs else 0      # (`wait` counts in milliseconds: nobody means 500 seconds here)
         return Command(op, text=val, mode=m.group(1).lower() if m else "seen", amount=min(n if n >= 200 else n * 1000, 60000))
+    if op == "replace":                              # replace "words that stand there" "words in their place"
+        old, tail = _take_quoted(rest)
+        new, _ = _take_quoted(re.sub(r"^\s*(?:with|by|to|->)\s*", "", tail))
+        return Command(op, name=old, text=new) if old and new is not None else None
     if op in _TEXT_OPS:
-        return Command(op, text=_take_text(rest)) if rest else None
+        pay = _PAY.match(rest) if op == "confirm" else None        # what costs money, by whatever name
+        rest = rest[pay.end():] if pay else rest
+        if op in _WORDS and (m := _HOW.match(rest)):               # say "text" at TARGET large for 20
+            ref = (_take_ref(m["ref"])[0] if m["ref"] else None) or ("", "", None, "")
+            look = " ".join(" ".join(filter(None, (m["place"] and "at " + m["place"], m["rest"]))).lower().split())
+            return Command(op, text=_take_text(m["text"]), kind=ref[0], name=ref[1], target=ref[2], within=ref[3], look=look)
+        return Command(op, text=_take_text(rest), mode="pay" if pay else "") if rest else None
     if op == "key":
         return Command(op, text=rest.lower().replace(" ", "") if system.ONE_NAME else one_spelling(rest)) if rest else None
     if op == "set":                                  # set KEY VALUE   (also KEY=VALUE)
         m2 = re.match(r"^([A-Za-z_]+)\s*(?:=|\s)\s*(.+)$", rest)
         return Command(op, text=f"{m2.group(1).lower()}={m2.group(2).strip().strip(chr(34))}") if m2 else None
+    if op == "self":                                 # self hide | self move top right | ...
+        what = rest.lower().strip("\"'` .")
+        word, _, where = what.partition(" ")
+        return Command(op, text=what) if word in SELF and (place_on_screen(where.removeprefix("to ")) if word == "move" else not where) else None
     if op in ("preset", "record"):
         val, _ = _take_quoted(rest)
         return Command(op, text=(val if val is not None else rest).strip()) if rest else None

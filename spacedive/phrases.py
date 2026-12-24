@@ -71,6 +71,8 @@ def describe(c: Command, name: str = "") -> str:
         return "在画面上拖动"
     if op == "type":
         return f"输入「{clip(c.text, 12)}」"
+    if op == "replace":
+        return f"改成「{clip(c.text, 12)}」" if c.text.strip() else f"删掉「{clip(c.name, 12)}」"
     if op == "key":
         return key_name(c.text) if c.text in _SHORTCUT else f"按 {key_name(c.text)}"
     if op == "keys":
@@ -86,6 +88,8 @@ def describe(c: Command, name: str = "") -> str:
         if re.match(r"^[A-Za-z]:\\", t):
             return f"打开 {clip(t.rstrip(chr(92)).rsplit(chr(92), 1)[-1] or t, 16)}"
         return f"打开 {clip(_APP.get(t.lower(), t), 16)}"
+    if op == "uninstall":
+        return f"卸载 {clip(c.text, 16)}"
     if op == "switch":
         return f"切到 {clip(_APP.get(c.text.lower(), c.text), 16)}"
     if op == "scroll":

@@ -94,14 +94,17 @@ _add(_p + r"放大|zoom in", K("ctrl+plus"))
 _add(_p + r"缩小|zoom out", K("ctrl+minus"))
 _add(_p + r"(?:声音|音量)(?:大|高)(?:一?点)?|volume up|louder", K("volumeup"), K("volumeup"))
 _add(_p + r"(?:声音|音量)(?:小|低)(?:一?点)?|volume down|quieter", K("volumedown"), K("volumedown"))
-_add(_p + r"静音|mute", K("mute"))
+# (a bare "静音" is for its own ears: dialogue.MUTE)
+_NOISE = r"(?:这台|这个|那个)?(?:电脑|系统|声音|音量|视频|音乐|喇叭|扬声器|音响|播放器)"
+_add(_p + rf"(?:把|将)?{_NOISE}(?:的声音)?(?:也|先|给我|调成|调到|调|设成|设为|开)*(?:静音|取消静音)|(?:取消)?静音{_NOISE}|(?:把|将)?(?:电脑|系统)?(?:的)?声音关(?:掉|了|上)?|"
+          r"(?:un)?mute (?:the |my |this )?(?:computer|pc|system|sound|audio|volume|speakers?|video|music|laptop)", K("mute"))
 _add(_p + r"暂停(?:播放)?|播放|pause|play", K("playpause"))
 _add(_p + r"(?:清除|清掉|去掉|擦掉)(?:这些|所有)?(?:标注|标记|圈|圈圈|提示)|clear(?: the)?(?: annotations| drawings| marks)?",
      Command("clear"))
 
 _OPEN = re.compile(r"^(?:请|帮我|please\s+)?(?:打开|启动|运行|开一下|开|open|launch|start)\s*(.+)$", re.I)
 _SWITCH = re.compile(r"^(?:请|帮我|please\s+)?(?:切换到|切到|切回|回到|跳到|switch to|go to|focus)\s*(.+)$", re.I)
-_TYPE = re.compile(r"^(?:请|帮我|please\s+)?(?:输入|打字|键入|写上|写下|打上|type|write(?: down)?|enter text|dictate)\s*[:：]?\s*(.+)$", re.I | re.S)
+_TYPE = re.compile(r"^(?:请|帮我|please\s+)?(?:输入|打字|键入|写上|写下|打上|type|write(?: down)?|enter text|dictate)\s*[:：,，]?\s*(.+)$", re.I | re.S)
 _CLICK = re.compile(r"^(?:请|帮我|please\s+)?(?:点击|点一下|点开|点|单击|选择|选中|click(?: on)?|tap|select|choose)\s*(.+?)(?:按钮|这个按钮|button)?$", re.I)
 _DCLICK = re.compile(r"^(?:请|帮我|please\s+)?(?:双击|double[- ]?click(?: on)?)\s*(.+?)$", re.I)
 _RCLICK = re.compile(r"^(?:请|帮我|please\s+)?(?:右键(?:点击|单击)?|右击|right[- ]?click(?: on)?)\s*(.+?)$", re.I)
@@ -166,12 +169,30 @@ _COUNT = {c: i for i, c in enumerate("零一二三四五六七八九十")} | {"�
 _IN_QUOTES = re.compile(r"“([^“”]+)”|\"([^\"]+)\"|「([^「」]+)」|『([^『』]+)』")
 
 
+# "写上三号楼二单元，存到素材里面，叫地址": all of it was typed. Whether what follows a comma is more of the words ("把钥匙放前台") or an order
+# ("放桌面上") no list of words can tell: only a short thing said in one go is typed at once, the rest a model reads. Of 35 orders tacked on
+# without a comma, by somebody who had not seen the list below, nine got past it; none of them was as short as this
+_FURTHER = re.compile(r"[，,；;。！!？?\n]\s*\w|\.\s+\w")
+# the same without a comma, where the recogniser left it out: "写上你好保存到桌面", "输入收到发出去"
+_ORDER_TOO = re.compile(r"(?:保存|另存|存)(?:到|成|为|进|一下|盘)|(?:文件名|标题|名字)就?(?:叫|是|为|用)|(?:另起|换)一?[行页]|下一行|[写打]上|写下|输入|"
+                        r"\S(?:顺便|顺手|完了|完[以之]?后|好了|之后|以后|接着|然后|最后|[给帮]我|麻烦|直接|整个|全部|后面|下面|底下|前面)|"
+                        r"\S(?:发[给到]|打印|导出|翻译?成|复制|粘贴|加[个上]|删[掉了]|弄成|改成|变成|调[大小成]|放[到在进])|"
+                        r"\S(?:加粗|居中|标红|斜体|下划线|保存|存[了上]?|发送|发出去|发[了掉]|换行|回车|关掉|关闭)(?:一下|就行|吧|了)*$|"
+                        r"\S\s*\b(?:and|then)\s+(?:then |please )?(?:save|send|close|print|make|press|hit|call|put|add|bold|cent(?:er|re)|start|go)\b|"
+                        r"\b(?:save (?:it|this|that)|(?:send|print|email|close|copy) (?:it|this|that)|in bold|for me|please)\b", re.I)
+_SHORT = 8                        # characters of Chinese; a word of English counts for one and a half
+
+
+def _length(words: str) -> float:
+    return len(re.findall(r"[\u4e00-\u9fff]", words)) + 1.5 * len(re.findall(r"[a-z']+|\d+", words, re.I))
+
+
 def to_write(words: str) -> str | None:
     """What stands behind "写上": the very words, or None when it only says what they are about."""
     m = _IN_QUOTES.fullmatch(words)
     if m:
         return next(g for g in m.groups() if g)
-    if _THEN_DO.search(words) or _NOT_WORDS.search(words) or _DESCRIBED.match(words):
+    if _FURTHER.search(words) or _ORDER_TOO.search(words) or _length(words) > _SHORT or _THEN_DO.search(words) or _NOT_WORDS.search(words) or _DESCRIBED.match(words):
         return None
     m = _COUNTED.fullmatch(words)
     if m and m.group(1) in ("这", "那"):
@@ -188,7 +209,15 @@ _LONE_STOP = re.compile(r"^([^，。！？；、,.!?;\n]+)[。.]$")
 _OFFICE_JOIN = re.compile(r"(打开|启动)\s*(excel|word|powerpoint|ppt)\s*[,，]\s*(新建|创建|建)", re.I)
 _OFFICE_NEW = re.compile(r"^(?:打开|启动|开)\s*(excel|word|powerpoint|ppt)\s*(?:并|然后|再)?\s*(?:新建|创建|建|开)(?:一个|一份|个)?(?:新的?)?(?:空白)?(?:的)?"
                          r"(?:工作簿|工作表|表格|文档|演示文稿|幻灯片|ppt|文件)?$", re.I)
+# the same as people say it: "空白的 Excel 表来一张", "给我来个新的 Word 文档", "a blank Word document"
+_OFFICE_WANTED = re.compile(r"^(?:你|请|麻烦|帮我|给我|先|再)*(?:(?P<make>新建|创建|建|打开|开|来|弄|搞|整|我?想?要)(?:上|出)?)?\s*(?:一)?(?:张|个|份)?\s*(?P<new>(?:全?新|空白?)的?)?\s*(?P<app>excel|word|powerpoint|ppt)\s*"
+                            r"(?P<what>表格?|工作簿|工作表|文档|演示文稿|幻灯片|文件)?\s*(?P<end>(?:给我)?(?:来|开|建|弄|搞|整|要)(?:上|出)?(?:一)?(?:张|个|份))?(?:吧|呗|啊)?$|"
+                            r"^(?:please\s+)?(?:(?:open|create|start|make|give me|get me)\s+)?(?:me\s+)?(?:a|an)\s+(?:new|blank|empty|new blank|new empty)\s+(?P<en>excel|word|powerpoint)\s*(?:document|workbook|spreadsheet|sheet|presentation|file)?$", re.I)
 _SAVE_AS = re.compile(r"^(?:把(?:它|这个文件|这个文档|文档|表格|这个表格?)?)?(?:另存为|另存到|保存到|保存为|保存成|存到|存成|存为)\s*[\"'“「]?(" + (r"[A-Za-z]:[\\/]" if system.SETTINGS is None else system.PATH) + r".+?)[\"'”」]?$")
+
+
+_UNINSTALL = re.compile(r"^(?:你|就|先|那个|这个)*(?:(?P<to>请|麻烦|帮我|给我|把|将|我(?:想|要))(?:你|请|麻烦|帮我|给我|把|将|那个|这个|就|先)*)?(?P<name>[^，,。]{2,30}?)(?:这个|那个)?(?:软件|程序|应用)?(?:给我?|都|直接)*(?:卸载|卸)(?:了|掉|一下|卸载)*(?:吧|啊|呗)?$|"
+                        r"^(?:你|请|麻烦|帮我|给我|就|先|直接)*卸载(?:一下|掉)?(?P<it>[^，,。]{2,30}?)(?:这个|那个)?(?:软件|程序|应用)?(?:吧|啊|呗)?$|^(?:please\s+)?uninstall\s+(?P<en>.{2,40}?)(?:\s+please)?$", re.I)
 
 
 class FastPath:
@@ -199,10 +228,13 @@ class FastPath:
                  valid_combo: Callable[[str], bool], front: Callable[[], Front] | None = None,
                  path_exists: Callable[[str], bool] = os.path.isdir,
                  find_item: Callable[[str], int | None] = lambda name: None,
-                 settings: Callable[[], object] | None = None, closing: Callable[[str], str] = lambda name: "") -> None:
+                 settings: Callable[[], object] | None = None, closing: Callable[[str], str] = lambda name: "",
+                 program: Callable[[str], str] = lambda name: "", item_name: Callable[[int], str] = lambda item: "",
+                 torn: Callable[[str], bool] = lambda clause: False) -> None:
         self.closing = closing
+        self.program = program                     # the full name of an installed program, if exactly one is called so
         self.settings = settings
-        self.find_item = find_item
+        self.find_item, self.item_name, self.torn = find_item, item_name, torn
         self.find_element = find_element
         self.is_app = is_app
         self.is_window = is_window
@@ -228,7 +260,7 @@ class FastPath:
         if head:
             first = head.group(1).strip(_TRIM)
             m = _OPEN.match(first)
-            if _OFFICE_NEW.match(first) or (m and self.is_app(m.group(1).strip(_TRIM))):
+            if self._office_wanted(first) or (m and self.is_app(m.group(1).strip(_TRIM))) or self._to_uninstall(first):
                 clauses = [first] + split_clauses(head.group(2))
         if clauses is None:
             clauses = split_clauses(text)
@@ -238,7 +270,7 @@ class FastPath:
             head = re.match(r"^\s*([^，,；;。]+?)\s*[，,；;。]\s*(.+)$", clause, re.S)
             first = head.group(1).strip(_TRIM) if head else ""
             m = _OPEN.match(first) if first else None
-            if first and (_OFFICE_NEW.match(first) or (m and self.is_app(m.group(1).strip(_TRIM)))):
+            if first and (self._office_wanted(first) or (m and self.is_app(m.group(1).strip(_TRIM))) or self._to_uninstall(first)):
                 spread += [first, head.group(2)]
             else:
                 spread.append(clause)
@@ -249,6 +281,10 @@ class FastPath:
         done: list[str] = []
         front = self.front()
         for i, clause in enumerate(clauses):
+            name = self._to_uninstall(clause)
+            if name:                               # its uninstaller comes up at once, and the model goes through with it
+                return ([*cmds, Command("uninstall", text=name)], [*done, clause],
+                        "，然后".join([f"go through with it in the uninstaller of {name}, which is in front now", *clauses[i + 1:]]))
             got = self._one(clause, first=(i == 0), front=front)
             if got is None:
                 break
@@ -266,6 +302,24 @@ class FastPath:
                 elif c.op == "switch" or (c.op == "key" and c.text in ("alt+tab", "alt+f4", "win+d")):
                     front = Front()
         return cmds, done, "，然后".join(clauses[len(done):])
+
+    @staticmethod
+    def _office_wanted(s: str, front: Front | None = None) -> str:
+        """The program of Office a new document is wanted in, or ""."""
+        m = _OFFICE_NEW.match(s)
+        app = m.group(1) if m else ""
+        m = None if app else _OFFICE_WANTED.match(s)
+        if m and (m.group("en") or (m.group("make") or m.group("end")) and (m.group("new") or m.group("make") not in ("打开", "开", "要", "我要", "想要", "我想要", None) or m.group("end"))):
+            in_folder = front is not None and front.process.lower() == "explorer.exe" and front.cls == "CabinetWClass"
+            if not (in_folder and m.group("make") in ("新建", "创建", "建")):        # (there it may be to be a file in that folder)
+                app = m.group("en") or m.group("app")
+        return {"ppt": "powerpoint"}.get(app.lower(), app.lower())
+
+    def _to_uninstall(self, clause: str) -> str:
+        m = _UNINSTALL.match(clause.strip(_TRIM))
+        if not m or m.group("name") and not m.group("to") and re.search(r"了$", clause.strip(_TRIM)):      # "微信卸载了" tells, it does not order
+            return ""
+        return self.program((m.group("name") or m.group("it") or m.group("en")).strip(_TRIM))
 
     def starts(self, clause: str) -> bool:
         """Is this step to open or go to a program? Told by the name alone, without a look at the screen: it is asked while
@@ -285,15 +339,16 @@ class FastPath:
         for pat, cmds in SIMPLE:
             if pat.match(s):
                 return [Command(**vars(c)) for c in cmds]
+        if first and self.torn(s):
+            return None
         if self.settings is not None:              # about its own settings: no screen and no model needed
             got = selfset.parse(s, self.settings())
             if got and not first and any(c.text.startswith("text_scale") for c in got):
                 return None                        # "打开 Word，把字体改大一点" is about the letters in there
             if got is not None:
                 return got
-        m = _OFFICE_NEW.match(s)
-        if m:
-            app = {"ppt": "powerpoint"}.get(m.group(1).lower(), m.group(1).lower())
+        app = self._office_wanted(s, front or self.front())
+        if app:
             if self.is_window(app):                # already running: a new document next to what is open
                 return [Command("switch", text=app), Command("key", text="ctrl+n"), Command("blank")]
             # freshly started Office shows its start screen; Esc there gives a blank document
@@ -303,7 +358,7 @@ class FastPath:
             return [Command("saveas", text=m.group(1).strip().strip("\"'“”「」"))]
         front = front or self.front()
         for skill in (lambda: skills.arithmetic(s, front), lambda: skills.new_folder(s, front, self.path_exists),
-                      lambda: skills.files(s, front, self.find_item) if first else None,
+                      lambda: skills.files(s, front, self.find_item, self.item_name) if first else None,
                       lambda: skills.rename(s, front), lambda: skills.window(s), lambda: skills.settings(s)):
             got = skill()
             if got is not None:
@@ -354,7 +409,7 @@ class FastPath:
                 return [Command("open", text=name)]
             return None
         m = _SEARCH.match(s)
-        if m and self.foreground_process().lower().removesuffix(".exe") in BROWSERS:
+        if m and not _FURTHER.search(m.group(1)) and self.foreground_process().lower().removesuffix(".exe") in BROWSERS:
             return [Command("key", text="ctrl+l"), Command("type", text=m.group(1).strip()), Command("key", text="enter")]
         for pat, op in ((_DCLICK, "dclick"), (_RCLICK, "rclick"), (_CLICK, "click")):
             m = pat.match(s)

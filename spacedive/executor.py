@@ -10,18 +10,19 @@ import os
 import re
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, replace
 from typing import Callable, Sequence
 
-from . import effects, folders, skills, system, targets
+from . import effects, folders, limits, programs, savebox, second, seeing, skills, system, targets
 from . import perception as P
-from .actions import DIRECT, Input, Launcher, parse_combo
-from .commands import CLICKS, ENDS, Command
+from .actions import DIRECT, Input, Launcher, parse_combo, person
+from .commands import CLICKS, ENDS, Command, quote, shown
 from .config import Config
 from .fastpath import BROWSERS
 from .phrases import describe
-from .rollback import CHAT_APPS, MAIL_APPS, SHEETS, is_search_box, undoable
+from .pointing import Pointed, bare, lies, rival
+from .rollback import CHAT_APPS, MAIL_APPS, SHEETS, cuts_first, is_search_box, more_than_names, undoable
 from .system import user32
 
 
@@ -30,6 +31,7 @@ RISKY = re.compile(
     r"\b(send|post|publish|submit|delete|remove|erase|uninstall|format|pay|buy|purchase|order|transfer|"
     r"empty|discard|sign out|log out)\b" + (f"|{system.RISKS}" if system.RISKS else ""), re.I)
 _SEND = re.compile(r"发送|发布|提交|确认回复|\b(?:send|submit|publish|post)\b",re.I)
+_UNSENT = re.compile(r"(?:不|别|未|无需|没有?)(?:要|会|再|用|急着|直接|点[击开]?)*(?:发送|发布|提交)|\b(?:not|never|without|don.t|won.t)\s+(?:be\s+)?(?:send|submit|publish|post)\w*", re.I)
 _SEND_KEYS = ("enter", "ctrl+enter", "alt+s", *system.SENDS_ANYWHERE)
 _ERASING = re.compile(r"删|清|移除|抹|扔|丢|倒|卸载|永久|格式化|delete|remove|erase|empty|discard|trash|uninstall|format", re.I)
 _EMPTIES = ("清倒废纸篓", "倾倒废纸篓", "清空废纸篓", "empty trash", "empty bin")         # the same question by the key and by the button
@@ -49,8 +51,17 @@ _PUSHES = (50000, 50031, 50005)           # a button, one in two parts, a link: 
 _CHAT_SITE = re.compile(r"WhatsApp|Telegram|Discord|Slack|Messenger|Instagram|Microsoft Teams|LinkedIn|微信|企业微信|\bQQ\b|飞书|钉钉|私信|聊天|"
                         r"\bchats?\b|direct message", re.I)
 _SAVING = re.compile(r"^key (?:ctrl\+(?:shift\+)?s|f12)$|^saveas\b|保存|另存|导出|\b(?:save|export)\b", re.I)
+_BUSY = re.compile(r"^(?:正在)?(?:发布|导出|保存|另存)\S{0,4}(?:\.\.\.|…)|正在(?:发布|导出|保存|另存)|\b(?:publishing|exporting|saving)\b", re.I)
 _CHOICE = re.compile(r"[是否好]|确定|取消|跳过|重试|替换.*|覆盖|不保存|ok|yes|no|cancel|skip|retry|replace.*|overwrite|dontsave")
 _LIST_THINGS = (50007, 50024, 50019)      # a row, a tree item, a tab: Enter opens it
+_SLIDE = re.compile(r"Slide|幻灯片|投影片")
+_DELETES = re.compile(r"(?:删除|delete)(?:\s*\(?&?[a-z]\)?)?", re.I)
+# Typed into a console, where there is no bin: at the start of the line or after another command. ("git rm" and "docker rm" are none)
+_ERASES_LINE = re.compile(r"(?:^|&&|\|\|?|;|\bcmd(?:\.exe)?\s+/c|\bxargs(?:\s+-\S+)*|[({])\s*(?:sudo\s+)?(?:(?:rm|del|erase|rmdir|rd|remove-item|ri|shred|clear-content|clear-recyclebin|truncate|dd|mkfs\S*)(?:\s+\S|\s*$)|format\s+[a-z]:|"
+                          r"find\s[^|;]*\s-delete\b|git\s+(?:clean\b|reset\s+--hard\b|checkout\s+(?:\S+\s+)?--\s|restore\b(?!\s+--staged\b)))", re.I | re.M)
+_PRESSED = ("button", "link", "item", "menu", "tab", "check", "radio", "checkbox", "switch", "combo")
+_NAMES_ONLY = ("item", "row", "tree", "tab", "link", "text")
+_A_FILE = re.compile(r"^[^\\/:*?\"<>|\n]{1,120}\.(?:docx?|xlsx?|pptx?|csv|pdf|txt|md|rtf|png|jpe?g|gif|bmp|heic|webp|zip|rar|7z|mp[34]|mov|m4a|wav|flac|mkv|html?|py|js|ts|json|psd|ai|exe|msi|dmg|lnk|epub)$", re.I)
 _BIN = re.compile(r"回收站|垃圾桶|废纸篓|recycle bin|trash", re.I)
 # Keys that move about or edit where the keyboard is: after them it is still in the same box
 _STAYS = re.compile(r"(?:(?:ctrl|shift|ctrl\+shift)\+)?(?:home|end|left|right|up|down|pageup|pagedown|backspace|delete)|ctrl\+[acsvxyz]")
@@ -84,12 +95,18 @@ _URL = re.compile(r"(?:https?://)?[\w-]+(?:\.[\w-]+)+(?::\d+)?/\S*")
 _is_address = lambda e: e.kind in ("edit", "combo") and bool(_ADDRESS.search(e.name)) or bool(_URL.fullmatch(e.name))  # noqa: E731    (a tab is called that while it loads)
 _BLANKS = {"Excel": ("空白工作簿", "Blank workbook"), "Word": ("空白文档", "Blank document"),
            "PowerPoint": ("空白演示文稿", "Blank Presentation")}
+_BLANK_NAMES = {targets.norm(way + n) for names in _BLANKS.values() for n in names for way in ("", "New ", "新建")}
 _OFFICE = re.compile(r" - (?:Excel|Word|PowerPoint)(?:\s*[(（].*)?$")
 UNNAMED = "the document still has no name, and nothing shows that it was saved"
 _NEW_DOC = re.compile(r"(?:Book|Document|Presentation|工作簿|文档|演示文稿)\s?\d+\s+(?![\w.\s])", re.I)      # not "Book 2 Notes.docx - Word"
-_CHANGES = {*CLICKS, "turn", "drag", "tap", "dtap", "rtap", "swipe", "type", "key", "keys", "scroll", "saveas", "folders", "minimize", "maximize"}
+_MOUSE = {*CLICKS, "turn", "drag", *_BY_PLACE, "scroll"}
+_CHANGES = {*CLICKS, "turn", "drag", "tap", "dtap", "rtap", "swipe", "type", "replace", "key", "keys", "scroll", "saveas", "uninstall", "folders", "minimize", "maximize"}
 _SETTLES = {"open", "switch", "blank"}          # these wait for the window themselves
-_WHY = {"gone": "stale", "renamed": "stale", "hidden": "stale", "covered": "stale", "silent": "unknown", "unreadable": "unknown",
+_LET_GO_OF_IT = re.compile(r"\besc|(?:取消|放弃|退出)(?:当前|这个|这次)?(?:输入|编辑|填写|修改)|^(?:取消|放弃)(?:吧|掉|了)?$|别写|不写了|(?:写|输入?|填)的(?:这个|内容|字)?不要了|\bcancel (?:it|this|typing|(?:the )?(?:edit|input|entry))", re.I)
+_AS_TYPED = str.maketrans("“”„‘’‚\u00a0", "\"\"\"''' ")       # Word puts its own quotes for what was typed
+_UNHEARD = ("The user has said something more since you planned this; it stands in this message. This step was not carried out. If what they said changes it "
+            "or belongs before it, do that first, then this step; what they want done afterwards comes after it.")
+_WHY = {"gone": "stale", "renamed": "stale", "hidden": "stale", "covered": "stale", "theirs": "stale", "silent": "unknown", "unreadable": "unknown",
         "cut": "failed"}                        # what stood in the way of an action (Effect.why), as a status
 # keys a person might press; mouse buttons included, our own injections are filtered by time
 _WATCH = [0x01, 0x02, 0x04] + list(range(0x08, 0x5E)) + list(range(0x60, 0x88)) + list(range(0xBA, 0xE0))
@@ -171,6 +188,14 @@ class Control:
             return self.in_pause
 
 
+def _called(names: list[str], count: int) -> str:
+    """Files, for a question about them. (Their number is there before their names: of three there may be one name only.)"""
+    return "、".join(f"「{n[:24]}」" for n in names[:3]) + (f"等 {count} 个" if count > len(names[:3]) else "") if names else f"选中的 {count} 个文件" if count else ""
+
+
+_THEIR_KEYS = re.compile(r"\balt\b|\balt(?=\s*\+|[a-z]\b)|截.{0,3}[图屏]|快捷键|热键|录屏|screenshot|screen shot|shortcut|hotkey", re.I)
+
+
 class Executor:
     def __init__(self, cfg: Config, emit: Callable[[dict], None], per: P.Perception | None, inp: Input,
                  launcher: Launcher, control: Control) -> None:
@@ -180,13 +205,19 @@ class Executor:
         self.input = inp
         self.launcher = launcher
         self.control = control
+        self.pointing: list[Pointed] = []         # what the mouse was on at each "this" of the task
+        self.ours: deque[str] = deque(maxlen=60)  # the names of what the last request made or used: when one of them is selected, it was not the person
+        self.lay: tuple[int, int] | None = None   # where their mouse was when we had last done something
         self.snap: P.Snapshot | None = None       # the latest look; the agent may put a lighter one in its place
         self._seen: P.Snapshot | None = None       # the latest one that was taken here, until something is done
         self.view: dict | None = None      # geometry of the last picture shown to the model
         self.pictured: tuple[int, tuple, dict] | None = None      # the window in front in it, where that was, and the same geometry
         self.last_at: list[int] | None = None      # the spot on screen it acted on last
+        self._last_on: tuple = (0, None)           # in this task: the window it last wrote or clicked in, and what there: a control, or "field", what has the keyboard
         self._renaming = False             # F2 was pressed on a file: what is typed next is its new name
         self._all = 0                      # the window in which Ctrl+A was pressed, and nothing after it
+        self.unheard: Callable[[], bool] = lambda: False       # have they said something that the plan being carried out does not know of?
+        self.second: Callable | None = None        # looks at what is about to go where the rules are not sure of the words, see second.py
         self.apply_speed()
         self._at_hold: tuple | None = None         # where the keyboard was when somebody said "wait" while a model was writing
         self.begin()
@@ -196,12 +227,24 @@ class Executor:
         self.input.chunk = 1 if self.cfg.action_speed == "deliberate" else 24
 
     # ------------------------------------------------------------------ one task
-    def begin(self, guide_only: bool = False, draft_only: bool = False, risk: str = "") -> None:
-        """A new task. `risk` is the word in the request that makes a blind click or Enter worth a question."""
-        self.guide_only, self.draft_only, self.risk = guide_only, draft_only, risk
+    def begin(self, guide_only: bool = False, draft_only: bool = False, risk: str = "", words: str = "") -> None:
+        """A new task. `risk` is the word in the request that tells what a blind click or Enter does; `words` is all they asked for."""
+        self.guide_only, self.draft_only, self.risk, self.words = guide_only, draft_only, risk, words
+        self.input.meant = bool(_THEIR_KEYS.search(words))
+        self._first = True                 # nothing was changed yet
+        self._last_on = 0, None
+        self.yeses: list[str] = []         # what they were asked in this task and said yes to
+        self._ready: tuple[str, str] | None = None         # the payment they have agreed to, and nothing was pressed since
+        self._for_now: list[str] = []      # and of those, the payments that are not known for one by their words: these hold for one reply
+        self.talk: list[str] = []          # what was said for this task and what they were asked, for that look
+        self._looks: dict[tuple, bool] = {}        # what came of it, for the same thing once more
+        self.doubted = ""                  # the last thing that look did not find to be what they ordered
+        self._row = (0, "")                # the window and the thing in a list that was used last: what a menu's "Uninstall" is about
         self._renaming, self._all = False, 0
         self.journal: list[tuple[str, str, str]] = []      # commands that changed something: (op, text or name, program)
+        self.again = 0                            # steps that Undo knows of beside those
         self.places: list[int] = []        # the windows in which Undo would find something of it
+        self.was: dict[tuple[int, str, str], str] = {}     # what stood in the cells of Excel it wrote in: by window, sheet and cell
         self.caret: tuple[int, str | None] = (0, None)     # the document it wrote in first, and what stood before the caret then
         self._returned = 0                 # the window that was gone back to, and just looked at
         self.clock = {"model": 0.0, "exec": 0.0, "settle": 0.0, "snap": 0.0}   # where its time went; the planner adds its own
@@ -228,6 +271,7 @@ class Executor:
         self._granted = self._covered = None       # a yes just given, for the question that the program puts after it: (what its button may be called, that window)
         self._doing = ("", "", 0)                  # the command that is being carried out, and the window that was in front then
         self._mine: set[int] = set()               # the windows this task was in
+        self._theirs: set[int] = system.there_now()          # all that was open when it began, and what they opened in between: never written anew (`_were` is, at each look)
         self.excused = 0.0                         # what the person pressed up to then was forgiven: they told us to go on
         self.invited = False                       # and that was said in the window that is in front
         self.new_batch()
@@ -235,8 +279,10 @@ class Executor:
 
     def new_batch(self) -> None:
         """A new reply, written with the present screen in view: what the last one led up to is over."""
-        self.approved = self.dirty = False
+        self.approved = self.dirty = self.scrolled = False       # (scrolled: a tap was refused because they have)
         self._agreed = ("", "")            # what they said yes to: the question, and the control it was about
+        self.yeses = [y for y in self.yeses if y not in self._for_now]
+        self._for_now = []
         self._prev_op = ""                 # the command before this one in the same reply
         self.doubt = ""                    # a paste that showed nothing: `done` needs more than that
         self.base: P.Snapshot | None = None        # the look it was written on; see _planned_on
@@ -267,15 +313,15 @@ class Executor:
         """What the window lists now, to compare with when this task has to be taken back."""
         return self._blob(self.snap), self._items(self.snap), self.snap.process.lower() if self.snap else ""
 
-    def return_to(self, hwnd: int) -> bool:
+    def return_to(self, hwnd: int, theirs: bool = False) -> bool:
         """Back to the window an earlier task was done in. False when it is not to be had: then nothing may be pressed,
-        because Undo would take back somebody's work in another one."""
+        because Undo would take back somebody's work in another one. `theirs`: they have been at work there themselves since."""
         t0 = time.perf_counter()
         there = bool(hwnd) and bool(user32.IsWindow(hwnd)) and P.window_pid(hwnd) != self.per.self_pid and self._front(hwnd)
         if there:
             self.input.focus_document(hwnd)
             self.settle(0.6)
-            if P.window_class(hwnd) in _FOLDERS and self.per.focused_type() == effects.EDIT and not is_search_box(self.per.focused_name()):
+            if not theirs and P.window_class(hwnd) in _FOLDERS and self.per.focused_type() == effects.EDIT and not is_search_box(self.per.focused_name()):
                 self.input.combo("esc")            # a name box left open by a task that was stopped: it would take the Ctrl+Z for itself
                 self.settle(0.6)
             self.look()
@@ -298,8 +344,9 @@ class Executor:
         None when the commands do not tell, then it goes on until what was typed is gone from where it was typed (the same
         words may stand elsewhere, in a list of searches say) and the window lists no more items (slides, rows) than before.
         A document that lists no text is asked what stands before the caret instead: the same as before the task.
-        "done", "unclear" (pressed, but nothing shows that it worked), "stopped", or "" when it takes a model to judge:
-        nothing was pressed then. `h["pressed"]` is how often it was when somebody stopped it: next time that is not done again."""
+        "done", "unclear" (pressed, but nothing shows that it worked), "stopped", or "" when it takes a model to judge: when nothing
+        was pressed, or they did something themselves meanwhile (`h["mixed"]`). `h["pressed"]` is how often it was then: that is not done again."""
+        since, went = time.monotonic(), True
         pre_blob, pre_items, pre_proc = h.get("pre") or ("", 0, "")
         # one character stands in many words: it has to be there by itself
         among = lambda t, s: t in s if len(t) > 1 else re.search(rf"(?<!\w){re.escape(t)}(?!\w)", s) is not None  # noqa: E731
@@ -321,6 +368,8 @@ class Executor:
                 return "unclear"
         if (times is None or tokens) and not holds:        # what it wrote is nowhere to be seen: Undo might take back something else
             return self._undo_writing(h, tokens, hwnd)
+        if times is None and more_than_names(h.get("journal") or []):
+            return ""                              # one was deleted, one renamed: the old name was back after one Undo, and it said that all was
         rows = pre_items if first.process and first.process.lower() == pre_proc else 1 << 30
 
         def gone(snap: P.Snapshot) -> bool:
@@ -336,8 +385,8 @@ class Executor:
         # The disk is asked where it can be: the window may be late, and what looks lost then is pressed once more and takes
         # back something the person did before.
         names = lambda snap: folders.names(at) if at else sorted(e.name for e in snap.elements if e.kind == "item" and not e.zone)  # noqa: E731
-        before = names(snap) if folder else None
-        while n < (25 if times is None else times + lost) and idle < 2 and self._undo_once(n + 1, hwnd, still=not folder):
+        before = had = names(snap) if folder else None
+        while n < (25 if times is None else times + lost) and idle < 2 and (went := self._undo_once(n + 1, hwnd, since, still=not folder)):
             n += 1
             if times is None:                      # else one look at the end is enough
                 was, snap = snap, self.look()
@@ -362,15 +411,23 @@ class Executor:
                 self._sleep(0.4)
                 snap = self.look()
         self.emit({"type": "log", "text": f"rollback: {n} undo"})
-        if self._ended():
-            h["pressed"], h["held"] = pressed + n, bool(holds)
-            return "stopped"
+        if self._ended() or went is None:
+            h["pressed"], h["held"], h["mixed"] = pressed + n, bool(holds), went is None
+            return "stopped" if self._ended() else ""
+        if at and n:                               # (all of the eight folders were gone, the window still showed them, and they were asked to look for themselves)
+            mine = [t for t in tokens if any(among(t, name) for name in had or ())]
+            back = (lambda now: not any(among(t, name) for t in mine for name in now)) if mine else (lambda now: n == times and now != had)
+            if self._until(lambda: (now := names(snap)) is not None and back(now), 1.5):
+                return "done"
         shown = not (snap.partial or snap.stale) and bool(targets.diff(first, snap))
         return "done" if (gone(snap) if holds else n == times and shown) else "unclear"
 
-    def _undo_once(self, n: int, hwnd: int, still: bool = True) -> bool:
+    def _undo_once(self, n: int, hwnd: int, since: float, still: bool = True) -> bool | None:
+        """None: `since` this began they have clicked or typed there themselves, and the next Undo would be of that. ("Wait" and "go on" are nothing.)"""
         out = self._interrupted()
-        if out and out.status != "stale" or self._front_window() != hwnd:
+        if not self._ended() and system.pressed_since(since) and system.pressed_since(since, [hwnd]):
+            return None
+        if out and out.status != "stale" or not (self._front(hwnd) if out else self._front_window() == hwnd):       # (they said "go on" from a chat)
             return False
         self.emit({"type": "action", "text": "key ctrl+z", "label": f"撤销 {n}", "progress": "", "at": self.window_top()})
         self._acting()
@@ -384,22 +441,36 @@ class Executor:
         """The same in a document that tells what stands before the caret (Word lists its pages, but not what is on them).
         The caret has to be where the task left it, right behind what it typed last."""
         where, before = h.get("caret") or (0, None)
+        if cuts_first(h["journal"]):
+            return ""                              # the words were gone after one Undo, and what they had replaced was not back
         writing = [(op, what) for op, what, _ in h["journal"] if op == "type" or op == "key" and what == "enter"]
-        now = self.per.text_before_caret(_CARET) if where == hwnd and before is not None and tokens else None
-        if now is not None and now == before and h.get("pressed"):
+        written = "".join(what if op == "type" else "\n" for op, what in writing)
+        plain = lambda s: re.sub(r"\r\n?", "\n", s).translate(_AS_TYPED).replace("...", "…")  # noqa: E731
+        written = plain(written)
+        near = lambda: self.per.text_before_caret(2 * (_CARET + len(written)))  # noqa: E731  (twice: a line may end in two characters)
+        now = near() if where == hwnd and before is not None and tokens else None
+        # Where the task went to another place before it wrote (the end of the document), the caret does not come back to where it was before: then
+        # it is over when what stands before what was written is all there is. Once more would take back what they have written there themselves
+        rest = plain(now)[:-len(written)] if now and written and plain(now).endswith(written) else None
+        back = lambda s: s is not None and (s[-_CARET:] == before or rest is not None and plain(s)[-_CARET:] == rest[-_CARET:])  # noqa: E731
+        if back(now) and h.get("pressed"):
             return "done"                          # they stopped it when it was through already
-        if not now or not now.rstrip().endswith(tokens[-1][-20:]) or now == before:
+        if not now or not now.rstrip().endswith(tokens[-1][-20:]) or back(now):
             return ""
-        n = 0
-        while now != before and n < len(writing) + 2 and self._undo_once(n + 1, hwnd):      # (a correction made by Word itself is a step too)
+        n, since, went = 0, time.monotonic(), True
+        # (Word had corrected something in it, and what stood there before was not seen: it is over when its first words are gone, for the next step would be theirs)
+        seen = rest is not None or bool(before and before.strip()) and plain(before)[-20:] in plain(now or "")
+        there = lambda s: seen or s is None or plain(tokens[0])[:12].casefold() in plain(s)[-len(written) - 30:].casefold()  # noqa: E731
+        known = there(now)
+        while not back(now) and n < len(writing) + 2 * known and (not n or there(now) or not known) and (went := self._undo_once(n + 1, hwnd, since)):      # (a correction made by Word itself is a step too)
             n += 1
-            now = self.per.text_before_caret(_CARET)
+            now = near()
         self.emit({"type": "log", "text": f"rollback: {n} undo, by the caret"})
         self.dirty = True
-        if self._ended():
-            h["pressed"] = h.get("pressed", 0) + n
-            return "stopped"
-        return "done" if now == before else "unclear"
+        if self._ended() or went is None:
+            h["pressed"], h["mixed"] = h.get("pressed", 0) + n, went is None
+            return "stopped" if self._ended() else ""
+        return "done" if back(now) else "unclear"
 
     # ------------------------------------------------------------------ finding things
     def windows(self) -> list[P.WindowInfo]:
@@ -423,11 +494,35 @@ class Executor:
         if not q:
             return None
         rows = [e for e in self.snap.elements if not e.zone and e.kind in ("item", "row")]
+        if q in skills.POINTED:
+            p, e = self._pointed(q)
+            sure = e in rows and "[selected]" not in e.state and rival(p, e, self.snap, self.ours) is None
+            return e.id if sure else None          # (what is selected: a key does it)
         exact = [e for e in rows if e.name.casefold() == q]
         if len(exact) == 1:
             return exact[0].id
         stems = [e for e in rows if e.name.casefold().rsplit(".", 1)[0] == q]
         return stems[0].id if len(stems) == 1 and not exact else None
+
+    def _pointed(self, word: str) -> tuple[Pointed | None, P.Element | None]:
+        """What they pointed at when they said that."""
+        points = [p for p in self.pointing if p.word == word] or (self.pointing if len({p.at for p in self.pointing}) == 1 else [])
+        one = points[0] if points and len({p.at for p in points}) == 1 else None
+        return one, one.find(self.snap) if one else None
+
+    def torn(self, clause: str) -> bool:
+        """The mouse is on one file and another is selected: "this" can be either."""
+        for p in self.pointing if self.snap else ():
+            e = p.find(self.snap) if p.word in clause else None
+            other = rival(p, e, self.snap, self.ours) if e is not None else None
+            if other is not None and not lies(p, other, self.ours):
+                return True
+            if e is None and p.word in clause and p.name and p.anew is not False:
+                return True                        # it is in another window, or not listed any more: not what happens to be selected here
+        return False
+
+    def item_name(self, item: int) -> str:
+        return next((e.name for e in self.snap.elements if e.id == item), "") if self.snap else ""
 
     def is_app(self, name: str) -> bool:
         L = self.launcher
@@ -437,6 +532,11 @@ class Executor:
 
     def is_window(self, name: str) -> bool:
         return self.launcher.find_window(name, self.windows()) is not None
+
+    def program(self, name: str) -> str:
+        """The full name of the one installed program that is called this, or ""."""
+        one, _ = programs.find(name, self.launcher.installed())
+        return one.name if one else ""
 
     def closing(self, name: str) -> str:
         """The keys that close what is called this: a page has its tab, everything else its window. "" when nothing or more than
@@ -457,25 +557,35 @@ class Executor:
         fx, fy = min(max(fx, 0.0), 1.0), min(max(fy, 0.0), 1.0)
         return int(v["left"] + fx * (v["win_w"] - 1)), int(v["top"] + fy * (v["win_h"] - 1))
 
+    def _scrolled(self, *pts: tuple[int, int]) -> Outcome | None:
+        """Scrolling stops nothing, but what a picture showed at a place may lie somewhere else once they have scrolled in that window: then it
+        is looked whether it does. (They may be reading in another part of it.)"""
+        v = self.view
+        over = [hwnd for p in pts if system.scrolled_since(v.get("at", float("inf")), hwnd := self.per.window_at(*p))]
+        if not over:
+            return None
+        if any(system.scrolled_since(time.monotonic() - 0.25, hwnd) for hwnd in over):
+            self._sleep(0.25)                      # it may still be on its way there
+        now = self.per.screenshot(v["of"], self.cfg.vision_max_edge, jpeg=True) if "of" in v else None
+        if now and not seeing.has_moved(v["b64"], now["b64"], [((x - v["left"]) * v["w"] / v["win_w"], (y - v["top"]) * v["h"] / v["win_h"]) for x, y in pts]):
+            return None
+        self.scrolled = True
+        return Outcome("stale", "The user has scrolled there since the picture was taken; look again before tapping.")
+
     # ------------------------------------------------------------------ the person always wins
     def grace(self) -> None:
         """The person's hand may still be on the mouse for a moment: that is not taking over."""
         self._task_started = time.monotonic()
         self.pictured, self.touched_at = None, []
-        self.baseline()
 
     def go_on(self) -> None:
         """They said "go on" before we had come to stand still: what they did until now was no taking over."""
         self.excused, self.invited = time.monotonic(), True
-        self.baseline()
-
-    def baseline(self) -> None:
-        """Where the pointer is now is where it belongs."""
-        self._cursor_ref, self._ref_at = self.input.cursor(), time.monotonic()
 
     def user_touched(self) -> bool:
-        """Has the person the mouse in the hand, or a key pressed? Asked by the task between two commands, and by another
-        thread while a model is waited for."""
+        """Has the person clicked somewhere, or pressed a key? Then it is their turn. To move the mouse is no such sign: they may
+        look around with it while we work. Asked by the task between two commands, and by another thread while a model is
+        waited for."""
         if not self.input.hand.acquire(blocking=False):
             return False                           # our own hand is in the middle of something
         try:
@@ -484,42 +594,31 @@ class Executor:
             self.input.hand.release()
 
     def _touched(self) -> bool:
-        now = time.monotonic()
-        if now - self._task_started < 0.35:
-            self.baseline()
+        now, since = time.monotonic(), max(self._task_started, self.excused) + system.STILL_ASKING      # (a key may still be on its way up)
+        if person.last > since:
+            self.touched_at = list(self.input.cursor())
+            return True
+        if now < since or person.works or now - self.input.last_inject < 0.18:           # (keys we pressed ourselves may still read as down)
             return False
-        x, y = self.input.cursor()
-        # Where we left it last is where it belongs. (It was read anew after every action. So a hand that came to the mouse
-        # while something was typed or clicked was forgotten, and the work went on under it.)
-        if self.input.left_at and self.input.last_mouse >= self._ref_at:
-            self._cursor_ref = min(self.input.left_at or ((x, y),), key=lambda p: abs(x - p[0]) + abs(y - p[1]))
-        if self._away_from(x, y):
-            # Anywhere else it was moved by the person, and then it still is a moment later. Seen: 8 ms after our own click
-            # it was read somewhere else, nobody had touched the mouse, and the whole task stood still for good.
-            time.sleep(0.02)
-            x, y = self.input.cursor()
-            if self._away_from(x, y):
-                self.touched_at = [*self._cursor_ref, x, y]
-                return True
-        if now - self.input.last_inject < 0.18:
-            return system.pressed_since(max(self._task_started, self.excused) + 0.35)         # keys we pressed ourselves may still read as down
         return any(user32.GetAsyncKeyState(vk) & 0x8000 for vk in _WATCH)
 
-    def _away_from(self, x: int, y: int) -> bool:
-        return abs(x - self._cursor_ref[0]) + abs(y - self._cursor_ref[1]) > 16
-
     # ------------------------------------------------------------------ where things are on screen
-    def _where(self) -> list[int] | None:
-        """The spot a keyboard action applies to: the box with the keyboard, else the top of the window in front."""
+    def _field(self) -> list[int] | None:
+        """The box that has the keyboard, if it is a real one in the window in front and not the window itself."""
         r = self.per.focus_rect()
         fg = user32.GetForegroundWindow() or 0
         if r and fg and 6 < r[2] - r[0] and r[3] - r[1] < 1200:
             l, t, rr, b = P.window_rect(fg)
             inside = l - 4 <= r[0] and r[2] <= rr + 4 and t - 4 <= r[1] and r[3] <= b + 4
             whole = (r[2] - r[0]) > 0.7 * (rr - l) and (r[3] - r[1]) > 0.5 * (b - t)
-            if inside and not whole:               # a real box in the window in front, not the window itself
-                return [r[0] + min(40, (r[2] - r[0]) // 2), (r[1] + r[3]) // 2]
-        return self.window_top()
+            if inside and not whole:
+                return list(r)
+        return None
+
+    def _where(self) -> list[int] | None:
+        """The spot a keyboard action applies to: the box with the keyboard, else the top of the window in front."""
+        r = self._field()
+        return [r[0] + min(40, (r[2] - r[0]) // 2), (r[1] + r[3]) // 2] if r else self.window_top()
 
     def window_top(self) -> list[int] | None:
         """A spot on the window in front where words about that window can sit: by its title, towards
@@ -530,28 +629,40 @@ class Executor:
         l, t, r, b = P.window_rect(fg)
         return [max(l, 0) + min(380, (r - l) // 4), max(t, 0) + 52] if r - l > 40 else None
 
-    def _subject(self, text: str) -> dict:
-        """What an answer is about: the control that shows the figure it quotes, else the window in front.
-        The answer is then displayed next to it instead of somewhere unrelated."""
-        tokens = set(re.findall(r"\d+[:：.]\d+|\d{3,}", re.sub(r"(?<=\d)[,\s](?=\d{3})", "", text)))
-        best, score = None, 0
-        if tokens and self.snap:
-            for e in self.snap.elements:
-                name = re.sub(r"(?<=\d)[,\u202f](?=\d{3})", "", e.name + " " + (e.value or ""))
-                got = sum(len(t) for t in tokens if t in name)
-                if got > score:
-                    best, score = e, got
-        if best is not None and score >= 3 and self.per.still_there(best):
-            return {"rect": list(best.rect)}
-        # no figure to point at: an answer about a window is most often about its list (files, results, rows)
-        rows = [e for e in (self.snap.elements if self.snap else []) if not e.zone and e.kind in ("item", "row")]
-        if len(rows) >= 2:
-            body = [e for e in rows if e.rect[0] >= sorted(x.rect[0] for x in rows)[len(rows) // 2] - 4] or rows
-            l, t = min(e.rect[0] for e in body), min(e.rect[1] for e in body)
-            r, b = max(e.rect[2] for e in body), max(e.rect[3] for e in body)
-            return {"rect": [l, t, min(r, l + 900), b]}
-        top = self.window_top()
-        return {"at": top} if top else {}
+    def front(self) -> list[int] | None:
+        """Where the window in front is, unless it is one of ours or the desktop."""
+        fg = user32.GetForegroundWindow() or 0
+        if not fg or P.window_pid(fg) == self.per.self_pid or P.window_class(fg) in ("Progman", "WorkerW"):
+            return None
+        r = list(P.window_rect(fg))
+        return r if r[2] - r[0] > 40 else None
+
+    def place(self, text: str = "", said: Command | None = None) -> dict:
+        """See _place. Where words stand is never a reason for them not to come up: a question that was lost here was not asked."""
+        try:
+            return self._place(text, said)
+        except Exception as e:  # noqa: BLE001
+            self.emit({"type": "log", "text": f"no place found for the words: {e!r}"})
+            return {}
+
+    def _place(self, text: str, said: Command | None) -> dict:
+        """What words are about, for them to appear beside it: the thing the model named with them, else the control that shows the
+        figure or the name they quote, else what was just written in or clicked. When it is none of these, only which window is in front:
+        a guess (the list in it, its middle) put them on top of what was being read."""
+        fg, window = user32.GetForegroundWindow() or 0, self.front()
+        front = {"win": window} if window else {}
+        named = self._listed(said) if said and (said.name or said.target is not None) else None
+        e = named.element if named else None
+        if (e is None or not self.per.still_there(e)) and self.snap:
+            e = targets.about(text, self.snap.elements)
+            e = e if e is not None and self.per.still_there(e) else None
+        if e is not None:
+            return {"rect": list(e.rect), **front}
+        hwnd, thing = self._last_on
+        if thing is None or hwnd != fg or self.per.draws_itself(fg):
+            return front
+        rect = self._field() if thing == "field" else list(thing.rect) if self.per.still_there(thing) else None
+        return {"rect": rect, **front} if rect else front
 
     def _alive(self) -> str:
         """'ok', 'stopped', 'preempted', or 'resumed' (the person took over for a while; look again)."""
@@ -574,29 +685,37 @@ class Executor:
         if self.control.stop.is_set():
             return "stopped"
         asked = self.control.hold.is_set()
-        if not asked and not self.user_touched() or not self.control.stand_still(asked):
+        # A button they held down before they asked is in the way of our mouse, and of nothing else. That is over when they let go of it.
+        held = not asked and not (touched := self.user_touched()) and self._doing[0] in _MOUSE and system.dragging()
+        if not (asked or held or touched) or not self.control.stand_still(asked):
             return "ok"
         if self.control.state != "paused":         # (a spoken "wait" has already said so)
             self.emit({"type": "paused", "why": "asked" if asked else "user", "at": self.last_at, "moved": [] if asked else self.touched_at})
         was = asked and self._at_hold or self._here()      # as we leave it, or as it was when they said so: a model may have been writing
         self._at_hold = None
+        # When a click or a key of theirs is what stopped us, all this is already as they have made it, and what they drop may lie at a place in a picture
+        theirs, since = not asked and (not held or self._doing[0] in _BY_PLACE) or person.last > max(self._task_started, self.excused), time.monotonic()
         self.control.set_state("paused")
         try:
             while not self.control.resume.wait(0.1):
                 if self.control.stop.is_set() or self.control.quit.is_set():
                     return "stopped"
+                if held and not self.control.hold.is_set() and not system.pressed_since(since):
+                    break
         finally:
             self.control.in_pause = False
         if self.control.stop.is_set():
             return "stopped"
         if self.control.preempt:
             return "preempted"
+        theirs = theirs or system.pressed_since(since)
+        if theirs:
+            self._theirs |= system.there_now() - self._mine
         self.grace()
         self.control.set_state("working")
-        # The same window is in front, the same control has the keyboard and the caret is where it was when we
-        # stopped (the person said "wait", or only moved the mouse): the next command is still the right one.
-        # Anything else, and the screen has to be looked at again.
-        return "ok" if self._here() == was and not self._in_our_bar() else "resumed"      # (from there it cannot be told where they have been)
+        # They have done nothing, the same window is in front, the same control has the keyboard and the caret is where it was
+        # when they said "wait": the next command is still the right one. Anything else, and the screen has to be looked at again.
+        return "ok" if not theirs and self._here() == was and not self._in_our_bar() else "resumed"      # (from there it cannot be told where they have been)
 
     def mark_hold(self) -> None:
         """While a model is waited for, on the task's thread: from the moment somebody says "wait", what changes is their doing."""
@@ -618,10 +737,11 @@ class Executor:
 
     def _between(self) -> bool:
         """Before each piece of a long text: "wait" is heeded in the middle of a sentence, and after "go on" the rest
-        follows, if the caret is still where it was."""
-        if self.control.hold.is_set():
-            at = self._caret()
-            if self._alive() not in ("ok", "resumed") or self._caret() != at:
+        follows, if the caret is still where it was. When they clicked or typed in between it may not be."""
+        touched = self.user_touched()
+        if touched or self.control.hold.is_set():
+            at, since = self._caret(), time.monotonic()
+            if self._alive() not in ("ok", "resumed") or touched or system.pressed_since(since) or self._caret() != at:
                 return True
         return self._cut()
 
@@ -636,7 +756,7 @@ class Executor:
         """Asked right before anything is done. None: go ahead."""
         alive = self._alive()
         if alive == "resumed":
-            return Outcome("stale", "The user took over for a moment; the screen may have changed.")
+            return Outcome("stale", "The user took over for a moment; the screen may have changed. What they did has to stay: Undo would take that back first.")
         return None if alive == "ok" else Outcome(alive)
 
     def _until(self, met: Callable, secs: float, every: float = 0.1):
@@ -828,7 +948,13 @@ class Executor:
                     and not (over and (front in self._were or P.window_class(front) in _DESKTOP))):
                 return f'a window came up%s: "{system.named(front, P.window_title(front))[:60]}"'
             return "a menu or a list came up%s" if set(menus) - self._menus and not self._in_box else ""
-        return self._until(look, self._acted_at + wait - time.monotonic()) or ""
+        what = self._until(look, self._acted_at + wait - time.monotonic()) or ""
+        if what.endswith('""'):                    # without a name: mostly one that is just going or coming, as after an uninstaller
+            self._until(lambda: look() != what, 0.8)
+            what = look()
+            if what.endswith('""') and not any(e.kind in ("button", "edit", "link") for e in self.per.snapshot(self._shape()[0]).elements):
+                return ""
+        return what
 
     def may_finish(self) -> str:
         """Why `done` must be refused, or ""."""
@@ -850,7 +976,9 @@ class Executor:
         who = self._stranger(self._linger)
         if not who:
             return None
-        way = ("\nNothing was typed. If it only got in the way, close it, and go on in the same reply with the lines that were dropped."
+        # (it said "Nothing was typed" here, of the Ctrl+S that was held back, and the number that did stand in the file was typed once more: "2020")
+        way = ("\nThe next line was held back. What the lines before it did stands: do not type that again. If the window only got in the way, close it, "
+               "and go on in the same reply with the lines that were dropped."
                if who.startswith("a window") else "")
         return Outcome("stale", who.replace("%s", " that the keys were not meant for") + way)
 
@@ -942,6 +1070,14 @@ class Executor:
             self.caret = (front, self.per.text_before_caret(_CARET))
         res = self._execute_inner(c, upcoming)
         did = res.ok if res.effect is None else res.effect.sent
+        if c.op in _CHANGES and (did or res.status not in ("missing", "stale")):
+            self._ready = None
+        if did and c.op in _CHANGES and not self.guide_only:
+            if self._first:                        # what an earlier request made is no longer "just now"
+                self._first = False
+                self.ours.clear()
+            self.ours.extend(bare(n) for n in (*c.text.split("\n"), c.name, c.name2, self._used or "") if n.strip())
+            self.lay = self.input.cursor()
         if c.op in ("open", "switch", "maximize", "minimize") and res.ok:
             top = self.window_top()                # the words about a window go onto that window
             if top:
@@ -980,6 +1116,8 @@ class Executor:
                 pos = self._to_screen(*c.xy)
                 if pos is None:
                     return Outcome("stale")
+                if out := self._scrolled(pos):
+                    return out
                 x, y = pos
                 self.emit({"type": "annotate", "rect": [x-22, y-18, x+22, y+18], "text": "这里"})
                 self._acted()
@@ -988,7 +1126,8 @@ class Executor:
                 self.emit({"type": "say", "text": "没定位到目标，已保持画面不动。"})
                 return Outcome("refused")
         # An explicit draft-only constraint outranks a proposed confirmation.
-        if self.draft_only and (c.op == "confirm" and _SEND.search(c.text) or c.op == "key" and (self._on_send(c.text) or self._own_send_key(c.text))
+        # ("填写银行卡号 6222…，不提交" says what it leaves alone.)
+        if self.draft_only and (c.op == "confirm" and _SEND.search(_UNSENT.sub("", c.text)) or c.op == "key" and (self._on_send(c.text) or self._own_send_key(c.text))
                                 or c.op == "key" and c.text in _SEND_KEYS and self._may_send(user32.GetForegroundWindow() or 0, c.text)
                                 and not (c.text == "enter" and self.per.focused_type() in (*_LIST_THINGS, 50003))):      # it only picks something
             return self._drafted()
@@ -1002,10 +1141,12 @@ class Executor:
             at = [about.rect[0] + 60, about.rect[3] - 10] if about else self.window_top()
         elif c.op == "key" and re.fullmatch(r"alt\+f4|alt\+tab|win\+(?:up|down|left|right|d)|f11", c.text):
             at = self.window_top()                 # keys that act on the window: the words go onto the window
-        elif c.op in ("type", "key", "keys", "scroll", "folders"):
+        elif c.op in ("type", "replace", "key", "keys", "scroll", "folders"):
             at = self._where()                     # the words about a keystroke go where the keystroke goes
         if at:
             self.last_at = at
+        if c.op in ("type", "replace") or e and c.op in (*CLICKS, "turn", "point"):
+            self._last_on = user32.GetForegroundWindow() or 0, "field" if e is None else e
         self.emit({"type": "action", "text": str(c), "label": describe(c, e.name if e else ""), "progress": self.progress, "at": at})
         if c.op in ENDS:
             return Outcome(c.op, c.text)
@@ -1020,14 +1161,30 @@ class Executor:
                 self._acted()
             return out or OK
         if c.op == "confirm":
-            nxt = next((x for x in upcoming if x.op in (*CLICKS, "turn")), None)      # what the question is about
+            if c.mode == "pay" and self.unheard():
+                return Outcome("stale", _UNHEARD)
+            nxt = next((x for x in upcoming if x.op in (*CLICKS, "turn") and not x.maybe), None)      # what the question is about
             m = self._listed(nxt) if nxt else None
             hwnd = self._front_window()
+            ask = c.mode == "pay" or self._must_ask(c.text)       # (names that cost money are more than a list can hold: of 60 it knew 39)
+            if ask is not True:
+                return ask or OK                   # (the command it is about is looked at by itself)
+            known = c.mode != "pay" or limits.costs(c.text)
+            if c.mode == "pay":
+                if m and m.element:
+                    c = replace(c, text=limits.with_price(c.text, m.element.name))
+                self.doubted = c.text              # (silence is no yes to it: Agent._ask knows no more names than the rules do)
             self._at_yes = None if self._in_our_bar() else self._aimed()        # (what the window behind it would do cannot be asked)
-            if not self.control.ask(c.text, m.element.rect if m and m.element else None):
+            # (when nothing was pressed since they agreed to the very same, the button had only been missed)
+            if not (c.mode == "pay" and self._ready == (c.text, self.words)) and not self._asked(c.text, m.element.rect if m and m.element else None):
                 return self._refused("已取消")
+            self._ready = (c.text, self.words) if c.mode == "pay" else None
             if self._in_our_bar():
                 self._front(hwnd)                  # the yes was typed there: the keyboard goes back to what it is about
+            if not known:
+                self._for_now += [c.text, "付款：" + c.text]        # (so that the button after it, which may say 立即支付, is known for what they agreed to,
+                c = replace(c, text=self._for_now[-1])             # and not what is paid to somebody else later on)
+                self.yeses.append(c.text)
             self.approved, self._agreed = True, (c.text, m.element.name if m and m.element else "")
             return OK
         do = self._OTHERS.get(c.op)
@@ -1037,6 +1194,8 @@ class Executor:
     def _click(self, c: Command, listed: targets.Match | None) -> Outcome:
         """The clicks and `turn`. When it turns out at the last moment that the control has gone or become another
         one, it is looked for once more."""
+        if c.op != "turn" and targets.norm(c.name or (listed.element.name if listed and listed.element else "")) in _BLANK_NAMES and self._start_page():
+            return self._blank(c)                  # whatever language the program speaks, and without waiting until it is drawn
         for last in (False, True):
             e, out = self._find(c, listed)
             if e is None:
@@ -1085,21 +1244,31 @@ class Executor:
         if onto is None:
             return out2
         self._used, self._in_box = e.name, False
-        into = f"删除（拖到 {onto.name}）" if _BIN.search(onto.name) else onto.name
+        # (a file called 提交版本.docx is not taken for what is done with it)
+        names = ("删除" + self._along(e),) if _BIN.search(onto.name) else (e.name, onto.name)
         return self._use(e, lambda: effects.drag(self.per, self.input, e, onto, stop=self._cut, base=self._before,
-                                                 restore=self._own_pointer, show=lambda x, y: self._show(x, y, onto.center)), e.name, into)
+                                                 restore=self._own_pointer, show=lambda x, y: self._show(x, y, onto.center)), *names)
+
+    @staticmethod
+    def _along(e: P.Element) -> str:
+        """A file that is dragged takes all those along that are selected with it."""
+        names, count = folders.selected(e.hwnd) or ([], 0) if "selected" in e.state and P.window_class(e.hwnd) in _FOLDERS else ([], 0)
+        return _called([e.name, *(n for n in names if n != e.name)], count) if count > 1 else f"「{e.name}」"
 
     def _use(self, e: P.Element, act: Callable[[], effects.Effect], *names: str) -> Outcome:
         """Everything that is done to a control goes through here: the person's yes, the pointer, the action, its proof."""
         if self.draft_only and any(_SEND.search(n) for n in names):
             return self._drafted()
-        # a picture without a name, in a task that speaks of paying or deleting, may be just the button for that
-        names = [re.sub(r"(?<=[a-z])(?=[A-Z])", " ", n) if re.search(r"\w", n) else self.risk for n in names]
-        risk = next((n for n in names if RISKY.search(n)), "") or system.overwrites(e)
+        risk = self._risk_of(e, *names)
         covered = bool(risk and self._covered) and e.hwnd == self._covered[1] and _bare(risk) in self._covered[0]
-        out = self._yes("" if covered else risk, "{}", e.rect)
+        whose = self._whose(risk, e)
+        goes = lambda: (self._risk_of(e, *names), self._along(e) if self._a_file(e) else "") if limits.takes_away(risk) else ()  # noqa: E731
+        going = goes()
+        out = self._yes("" if covered else risk, "{}" + whose, e.rect)
         if out:
             return out
+        if whose and self._whose(risk, e) != whose or goes() != going:
+            return Outcome("stale", "What is selected now is not what the user was asked about. Nothing was pressed. Look again.")
         self._menus &= set(self._shape()[1:])      # a menu that closed is over: the next one may get the same handle
         # the second and later clicks of a run in one window (a row of calculator keys, say) need no long glide
         self._glide_to(*e.center, self.glide_next if self._prev_op in CLICKS else self.glide)
@@ -1115,6 +1284,55 @@ class Executor:
         self._linger = 0.6 if self._linger and (name.endswith(("...", "…")) or e.popup) else self._linger      # such a name promises a dialog
         if out.effect.sent and not self._opened and (e.popup or name.endswith(("...", "…"))) and _PROMISES.search(name) and not _MORE.match(name):
             self._due = name
+        return out
+
+    def _risk_of(self, e: P.Element, *names: str) -> str:
+        """What there is to be asked about when this is pressed, or ""."""
+        if self._a_file(e):                        # 购买清单.xlsx is no order to pay
+            names = tuple(n for n in names if n != e.name)
+        if e.kind in ("edit", "combo", "tab"):     # to go to a field or a page does nothing yet
+            names = ()
+        names = tuple(n for n in names if not limits.only_shows(n, e.kind in ("button", "menu")))
+        if e.kind in ("link", "item", "row", "tree", "text", "image", "group"):
+            names = tuple(n for n in names if not limits.only_a_price(n) and (e.kind in ("link", "image") or not limits.only_told(n)))
+        # a picture without a name, in a task that speaks of paying or deleting, may be just the button for that
+        named = [re.sub(r"(?<=[a-z])(?=[A-Z])", " ", n) if re.search(r"\w", n) else self.risk for n in names]
+        risk = next((n for n in named if RISKY.search(n) or limits.serious(n)), "") or system.overwrites(e)
+        known = system.really(self, e.hwnd, e.name, risk)
+        if known == risk and e.kind in ("button", "link", "menu") and limits.for_good(e.name, self._over(e)):
+            known = "永久删除"
+        return self._named_risk(known, e.hwnd)
+
+    def _over(self, e: P.Element) -> str:
+        """What is written over this button, near enough to be its question: a page asks in no window of its own."""
+        l, t, r, b = e.rect
+        far = 12 * (b - t)
+        return "\n".join(x.name for x in (self.snap.elements if self.snap else ()) if x.hwnd == e.hwnd and x.kind in ("text", "group")
+                        and t - far < x.rect[1] and x.rect[3] <= t + 4 and x.rect[0] < r + far / 3 and x.rect[2] > l - far)
+
+    @staticmethod
+    def _a_file(e: P.Element) -> bool:
+        """A line in a list of files, whose name says nothing of what is done with it."""
+        return e.kind in ("item", "row", "tree") and P.window_class(e.hwnd) in (*_FOLDERS, _DIALOG) or e.kind in _NAMES_ONLY and bool(_A_FILE.search(e.name.strip()))
+
+    def _named_risk(self, risk: str, hwnd: int) -> str:
+        """What is lost says which: "不保存「周报 - Word」", "永久删除「a.txt」". A yes is then for that one and not for the next."""
+        if risk not in ("永久删除", "不保存") and not limits.loses_unsaved(risk) or "「" in risk:
+            return risk
+        home = system.belongs_to(hwnd)
+        if risk == "永久删除":
+            names, count = folders.selected(home) or ([], 0) if P.window_class(home) in _FOLDERS else ([], 0)
+            return risk + _called(names, count)
+        return f"不保存「{document(P.window_title(home))}」" if P.window_title(home) else risk
+
+    def unsaved(self, question: str) -> list[str]:
+        """The documents that a question about saving was about: the one in front, and those of the programs it names."""
+        front, out = system.belongs_to(self._front_window()), []
+        for hwnd, title in ((front, P.window_title(front) if front else ""), *((w.hwnd, w.title) for w in self.windows())):
+            name = document(title)
+            parts = [x for x in re.split(r"\s+[-–—]\s+", name) if len(x) > 1]
+            if name and (hwnd == front or any(x.casefold() in question.casefold() for x in parts)) and name not in out:
+                out.append(name)
         return out
 
     def _grant(self, *names: str) -> None:
@@ -1139,7 +1357,7 @@ class Executor:
             self._pressed, self._sent, self._all = e, False, 0
             self.dirty = True
             # a box that got the keyboard: that was all there was to come. Anything else may still open something
-            self._linger = 0.0 if eff.evidence in ("focus_moved", "value_matches") and eff.clear else 0.22
+            self._linger = 0.0 if eff.evidence in ("focus_moved", "value_matches") and eff.clear else 0.03 if effects.drawn(self.per, user32.GetForegroundWindow() or 0) else 0.22
             self._unsure = not eff.clear or eff.evidence == "none"
             self._opened, self._due = user32.GetForegroundWindow() if eff.evidence == "window_opened" else 0, ""
             if self._opened and not (self._brought(self._opened) and self._belongs(self._opened) and (opens or self._akin(self._opened))):
@@ -1163,7 +1381,8 @@ class Executor:
             return Outcome("stale", "Those coordinates are outside the picture, or no picture was given. Use `see` first.")
         (x, y), rect = pts[0], (pts[0][0] - 22, pts[0][1] - 18, pts[0][0] + 22, pts[0][1] + 18)
         # A pixel click must not bypass review just because it didn't use an element ID.
-        under = [e.name for e in self.base.elements if e.kind != "text" and e.rect[0] <= x < e.rect[2] and e.rect[1] <= y < e.rect[3]]
+        there = [e for e in self.base.elements if e.kind != "text" and e.rect[0] <= x < e.rect[2] and e.rect[1] <= y < e.rect[3]]
+        under = [e.name for e in there]
         if self.draft_only and (not under or any(_SEND.search(n) for n in under)):
             return self._drafted()
         # several taps planned from one picture may run in a row, as long as the same window
@@ -1172,11 +1391,18 @@ class Executor:
             self._front(self.base.hwnd)
         if self.base.hwnd and self._front_window() != self.base.hwnd:
             return Outcome("stale", "A different window is in front now; look again before tapping.")
-        out = self._yes(next((n for n in under if RISKY.search(n)), self.risk), "在这里执行「{}」", rect)
+        if out := self._scrolled(*pts):
+            return out
+        # (what lies around it, a page called 付款方式 say, is not what is pressed)
+        size = lambda e: (e.rect[2] - e.rect[0]) * (e.rect[3] - e.rect[1])  # noqa: E731
+        small = min(there, key=size, default=None)
+        pressed = [e for e in there if e is small or e.kind in _PRESSED]
+        risk = next((r for e in pressed if (r := self._risk_of(e, e.name))), "" if pressed and pressed[0].kind in _PRESSED else self.risk)
+        out = self._yes(risk, "{}", rect)
         if out:
             return out
         self._glide_to(x, y)
-        out = self._interrupted()
+        out = self._interrupted() or self._scrolled(*pts)
         if out:
             return out
         if self.base.hwnd and self._front_window() != self.base.hwnd:
@@ -1193,9 +1419,109 @@ class Executor:
     # ------------------------------------------------------------------ the person's yes
     def _yes(self, risk: str, question: str, rect) -> Outcome | None:
         """None when nothing is at stake or the person agrees. A yes given before holds for one action."""
-        fine = not risk or self.approved or self.control.ask(question.format(risk), rect)
+        what = question.format(risk)
+        ask = self._must_ask(what) if risk and not self._given(what) else False
         self.approved = False
-        return None if fine else self._refused("已取消")
+        if isinstance(ask, Outcome):
+            return ask
+        if not ask or self._asked(what, rect):
+            return None
+        out = self._refused("已取消")
+        if out.status == "refused" and not self.control.preempt:
+            system.given_up(self, what)
+        return out
+
+    def _must_ask(self, what: str) -> bool | Outcome:
+        """Has this to be asked first? A second look takes two seconds: what they say in those counts as well, and an Outcome tells
+        that they said stop or took over, or that the plan was made before the last thing they said ("账户信息也不要保留", with the
+        uninstaller's button about to be pressed)."""
+        while True:
+            if self.unheard():
+                return Outcome("stale", _UNHEARD)
+            said, t0 = len(self.talk), time.perf_counter()
+            if self._worth_asking(what):
+                return True
+            out = self._interrupted() if time.perf_counter() - t0 > 0.1 else None
+            if out or len(self.talk) == said:
+                return out or False
+
+    def _whose(self, risk: str, e: P.Element) -> str:
+        """「微信」, for an "Uninstall" that does not say of what: in the list of programs every row has the same button, and its menu
+        names none. Which row it was decides whether that is what they ordered. And the files, for the "Delete" of a folder's menu."""
+        if risk and _DELETES.fullmatch(risk.strip()) and P.window_class(self.base.hwnd) in _FOLDERS:
+            names, count = folders.selected(self.base.hwnd) or ([], 0)
+            return _called(names, count)
+        row = self._row_of(e)
+        if row:
+            self._row = (self.base.hwnd, row)
+        home, row = self._row
+        return f"「{row}」" if row and risk and limits.unnamed(risk) and home == self.base.hwnd else ""
+
+    def _row_of(self, e: P.Element) -> str:
+        """The name of the row of a list this is, or is in; "" for all else."""
+        if e.kind not in ("item", "button", "text"):
+            return ""
+        rows = {r.name for r in self.snap.elements if r.kind == "item" and r.hwnd == e.hwnd} if self.snap else ()
+        row = e.name if e.kind == "item" and not limits.unnamed(e.name) else next((n for n in reversed(e.path) if n in rows), "")
+        return re.sub(r"[「」“”\"]", "", re.split(r"[,，\n]", row)[0]).strip()[:40]
+
+    def _worth_asking(self, what: str) -> bool:
+        """What they ordered needs no second yes, unless it is about secrets, money, or what is gone for good. Where the rules do not
+        understand all of what they said, the model is asked whether this is what they ordered. See limits.verdict."""
+        everything = self.cfg.review_all is True
+        if everything and self.cfg.review != "timed":
+            return True                            # (else it is looked whether silence may be a yes)
+        files = self.files_of(what)
+        told = limits.verdict(what, self.words, self.yeses, files)
+        if told != "look":
+            return everything or told == "ask"
+        ordered = self._second_look(what, files)
+        self.doubted = "" if ordered or self.second is None else what          # (silence is no yes to it either: see Agent._ask)
+        if ordered is None and self._cut():
+            return False                           # they have said stop, or something else: whoever asks here looks for that next
+        if ordered is None and self.second is None:
+            return everything or limits.weighty(what, self.words, self.yeses, files)
+        return everything or not ordered          # (no answer in time: of what the rules call ordered then, one in three was not)
+
+    def _second_look(self, what: str, files: tuple[list[str], list[str]] | None) -> bool | None:
+        """Is it what they ordered? None: nobody could say."""
+        if self.second is None:
+            return None
+        told = system.may_tell(self, list(dict.fromkeys([*files[0], *files[1]]))) if files else []
+        if files and any(n not in told for n in files[0]):
+            return False
+        kept_back = len({*files[1]}.difference(told)) if files else 0       # (of those that stay it is enough to say how many they are)
+        if kept_back:
+            files = files[0], [n for n in files[1] if n in told]
+        fg = self._front_window()
+        about = system.named(fg, P.window_title(system.belongs_to(fg) if limits.loses_unsaved(what) else fg))
+        count = (folders.selected(fg) or ([], 0))[1] if files else 0         # (of a great many not all names are read)
+        key = (what, *map(tuple, files or ()), count, kept_back, about, len(self.talk))
+        if key not in self._looks:
+            t0 = time.perf_counter()
+            ordered = self.second(self.talk[:], what, files, about, count, kept_back, cancelled=self._cut)
+            self.emit({"type": "log", "text": f"second look: {'none' if ordered is None else 'go' if ordered else 'ask'}, {time.perf_counter() - t0:.1f} s"})
+            if ordered is None:
+                return None
+            self._looks[key] = ordered
+        return self._looks[key]
+
+    def _given(self, what: str) -> bool:
+        """Was that what they have just been asked, and said yes to?"""
+        return self.approved and limits.answered(self._agreed[0], what, self.words, self.files_of(what))
+
+    def _asked(self, *what) -> bool:
+        # (files are named in it for the person, and where the model may not know of them it hears no more than this)
+        self.control.told = self.control.told or ("删除选中的文件" if system.EMPTIES and re.match("(?:永久)?删除「", what[0]) else "")
+        try:
+            ok = self.control.ask(*what)
+        finally:
+            self.control.told = ""
+        if ok:
+            self.yeses.append(what[0])
+        if ok or not self.control.preempt:         # (what they said instead comes by itself)
+            self.talk += second.said("yes" if ok else "no", what[0])
+        return ok
 
     def _aimed(self) -> tuple:
         """What Enter or Delete would act on: the box with the keyboard and what stands in it, or the item."""
@@ -1213,6 +1539,8 @@ class Executor:
 
     def _refused(self, say: str = "") -> Outcome:
         """The yes that was needed did not come. A stop answers the question too, and is no refusal."""
+        if self.control.preempt and not self.control.stop.is_set():        # they said how they want it instead: that is no no
+            return Outcome("refused", "Not done yet: the user had something to say to the question.")
         if say:
             self.emit({"type": "say", "text": say})
         return STOPPED if self.control.stop.is_set() else Outcome("refused")
@@ -1220,6 +1548,15 @@ class Executor:
     def _drafted(self) -> Outcome:
         self.emit({"type": "say", "text": "已按要求停在发送前。"})
         return Outcome("refused")
+
+    def files_of(self, what: str) -> tuple[list[str], list[str]] | None:
+        """For a question about files that go: all of those (none when it cannot be told), and what lies in that folder. A question names three at most."""
+        hwnd = self._front_window()
+        if not limits.takes_away(what) or P.window_class(hwnd) not in _FOLDERS:
+            return None
+        named, there = re.findall(r"[「“\"](.+?)[」”\"]", what), system.listed(self, hwnd)
+        going = (folders.selected(hwnd, most=200) or ([], 0))[0] or system.selected(self, hwnd) or [e.name for e in (self.snap.elements if self.snap else ()) if e.hwnd == hwnd and "selected" in e.state and e.name in there]
+        return named if any(not any(g.startswith(n) for g in going) for n in named) else going, there
 
     # ------------------------------------------------------------------ the keyboard
     def _sends(self, fg: int, key: str = "enter") -> bool:
@@ -1304,27 +1641,69 @@ class Executor:
             names = [e.name for e in chosen if e.kind == kind] or [e.name for e in chosen if e.kind != "tree"] or [e.name for e in chosen]
             names = names or [self.per.focused_name()]
             count = len(names)
+        if not names:
+            return _called(names, count)
         if not names[0]:
             return "选中的文件" if folder else "选中的内容"
         everything = self._all == fg and not folder        # Ctrl+A: only those that can be seen were counted
-        more = "等，是这里全部的内容" if everything else f"等 {count} 个" if count > 3 else ""
-        return "、".join(f"「{n[:24]}」" for n in names[:3]) + more
+        return "、".join(f"「{n[:24]}」" for n in names[:3]) + "等，是这里全部的内容" if everything else _called(names, count)
 
     def _leaves(self, fg: int, typed: str) -> bool:
         """Does Enter take the browser to another page after this was typed? That takes its time, and is waited for."""
         return bool(fg and P.process_name(P.window_pid(fg)).lower().removesuffix(".exe") in BROWSERS
                     and (is_search_box(self.per.focused_name()) or re.match(r"(?:https?://|www\.)", typed, re.I)))
 
-    def _type(self, c: Command) -> Outcome:
-        out = self._astray() or self._in_a_search_box()
+    def _onto_the_slide(self) -> Outcome | None:
+        """After a click on one of the small slides beside the large one the keyboard stays with them, also when a slide is added. Text
+        goes nowhere there, and PowerPoint tells nobody: a new slide stayed empty and was said to be done. F6 gives it to the large one."""
+        if P.window_class(user32.GetForegroundWindow() or 0) != "PPTFrameClass":
+            return None
+        small = lambda f: f is not None and f.ctype == 50007 and bool(_SLIDE.match(f.name))  # noqa: E731
+        if not small(self.per.focus()):
+            return None
+        out = self._interrupted()
         if out:
             return out
+        self._acting()
+        self.input.combo("f6")
+        self._acted()
+        if self._until(lambda: (f := self.per.focus()) is not None and not small(f) and bool(_SLIDE.match(f.name)), 0.6, 0.02):
+            return None
+        self.input.combo("shift+f6")
+        return self._ended() or Outcome("stale", "the keyboard is with the small pictures of the slides, where no text goes, and there is no large slide beside them (Slide Sorter?). "
+                                        "Nothing was typed. `dclick` the slide it belongs on first.")
+
+    def _type(self, c: Command) -> Outcome:
+        out = self._astray() or self._in_a_search_box() or self._onto_the_slide()
+        if out:
+            return out
+        if ("\t" in c.text or "\n" in c.text.strip()) and self._start_page():
+            out = self._blank(c)                   # a table or several lines: they are for a document, and there is none yet
+            if not out.ok:
+                return out
+        if out := self._astray():                  # (what came to the front while that was being looked at is not meant either)
+            return out
         fg, text = user32.GetForegroundWindow() or 0, c.text
+        box = self.per.focus()
+        # (one for the number of a card shows what is typed. What is searched for or written to people is no secret)
+        shown = box is not None and not box.password and limits.for_a_secret(box.name) and not is_search_box(box.name) and not self._sends(fg)
+        out = self._yes(f" {box.name} " if shown else "密码", "把{}填进去", box.rect) if shown or box is not None and box.password else None
+        if out:
+            return out
+        line = next((x.strip() for x in text.splitlines() if _ERASES_LINE.search(x)), "") if P.window_class(fg) in _CONSOLES or system.is_console(P.process_name(P.window_pid(fg))) else ""
+        if line and line.casefold() not in self.words.casefold():         # (they may have dictated just that)
+            out = self._yes("永久删除", "{}：" + line[:60].replace("{", "").replace("}", ""), None)
+            if out:
+                return out
+        if "\n" in text and (presses := self._named_risk(system.by_key(self, fg, "enter"), fg)):       # Enter, whatever it is called
+            out = self._yes(presses, "{}", None)
+            if out:
+                return out
         soft = self.draft_only and "\n" in text and self._may_send(fg, "enter") and self.per.focused_type() not in _LIST_THINGS
         if soft and text.endswith("\n"):           # Enter, whatever it is called
             return self._drafted()
         if "\n" in text and not soft and (self._sends(fg) or self.risk and text.endswith("\n") and not self._writes(fg)):
-            out = self._yes(self.risk or text[:24], "输入「" + text.strip()[:24].replace("{", "").replace("}", "") + "」并按回车", None)
+            out = self._yes(self.risk or "发送", "{}：" + text.strip()[:24].replace("{", "").replace("}", ""), None)
             if out:
                 return out
         sends = text.endswith("\n") and self._sends(fg)
@@ -1349,9 +1728,12 @@ class Executor:
             self._renaming = False
         if eff.sent:
             self._acted()
+            for (sheet, cell), stood in (eff.was or {}).items():
+                self.was.setdefault((fg, sheet, cell), stood)
             self._typed, self._typed_in, self._in_box = text, fg, True
             self.nav = there or self.nav           # the next look is for the page, not for the one before it
         self._used = eff.part if eff.why == "cut" else text
+        self.again += eff.again
         out = self._did(eff, opens=P.window_class(fg) not in _FOLDERS or text.endswith("\n") and not ends)
         if apart and out.ok:
             stop = self._interrupted()
@@ -1374,10 +1756,41 @@ class Executor:
         self.sent |= self._sent
         return out
 
+    def _replace(self, c: Command) -> Outcome:
+        """Words in the text they write in, written anew where they stand."""
+        if not getattr(system, "REWRITES", False):         # (a model may write it unasked)
+            return self._unknown(c)
+        if out := self._astray():
+            return out
+        got, more = self.per.choose(c.name)
+        if got == "missing":
+            return Outcome("missing", "These words do not stand there like that. Copy them exactly from the text in the listing, or click into the text first.")
+        if got == "several":
+            return Outcome("ambiguous", f"They stand there {more} times. Take more of the text around the one that is meant.")
+        if got == "silent":
+            return Outcome("failed", "This program does not tell what its text is. Select what is to be changed (click, keys, or ctrl+a), then type.")
+        if self._interrupted():
+            return self._ended() or STOPPED
+        text = c.text
+        if got == "whole":
+            text = more.format(text)
+            self.input.combo("ctrl+a")
+        if text:
+            out = self._type(Command("type", text=text))
+        else:
+            self._acting()
+            self.input.combo("delete")
+            self._acted()
+            out = self._did(effects.Effect(True, "keys", "none", "the words were deleted", True))
+        self._used = f"{quote(c.name)} {quote(c.text)}"
+        return out
+
     def _key(self, c: Command) -> Outcome:
         if parse_combo(c.text) is None:
             return Outcome("unknown", f"Unknown key '{c.text}'.")
-        out = self._astray()
+        if c.text == "esc" and not _LET_GO_OF_IT.search(self.words) and self.per.cell_editor() and not any(op == "type" for op, _, _ in self.journal):
+            c = replace(c, text="enter")           # they were writing into that cell of Excel, and what they wrote stays
+        out = self._astray() or (self._onto_the_slide() if c.text == "ctrl+enter" else None)
         if out:
             return out
         fg = user32.GetForegroundWindow() or 0
@@ -1392,41 +1805,45 @@ class Executor:
         button = self._on_send(c.text)
         other = Outcome("stale", "What has the keyboard or is selected now is not what the user said yes to. Nothing was pressed. Look again.")
         question = ""
-        if self.approved:
-            if self._prev_op == "confirm" and self._at_yes and not self._still_aimed(self._at_yes):
-                return self._ended() or other
+        if self.approved and self._prev_op == "confirm" and self._at_yes and not self._still_aimed(self._at_yes):
+            return self._ended() or other
+        doomed = self._doomed(fg, c.text)
+        if sends:
+            draft = (self.per.focused_value() or (self._typed if self._typed_in == fg else "")).strip()
+            question = f"发送「{draft[:24]}」" if draft else f"按 {c.text}，把输入框里的内容发出去"
+        elif empties:
+            question = "清倒废纸篓，里面的东西都会永久删除"
+        elif button:
+            question = f"按下「{button[:24]}」"
+        elif doomed:
+            question = ("永久删除" if c.text == "shift+delete" else "删除") + doomed
         else:
-            doomed = self._doomed(fg, c.text)
-            if sends:
-                draft = (self.per.focused_value() or (self._typed if self._typed_in == fg else "")).strip()
-                question = f"发送「{draft[:24]}」" if draft else f"按 {c.text}，把输入框里的内容发出去"
-            elif empties:
-                question = "清倒废纸篓，里面的东西都会永久删除"
-            elif button:
-                question = f"按下「{button[:24]}」"
-            elif doomed:
-                question = ("永久删除" if c.text == "shift+delete" else "删除") + doomed
-            else:
-                # (in a mail program everything counts as writing, but Delete may be for the mail itself)
-                program, kind = P.process_name(P.window_pid(fg)).lower(), self.per.focused_type() if "delete" in c.text else 0
-                file = P.window_class(fg) == _DIALOG and kind != effects.EDIT
-                edits = not file and (program in _TAKES_BACK or kind == effects.EDIT or kind == effects.DOCUMENT and program not in MAIL_APPS)
-                mail = program in MAIL_APPS and kind != effects.EDIT
-                risk = ("" if edits else "永久删除") if c.text == "shift+delete" else self._erases(fg) if system.EMPTIES and c.text in system.ERASES else self.risk if (
-                    c.text in _SEND_KEYS and not self._writes(fg)
-                    or c.text == "delete" and (file or mail or not self._writes(fg) and program not in _DECKS)) else ""
-                question = f"按 {c.text} 执行「{risk}」" if risk else ""
-            if question and not (doomed and c.text != "shift+delete" and self._agreed_to(doomed)):
-                aimed = self._aimed()
-                self.control.told = ("删除选中的文件" if P.window_class(fg) in _FOLDERS else "删除选中的内容") if doomed and system.EMPTIES else ""
-                yes = self.control.ask(question)
-                self.control.told = ""
-                if not yes:
-                    return self._refused("没有发送，草稿还在输入框里" if sends else "")
-                if self._in_our_bar():
-                    self._front(fg)
-                if not self._still_aimed(aimed) or doomed and self._doomed(fg, c.text) != doomed:
-                    return self._ended() or other
+            # (in a mail program everything counts as writing, but Delete may be for the mail itself)
+            program, kind = P.process_name(P.window_pid(fg)).lower(), self.per.focused_type() if "delete" in c.text else 0
+            file = P.window_class(fg) == _DIALOG and kind != effects.EDIT
+            edits = not file and (program in _TAKES_BACK or kind == effects.EDIT or kind == effects.DOCUMENT and program not in MAIL_APPS)
+            mail = program in MAIL_APPS and kind != effects.EDIT
+            risk = ("" if edits else "永久删除") if c.text == "shift+delete" else self._erases(fg) if system.EMPTIES and c.text in system.ERASES else self.risk if (
+                c.text in _SEND_KEYS and not self._writes(fg)
+                or c.text == "delete" and (file or mail or not self._writes(fg) and program not in _DECKS)) else ""
+            question = risk
+        question = self._named_risk(system.by_key(self, fg, c.text), fg) or question
+        aimed = self._aimed() if question else ()
+        ask = bool(question) and not (doomed and c.text != "shift+delete" and self._agreed_to(doomed)) and not self._given(question) and self._must_ask(question)
+        if isinstance(ask, Outcome):
+            return ask
+        if question and not ask and doomed and self._doomed(fg, c.text) != doomed:
+            return self._ended() or other          # (that may have taken two seconds, and something else is selected now)
+        if ask:
+            self.control.told = ("删除选中的文件" if P.window_class(fg) in _FOLDERS else "删除选中的内容") if doomed and system.EMPTIES else ""
+            yes = self._asked(question)
+            self.control.told = ""
+            if not yes:
+                return self._refused("没有发送，草稿还在输入框里" if sends else "")
+            if self._in_our_bar():
+                self._front(fg)
+            if not self._still_aimed(aimed) or doomed and self._doomed(fg, c.text) != doomed:
+                return self._ended() or other
         agreed = self.approved or bool(question)
         self.approved, self._agreed = False, ("", "")
         out = self._interrupted()
@@ -1814,6 +2231,46 @@ class Executor:
         self._until(lambda: self.per.focused_type() not in (0, 50032, 50033), 0.4, 0.03)
         return out
 
+    def _uninstall(self, c: Command) -> Outcome:
+        """Start the program's own uninstaller and have it in front."""
+        one, near = programs.find(c.text, self.launcher.installed())
+        if one is None:
+            return Outcome("failed", f'No installed program is called "{c.text}"' + (": there is " + ", ".join(f'"{n}"' for n in near) if near else
+                                                                                    ". An app from the Store is listed only in open \"ms-settings:appsfeatures\"") + ".")
+        out = self._yes(f"卸载「{one.name}」", "{}", None)
+        if out:
+            return out
+        front, before, since = user32.GetForegroundWindow() or 0, {w.hwnd for w in self.windows()}, {}
+        start, began, told = self.launcher.uninstall(one), time.monotonic(), False
+        self._acted()
+        self.dirty = True
+
+        def up() -> int | str:
+            nonlocal told
+            if start.error:
+                return "error"
+            now = time.monotonic()
+            if start.error is None and now - began > 1.0 and not told:       # Windows does not say that it is asking, and nobody but them can answer
+                told = True
+                self.emit({"type": "say", "text": "Windows 在问要不要允许，请点“是”"})
+            for w in self.windows():
+                if w.hwnd not in before and P.window_class(w.hwnd) not in _DESKTOP and now - since.setdefault(w.hwnd, now) >= 0.15:
+                    return w.hwnd
+            return "gone" if not start.there() else 0
+
+        got = self._until(up, 25.0)
+        if not got and start.error is None:        # they have not answered Windows yet
+            got = self._until(up, 90.0)
+        if self._ended():
+            return self._ended()
+        if got == "error":
+            return Outcome("failed", "The user did not allow it." if start.error == programs.DECLINED else f'The uninstaller of "{one.name}" does not start (error {start.error}).')
+        if got == "gone":
+            return Outcome("failed", f'"{one.name}" is uninstalled already: its uninstaller did it without a window. Nothing is left to do about it.')
+        if not got:
+            return Outcome("failed", f'The uninstaller of "{one.name}" was started and has shown no window yet.')
+        return self._bring(got, 1.0)
+
     def _browse(self, hwnd: int, url: str) -> Outcome | None:
         """Type an address into a new tab of the browser that is open. None: the tab did not come up, and nothing was typed."""
         if not self._front(hwnd):
@@ -1835,6 +2292,12 @@ class Executor:
         self.input.combo("enter")
         return self._bring(hwnd, 1.5)
 
+    @staticmethod
+    def _start_page() -> bool:
+        """Is the page in front on which Excel, Word or PowerPoint offers documents? Its title is the bare name of the program."""
+        fg = user32.GetForegroundWindow() or 0
+        return P.window_class(fg) in P.OFFICE and _bare_title(fg) in _BLANKS
+
     def _blank(self, c: Command) -> Outcome:
         """Office was started, or asked for a new document: get to it. It is taken for one only when its title says that it
         is new and has no name yet. Nothing on the start page is ever used by its place: what stands first there can be
@@ -1842,7 +2305,7 @@ class Executor:
         def now() -> tuple[str, str]:
             """What is in front ("" while that is not clear), and the title, for a start page the program's name."""
             hwnd = user32.GetForegroundWindow() or 0
-            title = re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", P.window_title(hwnd)).strip()
+            title = _bare_title(hwnd)
             if title in _BLANKS:
                 self._were.discard(hwnd)           # the document comes up in this same window
                 return "start", title
@@ -1877,30 +2340,35 @@ class Executor:
 
     def _save_as(self, c: Command) -> Outcome:
         """Save the document in front under this path: open the Save As dialog with the key the program
-        uses for it, put the whole path into the file name box, confirm, and wait for the file."""
+        uses for it, put the whole path into the file name box, confirm, and wait for the file. A name alone goes where the dialog
+        opens, which is beside the document; whether there is such a file already only the program knows then, and it says so."""
         path = os.path.normpath(os.path.expanduser(c.text.strip().strip('"')) if system.save_as else c.text.strip().strip('"'))
         out = self._astray()
         if out:
             return out
         fg = user32.GetForegroundWindow() or 0
-        if not re.match(system.PATH, path) or not fg or P.window_pid(fg) == self.per.self_pid:
+        full = bool(re.match(system.PATH, path))
+        if not fg or P.window_pid(fg) == self.per.self_pid or not full and (system.save_as or not path.strip(". ") or re.search(r'[\\/:*?"<>|]', path)):
             return Outcome("failed", f"saveas needs a full path like {system.PATH_EXAMPLE} and a document window in front.")
-        old = os.path.getmtime(path) if os.path.exists(path) else 0.0
-        out = self._yes(os.path.basename(path) if old else "", "覆盖已有的 {}", None)
+        old = os.path.getmtime(path) if full and os.path.isfile(path) else 0.0
+        out = self._yes(os.path.basename(path) if old else "", "覆盖已有的「{}」", None)
         if out:
             return out
         if not self._front(fg):                    # (the question may have taken the keyboard)
             return Outcome("failed", f'"{system.named(fg, P.window_title(fg))[:40]}" does not come to the front. Nothing was saved.')
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if full:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
         if system.save_as:
             self._acted()
             self.dirty = True
             return system.save_as(self, path, fg)
         proc = P.process_name(P.window_pid(fg)).lower()
         f12 = proc in ("excel.exe", "winword.exe", "powerpnt.exe", "mspaint.exe", "wps.exe", "et.exe", "wpp.exe", "visio.exe")
-        if f12:
+        dlg = fg if savebox.is_open(fg, P.window_title(fg)) else 0           # what is printed to a PDF, or downloaded, has its dialog open: another key would end that
+        fg = user32.GetWindow(dlg, 4) or fg if dlg else fg                   # (4: the window it belongs to)
+        if f12 and not dlg:
             self.input.focus_document(fg)          # a side pane may hold the keyboard
-        if proc in ("excel.exe", "et.exe") and self.per.focused_type() == effects.EDIT:
+        if not dlg and proc in ("excel.exe", "et.exe") and self.per.focused_type() == effects.EDIT:
             self.input.combo("enter")              # a cell still being edited swallows F12: finish the cell first
             self._until(lambda: self.per.focused_type() != effects.EDIT, 0.5)
         self._acted()
@@ -1912,7 +2380,7 @@ class Executor:
             return cur if cur not in (0, fg) and P.window_title(cur) and P.window_pid(cur) != self.per.self_pid else 0
 
         # the first Save As of a session can take many seconds; when nothing at all has come after four, the key was swallowed
-        for secs in (4.0, 11.0):
+        for secs in () if dlg else (4.0, 11.0):
             self.input.combo("f12" if f12 else "ctrl+shift+s")
             dlg = self._until(another, secs)
             if dlg or self._ended():
@@ -1926,33 +2394,123 @@ class Executor:
         if not self._until(lambda: self.per.focused_type() in (effects.EDIT, 50003), 6.0):
             return self._ended() or Outcome("failed", f'"{title}" is open, but its file name box does not take the keyboard.')
         self.settle(0.8)
+        if user32.GetForegroundWindow() != dlg:    # (they have gone elsewhere: these keys are for nobody else)
+            return self._ended() or Outcome("stale", f'"{title}" is open, but another window came to the front. Nothing was saved yet. Look again.')
+        # (now: some kinds of file take the dialog to a folder of their own, and the way to PDF leads over them)
+        file = path if full else os.path.join(at, path) if (at := savebox.folder(dlg)) else ""
+        if file and os.path.isdir(file) and not savebox.ending(path):        # a folder is called so: the dialog would only go into it
+            box = savebox.kinds_box(dlg)
+            own = savebox.own(*(savebox.kinds(box) if box else ([], -1)), proc)
+            path, file = (f"{x}.{own}" if own else x for x in (path, file))
+        out, whole = self._as_kind(dlg, path, proc)          # (before the name: the dialog changes its ending with the kind)
+        if out:
+            return out
+        made = savebox.ending(path) in savebox.MADE
+        was = savebox.lies_there(file, not whole) if file else {}
+        there = savebox.lies_there(file, True) if file and whole else {}
+        name = os.path.splitext(os.path.basename(path))[0]
+        had = name.lower() in P.window_title(fg).lower()                     # then that it is in the title says nothing
+        calm, new = 0.0, ""                        # since when the document has been in front again, with nothing over it; and what has been written
         self.input.combo("alt+n")                  # the file name box, whatever had the focus
         self._until(lambda: self.per.focused_type() == effects.EDIT, 0.5, 0.03)
         self.input.combo("ctrl+a")
-        eff = effects.act(self.per, self.input, "type", None, path, hwnd=dlg, stop=self._cut)
-        if not eff.ok or (self.per.focused_value() or path).strip() != path:
+        eff = effects.act(self.per, self.input, "type", None, file or path, hwnd=dlg, stop=self._cut)
+        if not eff.ok or (self.per.focused_value() or file or path).strip() != (file or path):
             return self._ended() or Outcome("failed", f'The file name box of "{title}" does not hold the path. Nothing was saved. {eff.note}')
+        if user32.GetForegroundWindow() != dlg:
+            return self._ended() or Outcome("stale", f'"{title}" is open, but another window came to the front. Nothing was saved yet. Look again.')
         self.input.combo("enter")
 
-        def end() -> str:
-            cur = user32.GetForegroundWindow() or 0
-            if cur != dlg and os.path.exists(path) and os.path.getmtime(path) > old:
-                return "saved"
-            return P.window_title(cur) if cur not in (0, dlg, fg) else ""
+        def busy(cur: int) -> bool:                # (not the document itself: it may be called "Energy saving plan")
+            return cur not in (0, dlg, fg) and bool(_BUSY.search(P.window_title(cur).replace(name, "")))
 
+        def end() -> str:
+            nonlocal calm, new, fg
+            cur = user32.GetForegroundWindow() or 0
+            if fg == dlg and cur not in (0, dlg) and P.window_class(cur) != "#32770":
+                fg = cur                           # (a dialog that belonged to no window: behind it lay this)
+            if cur == dlg:
+                calm = 0.0
+                return ""
+            if file:
+                new = next((f for f, t in savebox.lies_there(file, not whole).items() if t > was.get(f, 0.0)), "")
+                if new:
+                    return "saved" if not (made or busy(cur)) or savebox.finished(new) else ""
+            if busy(cur):
+                calm = 0.0
+                return ""
+            if not file and cur == fg and name.lower() in P.window_title(fg).lower():
+                calm = calm or time.monotonic()
+                if not had or time.monotonic() - calm > 2:
+                    return "saved"
+            return P.window_title(cur) if cur not in (0, fg) else ""
+
+        if savebox.ending(path) in ("mp4", "wmv"):           # (PowerPoint makes it while one goes on working, for minutes)
+            came = self._until(end, 4.0)
+            if came == "" and user32.GetForegroundWindow() == fg:
+                return Outcome("stale", f"The video {path} is being made now. That takes minutes, with a bar for it at the bottom of the window, and the program has to stay open until then. It is not there yet.")
         came = self._until(end, 15.0)
-        if came and old and re.search(r"确认|confirm", came, re.I):
-            self.input.combo("alt+y")              # "replace the existing file?": the person already said yes
-            came = self._until(lambda: (got := end()) != came and got, 15.0)
+        if came == "" and (made and file or busy(user32.GetForegroundWindow() or 0)):       # "Publishing...": it is at it
+            came = self._until(end, 60.0)
+        plain = bool(re.match(r"\s*(?:确认|confirm)", came or "", re.I))                      # (and not "文件转换 - 订单确认.txt")
+        swap = None if plain or came in (None, "", "saved") else self._replaces()
+        if plain or swap:                          # "replace the existing file?"
+            box = user32.GetForegroundWindow() or 0
+            if not old:                            # nobody knew of it before
+                out = self._yes(os.path.basename(path), "覆盖已有的「{}」", None)
+                if out:
+                    if out.status == "refused" and not self._cut() and self._front(box):
+                        self.input.combo("alt+n" if plain else "esc")      # (the one with only Yes and No does not hear Escape)
+                        if self._until(lambda: user32.GetForegroundWindow() == dlg, 1.5):
+                            self.input.combo("esc")
+                    return out
+                if not self._front(box):
+                    return self._ended() or Outcome("stale", f'"{came}" is waiting for an answer: whether to replace the old {path}. The user says yes.')
+            if swap:
+                effects.act(self.per, self.input, "click", swap, stop=self._cut, restore=self._own_pointer, show=self._show)
+            if plain or swap.kind != "button":
+                self.input.combo("alt+y" if plain else "enter")
+            came = self._until(lambda: (got := end()) and (got == "saved" or user32.GetForegroundWindow() != box) and got, 15.0)
         if came == "saved":
-            return OK
+            return Outcome("ok", f"It is called {os.path.basename(new)}.") if new not in ("", file) and savebox.ending(path) else OK
+        if came == "" and (busy(user32.GetForegroundWindow() or 0) or made and file and os.path.exists(file) and not savebox.finished(file)):
+            return self._ended() or Outcome("stale", f"{path} is still being written. Look again before saying that it is there.")
+        other = [os.path.basename(f) for f in savebox.lies_there(file, True) if f != file and f not in there] if file and whole else []
         return self._ended() or Outcome("failed", f'{path} was not written. "{came}" is waiting for an answer.' if came else
-                                        f"{path} was not written, and no message says why.")
+                                        f"{path} was not written" + (f', but "{other[0]}" was: it is of another kind than was wanted, and it is what is open now.' if other else ", and no message says why."))
+
+    def _as_kind(self, dlg: int, path: str, program: str) -> tuple[Outcome | None, bool]:
+        """Choose the kind of file that the ending of `path` stands for. Nothing said: it is chosen, or the dialog has no such choice.
+        And whether the file will be called just so, with no other ending put behind it."""
+        end, box = savebox.ending(path), savebox.kinds_box(dlg)
+        names, now = savebox.kinds(box) if end and box else ([], -1)
+        want = savebox.pick(names, end)
+        if names and savebox.cannot(names, end, program):
+            title = P.window_title(dlg)
+            self.input.combo("esc")
+            shut = self._until(lambda: user32.GetForegroundWindow() != dlg, 1.5)
+            return self._ended() or Outcome("failed", f'This program cannot save as .{end}: its list "Save as type" has no such kind. Nothing was saved, and "{title}" is {"closed again" if shut else "still open"}.'
+                                            + (' For a PDF print it, to "Microsoft Print to PDF".' if end == "pdf" else "")), True
+        whole = want is not None or end in savebox.MADE
+        if want is None or want == now or now >= 0 and savebox.pick([names[now]], end) is not None and "*.*" not in names[now]:
+            return None, whole
+        savebox.choose(box, want)
+        if self._until(lambda: savebox.chosen(box) == want, 2.0, 0.03):
+            return self._ended(), whole
+        return self._ended() or Outcome("failed", f'"{P.window_title(dlg)}" is open. "{names[want]}" could not be chosen in its list "Save as type". Nothing was saved.'), whole
+
+    def _replaces(self) -> P.Element | None:
+        """What says "replace the old file" in the box in front, where a program asks that in words of its own, as Word and Excel do."""
+        there = self.look().elements
+        if not any(re.search(r"已(?:经)?存在|already exists", e.name, re.I) for e in there):
+            return None
+        return next((e for e in there if re.search(r"替换(?:现有|已有|原有)|replace (?:the )?existing", e.name, re.I) and e.kind != "text"), None) or next(
+            (e for e in there if e.kind == "button" and re.fullmatch(r"(?:是|替换|yes|replace)\s*(?:\(&?\w\))?", e.name.strip(), re.I)), None)
 
     # ------------------------------------------------------------------ the rest
     def _say(self, c: Command) -> Outcome:
         self._acted()
-        self.emit({"type": "say", "text": c.text, **self._subject(c.text)})
+        self.emit({"type": "say", "text": c.text, **self.place(c.text, c), **({"show": shown(c.look)} if c.look else {})})
         return OK
 
     def _see(self, c: Command) -> Outcome:
@@ -1973,11 +2531,18 @@ class Executor:
         """Never "ok": the model would go on, and report as done what nobody did."""
         return Outcome("unknown", f"The app cannot carry out `{c}`. It was not run, and nothing after it was.")
 
-    _OTHERS = {**dict.fromkeys(("tap", "dtap", "rtap", "swipe"), _tap), **dict.fromkeys(("set", "preset", "record"), _set),
+    _OTHERS = {**dict.fromkeys(("tap", "dtap", "rtap", "swipe"), _tap), **dict.fromkeys(("set", "preset", "record", "self"), _set),
                **dict.fromkeys(("minimize", "maximize"), _size), **dict.fromkeys(("look", "see"), _see),
-               "type": _type, "key": _key, "keys": _keys, "scroll": _scroll, "await": _await, "await_edit": _await_edit, "folders": _folders,
-               "expect": _expect, "switch": _switch, "open": _open, "blank": _blank, "saveas": _save_as, "say": _say,
+               "type": _type, "replace": _replace, "key": _key, "keys": _keys, "scroll": _scroll, "await": _await, "await_edit": _await_edit, "folders": _folders,
+               "expect": _expect, "switch": _switch, "open": _open, "blank": _blank, "saveas": _save_as, "uninstall": _uninstall, "say": _say,
                "clear": _clear, "wait": _wait}
+
+
+def document(title: str) -> str:
+    """What a window has open and which program it is, without what changes while one works: "周报 - Word"."""
+    parts = [x.strip(" ●•*\u200e\u202a\u202c") for x in re.split(r"\s+[-–—]\s+", title)]
+    parts = [re.sub(r"[「」]", "", x) for x in parts if x]
+    return " - ".join((parts[0], parts[-1]) if len(parts) > 1 else parts)[:60]
 
 
 def thin(snap: P.Snapshot) -> bool:
@@ -1996,6 +2561,10 @@ def shut(snap: P.Snapshot) -> bool:
 
 
 _IN_CELL = re.compile(r"""([A-Z]{1,3}[1-9]\d{0,6})\s*(?:=|:|是|为)\s*["'“]?(.+?)["'”]?""")
+
+
+def _bare_title(hwnd: int) -> str:
+    return re.sub(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]", "", P.window_title(hwnd)).strip()
 
 
 def _splash(hwnd: int) -> bool:

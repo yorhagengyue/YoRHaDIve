@@ -1,0 +1,7 @@
+# Mac 版的耳朵（语音识别）。单独一个环境，macOS 14 以上，Python 3.12，只在本机算，不上网。
+#   uv venv --python 3.12 .venv-stt && uv pip install -p .venv-stt -r requirements-stt-mac.txt
+# 只有 X-ASR 这一条路，不装 Whisper，所以没有 faster-whisper；它带的 Silero VAD 单独放在 models/silero_vad_v6.onnx。
+sounddevice==0.5.5
+onnxruntime==1.26.0
+numpy==2.4.6
+sherpa-onnx==2.0.4

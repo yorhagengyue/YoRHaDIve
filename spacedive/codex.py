@@ -183,6 +183,7 @@ class _Turn:
         self.heard = 0.0                  # when the last event arrived
         self.done = False                 # the server has ended it
         self.said: list[str] = []         # lines handed to the caller, who may have run them
+        self.unrun = 0                    # so many of the last of these it has only read so far
         self.taken = False                # the caller has been given the whole reply
         self.gate = threading.Lock()      # orders `said` against a steer from another thread
         self.steer = ""                   # a correction that the model has not begun to answer yet
@@ -200,6 +201,7 @@ class _Server:
         self.temp = tempfile.TemporaryDirectory(dir=system.WORK or DATA, prefix="codex-", ignore_cleanup_errors=True)
         self.work = self.temp.name
         self.queue = queue.Queue()            # sign-in results, the only events outside a turn that matter
+        self.efforts: set[tuple[str, str]] = set()        # what the models of this account offer
         self.replies: dict[int, queue.Queue] = {}
         self.turns: dict[str, _Turn] = {}     # the running turn of each thread
         self.users = 0                        # how many replies are asked for over it at this moment
@@ -325,7 +327,7 @@ class _Server:
         return self.result(self.call(method, params), check)
 
     def models(self, check, *, fast_models: set[str] | None = None) -> tuple[str, ...]:
-        choices = []
+        choices, offered = [], set()
         cursor = None
         while True:
             result = self.rpc("model/list", {"includeHidden": False, "limit": 100, "cursor": cursor}, check)
@@ -335,11 +337,13 @@ class _Server:
                 if (not item.get("hidden") and MODEL_ID.fullmatch(name) and EFFORT in efforts
                         and {"text", "image"}.issubset(item.get("inputModalities", ()))):
                     choices.append(name)
+                    offered |= {(name, e) for e in efforts}
                     if fast_models is not None and offers_fast(item):
                         fast_models.add(name)
             cursor = result.get("nextCursor")
             if not cursor:
                 break
+        self.efforts = offered
         if not choices:
             raise CodexError("Codex 未列出支持看图和 low 的模型，请检查登录。")
         return tuple(dict.fromkeys([m for m in STARTER_MODELS if m in choices] + choices))
@@ -383,7 +387,8 @@ class _Server:
         inputs.extend({"type": "image", "url": f"data:{mime};base64,{b}"} for b in msg.get("images", ()))
         self.turns[turn.thread.id] = turn
         turn.start = self.call("turn/start", {"threadId": turn.thread.id, "input": inputs,
-                                              "model": turn.thread.key[0], "effort": EFFORT})
+                                              "model": turn.thread.key[0],
+                                              "effort": msg["effort"] if (turn.thread.key[0], msg.get("effort")) in self.efforts else EFFORT})
 
     def leave(self, turn):
         if self.turns.get(turn.thread.id) is turn:
@@ -440,7 +445,7 @@ class _Server:
                     # From here on the model answers the correction, in a new message.
                     with turn.gate:
                         turn.steer = ""
-                        turn.said = []
+                        turn.said, turn.unrun = [], 0
                     current, reply = None, ""
                     stats["steered"] = stats.get("steered", 0) + 1     # live()'s caller sees where the new plan begins
                 elif item.get("phase") not in (None, "final_answer"):
@@ -517,7 +522,7 @@ class _Server:
                 return False
             turn.settled.clear()                   # no line may slip out between `said` and the reply
             turn.steer = f"steer-{time.monotonic_ns()}"
-            said = list(turn.said)
+            said = turn.said[:len(turn.said) - turn.unrun]
         deadline = time.monotonic() + 1
 
         def check():
@@ -604,8 +609,8 @@ class CodexRuntime:
         self.lock = threading.Lock()
         self.closed = threading.Event()
         self.server = None
-        self.brains = {}                      # planner and answers, whose prompts get a spare thread
-        self.spares: dict[bool, _Thread] = {}
+        self.brains = {}                      # planner, answers and second looks, whose prompts get a spare thread
+        self.spares: dict[object, _Thread] = {}
         # The questions' thread. It is taken out while it answers, so nothing can expire or reuse it.
         self.thread = None
         self.chain = None                     # the answering thread that a follow-up may continue
@@ -656,6 +661,12 @@ class CodexRuntime:
         if server:
             server.close(force=True)
 
+    def _give_up(self):
+        """Something could not be set up or put away. The connection is not built on any more, unless a reply is coming over it: a plan
+        that is being carried out does not end because a question beside it got no answer."""
+        if self.server is None or not self.server.users:
+            self._disconnect()
+
     def _drop(self, thread):
         """Let the server forget a thread, or end the server."""
         if thread is None or thread.server is not self.server:
@@ -669,7 +680,7 @@ class CodexRuntime:
         try:
             self.server.rpc("thread/unsubscribe", {"threadId": thread.id}, check)
         except Exception:
-            self._disconnect()
+            self._give_up()
 
     def _expire(self, target):
         with self.lock:
@@ -717,7 +728,8 @@ class CodexRuntime:
         finally:
             self.lock.release()
         for brain in self.brains.values():
-            brain.prepare()
+            if not brain.apart:
+                brain.prepare()
         return self.models
 
     def prepare(self, brain, done=None):
@@ -728,7 +740,7 @@ class CodexRuntime:
             threading.Thread(target=self._prepare, args=(brain, done), daemon=True, name="codex-spare").start()
 
     def _ready(self, brain):
-        spare, server = self.spares.get(brain.qa), self.server
+        spare, server = self.spares.get(brain.kind), self.server
         return bool(spare and server and spare.server is server and not server.dead
                     and spare.key == (self.model, brain.system, self.fast) and time.monotonic() - spare.born < SPARE_S)
 
@@ -746,19 +758,27 @@ class CodexRuntime:
                     raise TimeoutError
 
             try:
-                self._drop(self.spares.pop(brain.qa, None))
+                self._drop(self.spares.pop(brain.kind, None))
                 self._connect(check)
                 if not self.verified:
                     self._refresh(check)
                 if self.model in self.models:
-                    self.spares[brain.qa] = self.server.start(self.model, brain.system, self.fast, check)
+                    self.spares[brain.kind] = self.server.start(self.model, brain.system, self.fast, check)
             except CodexError:
                 pass                               # whoever asks next is told why
             except Exception:
-                self._disconnect()
+                self._give_up()
 
     def _claim(self, brain, task, messages, key, check):
         """The thread for a request, and whether it has seen the earlier messages itself."""
+        if brain.apart:                       # it knows nothing of what is going on, and leaves the answers' thread alone
+            ready = self._ready(brain)
+            thread = self.spares.pop(brain.kind, None)
+            if not ready:
+                self._drop(thread)
+                self._connect(check)
+                thread = self.server.start(*key, check)
+            return thread, False
         qa = brain.qa
         if self.timer:
             self.timer.cancel()
@@ -784,7 +804,7 @@ class CodexRuntime:
         if not seen:
             self._drop(thread)
             ready = self._ready(brain)
-            thread = self.spares.pop(qa, None)
+            thread = self.spares.pop(brain.kind, None)
             if not ready:
                 self._drop(thread)
                 self._connect(check)
@@ -822,7 +842,7 @@ class CodexRuntime:
             if self.cfg.codex_paused:
                 raise CodexError("Codex 已暂停，可从托盘恢复。")
             if (self.closed.is_set() or model != self.model or prefer_fast != self.cfg.codex_fast
-                    or cancelled() or (qa and gen != self.generation)):
+                    or cancelled() or (qa and not brain.apart and gen != self.generation)):
                 raise _Cancelled
             now = time.perf_counter()
             if now >= end or now - max(quiet, turn.heard if turn else 0) >= idle:
@@ -842,7 +862,7 @@ class CodexRuntime:
         except _Cancelled:
             raise                                  # a late reply is dropped by the reader
         except Exception:
-            self._disconnect()
+            self._give_up()
             raise
         finally:
             self.lock.release()
@@ -894,7 +914,7 @@ class CodexRuntime:
                 brain.turn = None
             stats.setdefault("total_s", round(time.perf_counter() - end + timeout, 3))
             if task:
-                task.cut = None if turn.taken else list(turn.said)
+                task.cut = None if turn.taken else turn.said[:len(turn.said) - turn.unrun]
             with self.lock:
                 server.users -= 1
                 if self.server is server:
@@ -907,15 +927,17 @@ class CodexRuntime:
 
 
 class CodexBrain:
-    def __init__(self, runtime, system, *, qa=False):
+    def __init__(self, runtime, system, *, qa=False, apart=False):
+        """`qa`: only text comes back, no plan. `apart`: each question by itself, whatever else is being asked or answered."""
         self.runtime = runtime
         self.system = system
-        self.qa = qa
+        self.qa, self.apart = qa, apart
+        self.kind = "apart" if apart else qa
         self.last_stats = {}
         self.abort = None
         self.task = None
         self.turn = None
-        runtime.brains[qa] = self
+        runtime.brains[self.kind] = self
 
     @property
     def model(self):
@@ -949,6 +971,13 @@ class CodexBrain:
         out, live() goes on with the new one. False: there was nothing to steer."""
         turn = self.turn
         return bool(turn) and turn.thread.server.steer(turn, text)
+
+    def not_run(self, n) -> None:
+        """The last `n` lines were handed out, and are not carried out yet: whoever corrects this reply has to know."""
+        turn = self.turn
+        if turn and turn.unrun != n:
+            with turn.gate:
+                turn.unrun = min(n, len(turn.said))
 
     def live(self, messages, *, timeout=TOTAL_S, idle=IDLE_S, cancelled=lambda: False, preview=None, primed=False):
         """Yield the lines of the reply; those of a plan as soon as each is complete, and those of a

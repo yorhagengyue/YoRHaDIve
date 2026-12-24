@@ -27,9 +27,10 @@ STATES = {
 }
 
 
-def launch():
+def launch(again: bool = False):
     if APP:                                        # by way of the system, or it would be a part of the program that starts it. Waits until it has ended
-        return subprocess.Popen(["/usr/bin/open", "-W", "-g", str(APP)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # `again`: by the one that is just ending. It still counts as running, and without -n that one would only be called to the front
+        return subprocess.Popen(["/usr/bin/open", *(["-n"] if again else ["-W"]), "-g", str(APP)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     flags = ["-B", "-X", "utf8"] if INSTALLED else []
     return subprocess.Popen([str(GUI_PYTHON), *flags, "-m", "spacedive", "--timings"], cwd=str(ROOT),
                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,

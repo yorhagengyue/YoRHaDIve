@@ -17,7 +17,9 @@ from ctypes import wintypes
 from pathlib import Path
 
 from . import perception as P
+from . import programs
 from .launching import BROWSERS, Names, _web  # noqa: F401
+from .person import person
 
 user32 = ctypes.WinDLL("user32", use_last_error=True)
 
@@ -109,17 +111,34 @@ def _by_hand(fn):
     return one
 
 
+def _taken(vk: int) -> bool:
+    """Has another program claimed Alt and this letter, wherever it is pressed? Windows gives a key to one only. Takes some microseconds."""
+    if user32.RegisterHotKey(None, _TRY, 0x0001, vk):
+        user32.UnregisterHotKey(None, _TRY)
+        return False
+    return True
+
+
+_TRY = 0x5D01                     # a number for that question, and for nothing else
+
+
 class Input:
     def __init__(self) -> None:
         self.last_inject = 0.0
         self.hand = threading.RLock()                 # held while we move or press the mouse
         self.left_at: tuple[tuple[int, int], ...] = ()       # where we last left the pointer: as asked for, and as it was read back
+        self.put_at = 0.0             # and when that was
         self.last_mouse = 0.0         # when we last moved or pressed the mouse ourselves
         self.typing_delay = 0.004     # seconds between character chunks
         self.soft = False             # lines are ended with Shift+Enter
+        self.pace = None              # for a sheet: what waits until a cell is being written in, and until it has been left (effects._Cells)
+        self.meant = False            # they spoke of such a key themselves, or of what another program does with it (a picture of the screen)
+        self.into = 0                 # the window that text is meant for, where that was settled a while before it goes out. 0: the one in front then
         self.chunk = 24
         self.cut = ""                 # why the last text() ended early: "stopped", "focus" (another window came to the front)
         self.missed: tuple[int, float] | None = None      # a window that would not come to the front, and when that was
+        self._borrowed = 0.0          # since when their mouse is borrowed, up to the click it was borrowed for
+        self.their_place: tuple[int, int] | None = None        # where they have the pointer, while it is away for us and will be given back
 
     # -- plumbing -------------------------------------------------------------
     def _send(self, items: list[INPUT]) -> bool:
@@ -138,7 +157,8 @@ class Input:
             return False
         hwnd, when = self.missed
         front = user32.GetForegroundWindow() or 0
-        if front == hwnd or (front and P.window_pid(front) == P.window_pid(hwnd)) or time.monotonic() - when > 5:
+        # (a list that hung off a button and has closed by itself: nothing is waiting for it any more)
+        if front == hwnd or (front and P.window_pid(front) == P.window_pid(hwnd)) or not user32.IsWindow(hwnd) or time.monotonic() - when > 5:
             self.missed = None
         return self.missed is not None
 
@@ -166,11 +186,19 @@ class Input:
         return INPUT(type=INPUT_MOUSE, mi=MOUSEINPUT(dx, dy, data & 0xFFFFFFFF, flags, 0, MAGIC))
 
     # -- keyboard -------------------------------------------------------------
+    @staticmethod
+    def _given_back(*codes: int) -> None:
+        """Return was the yes to a question until a moment ago, whoever presses it, and would come to us again and to nobody else."""
+        end = time.monotonic() + 0.4
+        while person.taken.intersection(codes) and time.monotonic() < end:
+            time.sleep(0.005)
+
     def presses(self, names: list[str], gap: float = 0.018) -> bool:
         """Several single keys one after another, as fast as an app reliably takes them."""
         codes = [_vk(n) for n in names]
         if any(c is None for c in codes) or self._astray():
             return False
+        self._given_back(*codes)
         for c in codes:
             self._send([self._key(c), self._key(c, flags=KEYEVENTF_KEYUP)])
             time.sleep(gap)
@@ -182,7 +210,15 @@ class Input:
             return False
         mods = [c for c in codes if c in MODIFIERS]
         keys = [c for c in codes if c not in MODIFIERS] or []
+        if mods == [0x12] and len(keys) == 1 and 0x41 <= keys[0] <= 0x5A and not self.meant and _taken(keys[0]):
+            # Alt+A opens a tab of Excel, and is WeChat's key for a picture of the screen: that lay over everything for seven hours.
+            # A menu or a ribbon is opened just as well by Alt and then the letter, and no other program hears of that
+            done = self._send([self._key(0x12), self._key(0x12, flags=KEYEVENTF_KEYUP)])
+            time.sleep(0.12)
+            return done and self._send([self._key(keys[0]), self._key(keys[0], flags=KEYEVENTF_KEYUP)])
         seq = [self._key(m) for m in mods]
+        if not mods:
+            self._given_back(*keys)
         for k in keys:
             seq += [self._key(k), self._key(k, flags=KEYEVENTF_KEYUP)]
         seq += [self._key(m, flags=KEYEVENTF_KEYUP) for m in reversed(mods)]
@@ -196,7 +232,7 @@ class Input:
         if self._astray():
             self.cut = "focus"
             return 0
-        begin = user32.GetForegroundWindow() or 0
+        begin = self.into or user32.GetForegroundWindow() or 0
         buf: list[INPUT] = []
         waiting = done = 0                         # characters in `buf`, characters sent
 
@@ -224,21 +260,34 @@ class Input:
                 if not flush() or not ok():
                     return done
                 vk = 0x0D if ch == "\n" else 0x09
+                self._given_back(vk)
                 line = [self._key(vk), self._key(vk, flags=KEYEVENTF_KEYUP)]
                 if ch == "\n" and self.soft:       # in a chat Enter would send it: with Shift it is a new line everywhere
                     line = [self._key(0x10), *line, self._key(0x10, flags=KEYEVENTF_KEYUP)]
+                cells = self.pace if self.pace and self.pace.wrote else None
                 self._send(line)
                 done += 1
+                if cells and not cells.left() and ok():
+                    self._send(line)               # it is still being written in: the key was lost
+                    cells.left()
                 if ch == "\n":
                     time.sleep(self.typing_delay)
                 continue
+            first = self.pace and not self.pace.wrote
             data = ch.encode("utf-16-le")
             for i in range(0, len(data), 2):
                 unit = int.from_bytes(data[i:i + 2], "little")
                 buf.append(self._key(scan=unit, flags=KEYEVENTF_UNICODE))
                 buf.append(self._key(scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
             waiting += 1
-            if ord(ch) > 0x7F:
+            if first:                              # the first letter opens the cell, and only then do the others follow
+                self.pace.wrote, letter = True, list(buf)
+                if not flush():
+                    return done
+                if not self.pace.begun() and ok():
+                    self._send(letter)             # it was lost
+                    self.pace.begun()
+            elif ord(ch) > 0x7F:
                 # Chinese goes out one character at a time. Several in one batch reach a program with an
                 # input method running as the same character again and again, or only the first arrives
                 # (seen in Word and PowerPoint: 本周进度 came out as 度度度度, 本周进度汇报 as 本).
@@ -251,6 +300,51 @@ class Input:
         return done
 
     # -- mouse ----------------------------------------------------------------
+    # The person has their hand on the same mouse, and may move it at any moment. We borrow it for a click and give it back.
+    @staticmethod
+    def _wait_for_rest(secs: float = 0.4) -> None:
+        """Their hand is on its way somewhere: let it arrive first, but not for long, and not each time when it does not come to rest."""
+        end = time.monotonic() + (0.1 if person.restless else secs)
+        while (moving := time.monotonic() - person.moved < 0.08) and time.monotonic() < end:
+            time.sleep(0.01)
+        person.restless = moving
+
+    def _button(self, flag: int, x: int, y: int) -> bool:
+        """A button goes down or up at this point. When the pointer is not there any more, because their hand moved on, the
+        place goes out in one piece with the button, and nothing can come in between."""
+        now = self.cursor()
+        if abs(now[0] - x) + abs(now[1] - y) <= 1:
+            return self._send([self._mouse(flag)])
+        vx, vy, vw, vh = (user32.GetSystemMetrics(i) for i in (76, 77, 78, 79))
+        nx, ny = (((x - vx) * 65536 + vw - 1) // max(1, vw), ((y - vy) * 65536 + vh - 1) // max(1, vh))
+        return self._send([self._mouse(flag | MOUSEEVENTF_MOVE | 0x8000 | 0x4000, nx, ny)])
+
+    def borrow(self) -> tuple[int, int]:
+        """Where they have the pointer, before we take it: for give_back()."""
+        if time.monotonic() - self._borrowed > 1 or person.last > self._borrowed:       # (else it has just been waited for)
+            self._borrowed = time.monotonic()
+            self._wait_for_rest()
+        return self.cursor()
+
+    def _theirs(self) -> bool:
+        """Have they pressed something since we began to wait for their hand, or do they hold a button down? Ours would follow right on
+        top of theirs, or end what they drag."""
+        if person.last > self._borrowed or person.holds():
+            self._borrowed = 0.0
+            return True
+        return False
+
+    def give_back(self, back: tuple[int, int]) -> None:
+        """The pointer goes back to where they had it, and as much further as they have moved it since we put it somewhere. Not once they have
+        pressed a button since: they are somewhere else with it by now, and what they press on would be dragged along."""
+        self._borrowed = 0.0
+        # (the clock may stand still for 16 ms: "at the same time" can be just after)
+        (now, at) = (self.cursor(), self.left_at[-1]) if self.left_at and person.moved >= self.put_at else ((0, 0), (0, 0))
+        put = now != at and person.placed >= self.put_at         # (from the other end of a remote desktop: it is where they want it)
+        if not (put or person.clicked > self.put_at or person.holds()):
+            self.move(back[0] + now[0] - at[0], back[1] + now[1] - at[1])
+        self.their_place = None
+
     @staticmethod
     def cursor() -> tuple[int, int]:
         pt = wintypes.POINT()
@@ -265,7 +359,7 @@ class Input:
         self.last_inject = time.monotonic()
         user32.SetCursorPos(int(x), int(y))
         self.left_at = ((int(x), int(y)), self.cursor())      # (at the edge of the screen the two differ)
-        self.last_inject = self.last_mouse = time.monotonic()
+        self.last_inject = self.last_mouse = self.put_at = time.monotonic()
 
     @_by_hand
     def arrive(self, x: int, y: int, dwell: float = 0.16) -> None:
@@ -289,8 +383,13 @@ class Input:
               settle: bool = False) -> bool:
         """Click at screen pixel (x, y). With restore, the real pointer jumps back afterwards.
         `hold` is a key kept down during the click (0x11 Ctrl, 0x10 Shift): adding to a selection.
-        `settle` rests on the point first (for points on a canvas, see arrive)."""
-        back = self.cursor()
+        `settle` rests on the point first (for points on a canvas, see arrive).
+        False: it was not accepted, or they were at it themselves just then (system.pressed_since) and nothing was pressed."""
+        back = self.borrow() if restore or time.monotonic() - self._borrowed > 3 else (0, 0)       # (else effects.act has borrowed it)
+        if self._theirs():
+            return False
+        if restore:
+            self.their_place = back
         if settle:
             self.arrive(x, y)
         else:
@@ -304,25 +403,29 @@ class Input:
         self.missed = None                         # from here on what was clicked has the keyboard
         took = True
         for i in range(count):
-            took = self._send([self._mouse(down)]) and took
+            took = self._button(down, x, y) and took
             time.sleep(0.02)
-            took = self._send([self._mouse(up)]) and took
+            took = self._button(up, x, y) and took
             if i + 1 < count:
                 time.sleep(0.06)
         if hold:
             time.sleep(0.02)
             self._send([self._key(hold, flags=KEYEVENTF_KEYUP)])
-        self.last_mouse = time.monotonic()
+        self.last_mouse, self._borrowed = time.monotonic(), 0.0
         if restore:
             time.sleep(0.03)
-            self.move(*back)
+            self.give_back(back)
         return took
 
     @_by_hand
-    def drag(self, x1: int, y1: int, x2: int, y2: int, restore: bool = True) -> None:
-        back = self.cursor()
+    def drag(self, x1: int, y1: int, x2: int, y2: int, restore: bool = True) -> bool:
+        back = self.borrow()
+        if self._theirs():
+            return False
+        if restore:
+            self.their_place = back
         self.arrive(x1, y1)
-        self._send([self._mouse(MOUSEEVENTF_LEFTDOWN)])
+        self._button(MOUSEEVENTF_LEFTDOWN, x1, y1)
         time.sleep(0.06)
         steps = 18
         for i in range(1, steps + 1):
@@ -330,16 +433,18 @@ class Input:
             self._send([self._mouse(MOUSEEVENTF_MOVE, 0, 0)])
             time.sleep(0.012)
         time.sleep(0.05)
-        self._send([self._mouse(MOUSEEVENTF_LEFTUP)])
-        self.last_mouse = time.monotonic()
+        self._button(MOUSEEVENTF_LEFTUP, x2, y2)
+        self.last_mouse, self._borrowed = time.monotonic(), 0.0
         if restore:
             time.sleep(0.03)
-            self.move(*back)
+            self.give_back(back)
+        return True
 
     @_by_hand
     def wheel(self, notches: int, at: tuple[int, int] | None = None, restore: bool = True) -> None:
-        back = self.cursor()
+        back = self.cursor()                       # (a hand on its way is not waited for: nothing is pressed)
         if at:
+            self.their_place = back if restore else None
             self.move(*at)
             time.sleep(0.01)
         step = 1 if notches > 0 else -1
@@ -349,7 +454,7 @@ class Input:
         self.last_mouse = time.monotonic()
         if at and restore:
             time.sleep(0.02)
-            self.move(*back)
+            self.give_back(back)
 
     # -- windows --------------------------------------------------------------
     def focus_document(self, hwnd: int) -> bool:
@@ -367,13 +472,15 @@ class Input:
             return True
 
         user32.EnumChildWindows(wintypes.HWND(hwnd), proto(each), 0)
-        if not found:
-            return False
-        there = user32.GetWindowThreadProcessId(wintypes.HWND(found[0]), None)
+        return bool(found) and self.keyboard_to(found[0])
+
+    def keyboard_to(self, part: int) -> bool:
+        """Give the keyboard to this part of the window in front."""
+        there = user32.GetWindowThreadProcessId(wintypes.HWND(part), None)
         here = ctypes.windll.kernel32.GetCurrentThreadId()
         user32.AttachThreadInput(here, there, True)
         try:
-            user32.SetFocus(wintypes.HWND(found[0]))
+            user32.SetFocus(wintypes.HWND(part))
         finally:
             user32.AttachThreadInput(here, there, False)
         return True
@@ -447,6 +554,7 @@ class Launcher(Names):
 
     def load(self, force: bool = False) -> None:
         """Start-menu app list (name + AppID). Cached on disk because PowerShell takes a second."""
+        self.installed, self.uninstall = programs.installed, programs.Start
         if not force and self.cache.exists() and time.time() - self.cache.stat().st_mtime < 86400:
             try:
                 self.apps = json.loads(self.cache.read_text("utf-8"))

@@ -50,6 +50,19 @@ class Naming(unittest.TestCase):
         got = screen(*things).resolve(said, n)
         self.assertEqual(got.name if got else None, want, said)
 
+    def test_an_entry_of_a_menu_that_is_still_opening_is_used_without_the_mouse(self):
+        def like(ctype, frame, *can):
+            return SimpleNamespace(ctype=ctype, frame=frame, can=frozenset(can), readonly=False)
+        self.assertEqual(F.way("click", like(50011, "XAML", "invoke")), "invoke")
+        self.assertEqual(F.way("click", like(50011, "XAML", "invoke", "expand")), "mouse")      # it opens a menu of its own
+        self.assertEqual(F.way("click", like(50011, "Win32", "invoke")), "mouse")
+
+    def test_a_box_goes_by_what_stands_in_it_too(self):
+        page = screen("edit 搜索", "button 筛选", "button 应用商店")
+        self.assertEqual(T.resolve(page, "搜索应用", kind="edit").element.kind, "edit")
+        self.assertIsNone(T.resolve(screen("edit 搜索", "edit 应用"), "搜索应用", kind="edit").element)       # which of the two?
+        self.assertIsNone(T.resolve(page, "搜索应用").element)
+
     def test_a_loose_match_never_turns_the_meaning_around(self):
         for said, there in (("保存", "不保存"), ("Save", "Don't Save"), ("订阅", "取消订阅"), ("subscribe", "Unsubscribe"),
                             ("删除", "全部删除"), ("send", "Resend"), ("Save", "Save As"), ("静音", "取消静音"), ("delete", "Delete all")):
@@ -270,6 +283,57 @@ class Listing(unittest.TestCase):
         self.assertRegex(text, r"\(and \d+ more rows\)")
         self.assertLess(len(text), T.MAX_CELLS + 1500)
 
+    def test_a_question_gets_all_of_the_sheet(self):
+        """The rows at the bottom were cut off, the total among them, and the text said that every other cell was empty."""
+        many = {f"{c}{n}": f"{n},959.00" for n in range(1, 41) for c in "ABCDEF"} | {"A40": "合计", "B40": "备注" * 80}
+        text = self.sheet(**many).words()
+        self.assertIn('A40="合计"  B40="' + "备注" * 80 + '"  C40="40,959.00"', text)
+        self.assertIn("(every other cell there is empty)", text)
+        cut = self.sheet(**{k: v + "很长的一段话" * 20 for k, v in many.items()})
+        self.assertRegex(cut.listing(), r'every other cell there above row \d+ is empty')
+        self.assertIn('…"', cut.listing())
+
+    def test_what_the_program_has_added_up_is_told_with_the_sheet(self):
+        a = self.sheet(A1="名称", B1="571", B2="12")
+        low = max(e.rect[3] for e in a.elements) + 40
+        a.elements += [Element(900, "button", "Sum 571", (700, low, 800, low + 20)), Element(901, "button", "Average 47.6", (500, low, 690, low + 20)), Element(902, "button", "字号 11", (100, -90, 140, -70)),
+                       Element(903, "button", "缩小", (850, low, 880, low + 20))]
+        self.assertEqual(a.words().splitlines()[-1], "Average 47.6  |  Sum 571")
+        b = screen(("button", "行距 1.5", {"rect": (0, 0, 90, 30)}), ("document", "第三页", {"rect": (0, 100, 900, 800), "ctype": T.DOCUMENT_TYPE}), ("button", "Page 3 of 12", {"rect": (0, 820, 90, 840)}),
+                   view=("看得见的字", ""))
+        self.assertEqual(b.words().splitlines()[1:], ["第三页", "Page 3 of 12"])
+
+    def test_what_stands_side_by_side_is_told_in_one_line(self):
+        """What says which number belongs to which name is that they stand in one row. And 120 twice is 120 twice."""
+        table = [("一月", 100, 60), ("二月", 200, 60), ("三月", 300, 60), ("交通", 10, 112), ("120", 100, 111), ("120", 200, 111), ("95", 300, 111), ("餐饮", 10, 142), ("300", 100, 141), ("280", 200, 141), ("300", 300, 141)]
+        rows = [Element(-1, "text", n, (x, y, x + 60, y + 20)) for n, x, y in table]
+        rows += [Element(-1, "tree", "全部文件", (400, 0, 600, 800)), Element(-1, "edit", "数量", (10, 200, 90, 220), "1", auto="numericUpDown1"), Element(-1, "link", "2", (10, 700, 30, 720)),
+                 Element(-1, "text", "2", (10, 240, 30, 260)), Element(-1, "row", "合计", (10, 300, 390, 320)), Element(-1, "text", "合计", (12, 302, 60, 318))]
+        a = Snapshot(1, "账", "chrome.exe", (0, 0, 900, 900), T.arrange(rows, True), 0.0)
+        self.assertEqual(a.words().splitlines(), ["全部文件", "一月  |  二月  |  三月", "交通  |  120  |  120  |  95", "餐饮  |  300  |  280  |  300", "数量 1", "2", "合计", "2"])
+        a.stale = 30.0                                                      # it does not answer, and that is what it showed half a minute ago
+        self.assertEqual(a.words(), "")
+
+    def test_of_a_document_it_is_told_which_part_can_be_seen(self):
+        """The caret was on the first page, the second was on the screen, and "on this page" was answered from the first."""
+        lines = [f"{i}号楼：押金 {i * 7} 元。" for i in range(1, 9)]
+        a = screen("button 保存", writing=("", "", "\n".join(lines)), view=("\n".join(lines[3:6]) + "\n7号楼：押", ""))
+        self.assertIn('what can be seen on the screen now goes from "4号楼：押金 28 元。" to the line that begins with "7号楼：押".)', a.listing())
+        a.view = ("120号楼：押金 9 元。", "")
+        self.assertIn("this part:)\n120号楼：押金 9 元。\n", a.listing())
+        for seen in (("\r\n".join(lines), ""), ("", ""), None):             # all of it, or it does not say
+            a.view = seen
+            self.assertNotIn("on the screen now", a.listing())
+
+    def test_of_a_document_a_question_gets_what_can_be_seen(self):
+        a = screen("button 保存", "item 第二章", writing=("第一页", "", "第二页"))
+        self.assertIn("around the caret", a.words())
+        self.assertIn("第一页第二页", a.words())
+        a.view = ("第二十页", "")
+        self.assertEqual(a.words().splitlines(), ["第二十页", "第二章"])
+        a.writing, a.view = ("", "", ""), ("", "")                           # an empty box to write in, below what they have written to each other
+        self.assertEqual(a.words().splitlines()[0].split("  |  ")[0], "保存")
+
     def test_the_text_of_a_document_is_told_with_the_caret(self):
         a = screen("button A", writing=("周报\n本周进度如下", "", ""))
         self.assertIn("▮ is the caret):\n周报\n本周进度如下▮\n", a.listing())
@@ -305,6 +369,7 @@ class Listing(unittest.TestCase):
                 time.sleep(5)
             return els[h]
         per = P.Perception.__new__(P.Perception)
+        per._drawn, per._empty = {}, {}
         per._bad_parts, per._parts, per._late, per.tree, per.cache, per.windowless = {}, {}, {}, "tree", "cache", None
         per.uia = SimpleNamespace(ElementFromHandleBuildCache=read, ElementFromHandle=lambda h: els[h])
         with patch.object(P, "window_class", lambda h: "XLMAIN"), patch.object(P, "child_windows", lambda h: list(els[h].kids)), \
@@ -503,8 +568,10 @@ class Node:
 def eyes(**windows) -> P.Perception:
     """A Perception without COM. `windows` are w<number>=Node, a function that makes one, or an exception."""
     per = P.Perception.__new__(P.Perception)
+    per._drawn, per._empty = {}, {}
     per.events = P.Events(hook=False)
     per._trees, per._pending, per._bad_parts, per._slow_classes = {}, {}, {}, set()
+    per._drawn, per._empty = {}, {}
     per._warm, per._warming, per._watched, per._reader = set(), {}, 0, None
     per.self_pid, per.last_target, per.whole_desktop = -1, 1, True
     per.tree = per.cache = None
@@ -540,6 +607,7 @@ class Seeing(unittest.TestCase):
 
     def test_text_read_off_the_screen_is_checked_again(self):
         per = P.Perception.__new__(P.Perception)
+        per._drawn, per._empty = {}, {}
         e = Element(0, "text", "报告1", (100, 100, 160, 120), zone="screen")
         for seen, want in ((None, False), ("报告10", False), ("别的", False), ("报告1", True)):
             hits = [SimpleNamespace(text=seen, rect=(102, 101, 162, 121))] if seen else []
@@ -550,11 +618,13 @@ class Seeing(unittest.TestCase):
 
     def test_no_answer_is_not_a_yes(self):
         per = P.Perception.__new__(P.Perception)
+        per._drawn, per._empty = {}, {}
         per._timed = lambda fn, secs, default=None: default
         self.assertFalse(per.still_there(Element(0, "button", "OK", (0, 0, 10, 10), raw=object())))
 
     def test_a_failed_recogniser_is_said_and_tried_again(self):
         per = P.Perception.__new__(P.Perception)
+        per._drawn, per._empty = {}, {}
         per._reader = Mock()
         per._reader.read.side_effect = RuntimeError("no recogniser language")
         s = screen("button A")
@@ -674,6 +744,7 @@ class Seeing(unittest.TestCase):
 
     def test_a_late_answer_of_the_point_before_is_asked_again(self):
         per = P.Perception.__new__(P.Perception)
+        per._drawn, per._empty = {}, {}
         said = [("other", 'button "Back"'), ("yes", "")]
         per._timed = lambda fn, secs, default=None: said.pop(0)
         self.assertEqual(per.hit(Element(0, "button", "Save", (0, 0, 9, 9)), 1, 1)[0], "yes")
@@ -833,6 +904,12 @@ class Keys(unittest.TestCase):
         self.front, self.after = 1, {2: 2}
         self.assertEqual(self.inp.text("今天下午三点"), 2)
 
+    def test_what_came_to_the_front_before_the_first_letter_gets_none_either(self):
+        self.front, self.inp.into = 2, 1
+        self.assertEqual((self.inp.text("姓名\t语文"), self.sent, self.inp.cut), (0, [], "focus"))
+        self.inp.into = 0
+        self.assertEqual(self.inp.text("好"), 1)
+
     def test_the_start_menu_hands_over_to_its_search(self):
         self.front, self.after = 4, {1: 5}
         self.assertEqual(self.inp.text("计算器"), 3)
@@ -847,10 +924,280 @@ class Keys(unittest.TestCase):
         self.front = 7
         self.assertEqual(self.inp.text("ok"), 2)
 
+    def test_a_key_that_another_program_has_claimed_is_pressed_apart(self):
+        """Alt+A in Excel is also WeChat's key for a picture of the screen, and that lay over everything."""
+        A.user32.RegisterHotKey = lambda h, n, mods, vk: 0 if vk == 0x41 else 1
+        steps = []
+        with patch.object(A.Input, "_send", lambda self, items: steps.append([(x.ki.wVk, bool(x.ki.dwFlags & 2)) for x in items]) or True):
+            for keys, meant, want in (("alt+a", False, [[(0x12, False), (0x12, True)], [(0x41, False), (0x41, True)]]),
+                                      ("alt+a", True, [[(0x12, False), (0x41, False), (0x41, True), (0x12, True)]]),
+                                      ("alt+n", False, [[(0x12, False), (0x4E, False), (0x4E, True), (0x12, True)]])):
+                steps.clear()
+                self.inp.meant = meant
+                self.assertTrue(self.inp.combo(keys))
+                self.assertEqual(steps, want, (keys, meant))
+
     def test_all_of_it_arrives_when_nothing_happens(self):
         self.assertEqual(self.inp.text("a b\n第二行"), 7)
         self.assertEqual(self.sent, ["a", " ", "b", 0x0D, "第", "二", "行"])
         self.assertEqual(self.inp.cut, "")
+
+    def test_a_table_is_typed_in_step_with_the_sheet(self):
+        """Seen live: when a cell was left the main window had the keyboard for a moment, and what was typed just then was lost."""
+        TAB, ENTER, GRID, EDITOR, MAIN = 0x09, 0x0D, 7, 6, 1
+        for lost in ((), (3,), (8,)):                    # the third key that was sent, a Tab; the eighth, a first letter
+            self.sent.clear()
+            sheet = SimpleNamespace(read=0, cell="", cells=[], left=0.0)
+
+            def seat():
+                """In a cell from its first letter until its Tab or Enter; then the sheet, the main window, the sheet."""
+                while sheet.read < len(self.sent):
+                    key, sheet.read = self.sent[sheet.read], sheet.read + 1
+                    between = not sheet.cell and time.perf_counter() - sheet.left < 0.012
+                    if sheet.read in lost or between:
+                        continue
+                    if key not in (TAB, ENTER):
+                        sheet.cell += key
+                    else:
+                        sheet.cells.append(sheet.cell)
+                        sheet.left, sheet.cell = time.perf_counter() if sheet.cell else 0.0, ""
+                if sheet.cell:
+                    return EDITOR, 1
+                return (MAIN, 0) if 0.008 < time.perf_counter() - sheet.left < 0.012 else (GRID, 0)
+
+            per = SimpleNamespace(seat=seat, cell_editor=lambda: EDITOR if seat()[0] == EDITOR else 0, answers=lambda h, secs: True)
+            self.inp.pace = F._Cells(per, (GRID, 0), None)
+            t0 = time.monotonic()
+            self.inp.text("张敏\t=B2\n赵\t\t")
+            seat()
+            self.assertEqual(sheet.cells, ["张敏", "=B2", "赵", ""][:4], lost)
+            self.assertLess(time.monotonic() - t0, 2.7 if lost else 0.4)
+        self.inp.pace = None
+
+
+class TwoHands(unittest.TestCase):
+    """The person goes on using the mouse while we borrow it for a click."""
+
+    def setUp(self):
+        self.at, self.sent = [100, 100], []
+        self.jog = {}                            # after so many buttons of ours: how far their hand has gone on by then
+
+        def send(n, arr, _):
+            for x in arr:
+                f = x.mi.dwFlags
+                if f & 0x8000:                   # with its place: 65536 for the 3000 x 2000 from -1000, 0 on
+                    self.at[:] = (x.mi.dx * 3000 >> 16) - 1000, x.mi.dy * 2000 >> 16
+                if f & 0x6:
+                    self.sent.append(("down" if f & 2 else "up", *self.at))
+                    dx, dy = self.jog.get(len(self.sent), (0, 0))
+                    self.at[:] = self.at[0] + dx, self.at[1] + dy
+                    if dx or dy:
+                        A.person.moved = time.monotonic()
+            return n
+
+        def read(p):
+            p._obj.x, p._obj.y = self.at
+            return 1
+        fake = Mock(SendInput=send, SetCursorPos=lambda x, y: self.at.__setitem__(slice(None), [x, y]), GetCursorPos=read,
+                    GetSystemMetrics=lambda i: {76: -1000, 77: 0, 78: 3000, 79: 2000}[i])
+        for p in (patch.object(A, "user32", fake), patch.multiple(A.person, moved=0.0, last=0.0, clicked=0.0, restless=False)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.inp = A.Input()
+
+    def test_undisturbed_the_pointer_is_back_where_it_was(self):
+        self.inp.click(-400, 900)
+        self.assertEqual((self.sent, self.at), ([("down", -400, 900), ("up", -400, 900)], [100, 100]))
+
+    def test_both_halves_of_a_click_land_where_they_should_while_their_hand_moves(self):
+        for x, y in ((-1000, 0), (-999, 1), (0, 0), (333, 777), (1999, 1999)):
+            self.setUp()
+            self.jog = {1: (37, -12), 2: (5, 5)}
+            self.inp.click(x, y)
+            self.assertEqual(self.sent, [("down", x, y), ("up", x, y)])
+            self.assertEqual(self.at, [105, 105])                         # and the pointer is as far on as they have moved it since
+
+    def test_while_it_is_looked_what_came_of_a_click_they_go_on(self):
+        """That can take most of a second, and then the pointer was pulled back from under their hand."""
+        back = self.inp.borrow()
+        self.inp.move(700, 700)
+        self.inp.click(700, 700, restore=False)
+        self.at[:] = self.at[0] - 40, self.at[1] + 25
+        A.person.moved = time.monotonic()
+        with patch.object(A.person, "holds", lambda: True):                   # (they are dragging something: it would come along)
+            self.inp.give_back(back)
+        self.assertEqual(self.at, [660, 725])
+        self.inp.give_back(back)
+        self.assertEqual(self.at, [60, 125])
+
+    def test_from_the_other_end_of_a_remote_desktop_it_stays_where_they_put_it(self):
+        """There the pointer is not pushed, it is set down somewhere, and "as much further" means nothing."""
+        them = type(A.person)()
+        with patch.object(A, "person", them):
+            back = self.inp.borrow()
+            self.inp.move(700, 700)
+            self.at[:] = 1500, 300
+            them.heard_mouse(0, True, 1)
+            self.inp.give_back(back)
+            self.assertEqual(self.at, [1500, 300])
+            self.inp.move(700, 700)                                       # and with a mouse again it is as before
+            self.at[:] = 710, 700
+            them.heard_mouse(0, True, 0)
+            self.inp.give_back(back)
+            self.assertEqual(self.at, [110, 100])
+
+    def test_a_hand_on_its_way_is_let_arrive_first_but_not_for_ever(self):
+        t0 = A.person.moved = time.monotonic()
+        self.inp.click(5, 5)
+        self.assertTrue(0.07 < time.monotonic() - t0 < 0.3)
+        A.person.moved = time.monotonic() + 60
+        t0 = time.monotonic()
+        self.inp.click(5, 5)
+        self.assertTrue(0.35 < time.monotonic() - t0 < 0.8)
+
+    def test_they_click_while_we_wait_for_their_hand(self):
+        """A hand comes to rest where it is about to click: ours followed right on top of theirs."""
+        press = lambda: setattr(A.person, "last", time.monotonic())  # noqa: E731
+        for do in (lambda: self.inp.click(5, 5), lambda: self.inp.drag(5, 5, 90, 90), lambda: (self.inp.borrow(), self.inp.click(5, 5, restore=False))[1]):
+            A.person.moved, A.person.last, A.person.restless = time.monotonic() + 0.2, 0.0, False
+            t = threading.Timer(0.1, press)
+            t.start()
+            self.assertIs(do(), False)
+            t.join()
+            A.person.last = 0.0
+            with patch.object(A.person, "holds", lambda: True):           # or they still hold a button down
+                self.assertIs(do(), False)
+            self.assertEqual((self.sent, self.at), ([], [100, 100]))
+            self.inp.borrow()                                             # (for something that came to nothing)
+            A.person.last = time.monotonic() + 0.001
+            time.sleep(0.03)
+            self.assertIs(do(), True)                                     # (what they did before that is over)
+            self.sent.clear()
+            self.at[:] = 100, 100
+
+    def test_where_they_have_the_pointer_is_known_while_it_is_away(self):
+        """What they point at when they say "this" in that moment is not what we are clicking."""
+        seen, send = [], A.user32.SendInput
+        with patch.object(A.user32, "SendInput", lambda *a: seen.append(self.inp.their_place) or send(*a)):
+            for do in (lambda: self.inp.click(5, 5), lambda: self.inp.drag(5, 5, 9, 9), lambda: self.inp.wheel(1, at=(5, 5))):
+                seen.clear()
+                do()
+                self.assertEqual((set(seen), self.inp.their_place, self.at), ({(100, 100)}, None, [100, 100]))
+            seen.clear()
+            self.inp.click(5, 5, restore=False)                           # it stays with us: then there is but one
+            self.assertEqual((set(seen), self.inp.their_place), ({None}, None))
+        for over, ok in (({}, True), ({(10, 10): 'item "message"'}, False)):      # (and a click that comes to nothing leaves no trace)
+            s = Stage()
+            e, seen = s.add("Reply", rect=(0, 0, 20, 20), frame="Chrome"), []
+            s.over.update(over)
+            s.on["click"] = s.on["move"] = lambda: seen.append(s.their_place)  # noqa: B023
+            s.cursor = s.borrow = lambda: (7, 7)
+            got = s.act("rclick", e)
+            self.assertEqual((set(seen) - {None}, s.their_place, bool(s.clicks)), ({(7, 7)}, None, ok), got.note)
+
+    def test_what_they_move_between_the_wait_and_our_click_is_not_lost(self):
+        s = Stage()
+        e = s.add("发送", rect=(690, 690, 710, 710), frame="Chrome")
+        s.on["click"] = lambda: setattr(s.st(e), "name", "已发送")
+        A.person.moved = time.monotonic()
+        t0 = time.monotonic()
+        with patch.object(s, "snapshot", lambda h: (self.at.__setitem__(slice(None), [130, 90]), screen())[1]):      # (while it is noted what the window looks like)
+            for name in ("click", "borrow", "give_back", "move", "cursor"):
+                real = getattr(self.inp, name)
+                setattr(s, name, lambda *a, real=real, name=name, **k: (real(*a, **k), name == "click" and s.fire("click"))[0])
+            s.events.talks.clear()
+            self.assertTrue(s.act("click", e).ok)
+        self.assertEqual((self.sent, self.at), ([("down", 700, 700), ("up", 700, 700)], [130, 90]))
+        self.assertLess(time.monotonic() - t0, 0.6)
+
+    def beside(self, meanwhile, hidden=False):
+        """A click of ours at 700, 700 with the real mouse of ours. `meanwhile`: what they do while the window is noted before it. `hidden`: the
+        control shows only under the pointer. One click has been done already, and since then they have gone on to 600, 400."""
+        s = Stage()
+        e = s.add("发送", rect=(690, 690, 710, 710), frame="Chrome")
+        for name in ("click", "borrow", "give_back", "move", "cursor"):
+            setattr(s, name, getattr(self.inp, name))
+        self.inp.click(700, 700)
+        self.assertEqual(self.at, [100, 100])
+        self.at[:], A.person.moved = [600, 400], time.monotonic()
+        time.sleep(0.1)
+        self.sent.clear()
+        s.events.talks.clear()
+        s.hit = lambda e, x, y: ("other", 'item "message"') if hidden and self.at[0] < 690 else ("yes", "")
+        with patch.object(s, "snapshot", lambda h: (meanwhile and meanwhile(), screen())[1]):
+            return s.act("click", e)
+
+    def test_a_click_that_is_given_up_leaves_their_pointer_alone(self):
+        """They pressed on a file just then. Nothing of ours was clicked, but the pointer jumped by all they had moved since our last click, and the file with it."""
+        def press(*to, key=False):
+            A.person.last = time.monotonic() + 0.001
+            A.person.clicked = A.person.clicked if key else A.person.last
+            if to:
+                self.at[:], A.person.moved = to, A.person.last
+        key = lambda: press(key=True)                                     # noqa: E731 - (that is no hand on the mouse)
+        for do, hidden, at in ((press, False, [600, 400]), (lambda: press(650, 420), False, [650, 420]), (key, False, [600, 400]),
+                               (press, True, [700, 700]), (lambda: press(710, 690), True, [710, 690]), (key, True, [600, 400])):
+            self.setUp()
+            self.assertEqual((self.beside(do, hidden).why, self.sent, self.at), ("theirs", [], at))
+        for do in (press, key):                                           # or while their hand was waited for, to bring ours there
+            self.setUp()
+            with patch.object(self.inp, "_wait_for_rest", lambda: self.at[0] == 600 and do()):       # noqa: B023
+                self.assertEqual((self.beside(None, True).ok, self.sent, self.at), (False, [], [600, 400]))
+
+    def test_a_busy_program_does_not_keep_their_pointer(self):
+        """A mouse that trembled while it was waited for had the pointer left on what we had just clicked, and their next click fell on that."""
+        for by, pressed, at in ((0, False, [600, 400]), (1, False, [601, 400]), (30, False, [630, 400]), (30, True, [730, 700])):
+            self.setUp()
+            asked = []
+
+            def saw(x, y):
+                asked.append(1)                                           # noqa: B023
+                if len(asked) == 2:                                       # noqa: B023
+                    self.at[0] += by                                      # noqa: B023
+                    A.person.moved = time.monotonic() + 0.001 if by else A.person.moved      # noqa: B023
+                    A.person.clicked = A.person.last = A.person.moved if pressed else 0.0    # noqa: B023
+                return False
+            with patch.object(F.system, "saw_click", saw):
+                self.beside(None)
+            self.assertEqual((len(self.sent), self.at), (2, at), (by, pressed))
+
+    def test_a_hand_that_does_not_rest_costs_that_once_and_not_at_every_click(self):
+        """Ten clicks into a form took four seconds more beside a hand that kept moving."""
+        A.person.moved = time.monotonic() + 60
+        took, twice = [], lambda: (self.inp.borrow(), self.inp.borrow(), self.inp.click(5, 5, restore=False))
+        for do in (lambda: self.inp.wheel(-1, at=(5, 5)), twice, *[lambda: self.inp.click(5, 5), twice] * 2):
+            t0 = time.monotonic()
+            do()
+            took.append(time.monotonic() - t0)
+        self.assertLess(took[0], 0.2)                                     # nothing is pressed there: that need not wait
+        self.assertTrue(0.35 < took[1] < 0.6, took)                       # borrowed once, waited for once
+        self.assertLess(max(took[2:]), 0.3, took)
+        with patch.object(A.person, "_thread", 0), patch("threading.Thread"), patch.object(A.person, "_up", Mock()):
+            A.person.listen()                                             # another task
+        t0 = time.monotonic()
+        self.inp.click(5, 5)
+        self.assertGreater(time.monotonic() - t0, 0.35)
+
+    @unittest.skipUnless(sys.platform == "win32", "what Windows reports of its devices")
+    def test_what_counts_as_their_hand(self):
+        import struct
+        from spacedive import person as H
+        them = H.Person()
+        mouse = lambda buttons=0, dx=0, mark=0: struct.pack("<IIQQ HHHHIiiI", 0, 48, 1, 0, 0, 0, buttons, 0, 0, dx, 0, mark)  # noqa: E731
+        key = lambda vk, up=0, mark=0: struct.pack("<IIQQ HHHHII", 1, 40, 1, 0, 30, up, 0, vk, 0x101 if up else 0x100, mark)  # noqa: E731
+        for events, moved, pressed in (([mouse(dx=5)], 1, 0), ([mouse(1)], 0, 1), ([mouse(0x400)], 0, 0), ([mouse(1, 9, H.MAGIC), key(0x41, mark=H.MAGIC)], 0, 0),
+                                       ([key(0x41)], 0, 1), ([key(0x41, 1)], 0, 0), ([key(0x11)], 0, 0), ([key(0x12), key(0xE8), key(0xE8, 1)], 0, 0), ([key(0xAF), key(0x2C)], 0, 0), ([mouse(1, 1, H.MAGIC), key(0x20), mouse(dx=1)], 1, 1)):
+            them.last = them.moved = 0.0
+            with patch.object(H, "_window_under_pointer_is_ours", lambda: False):
+                them._read(b"".join(events), len(events))
+            self.assertEqual((them.moved > 0, them.last > 0), (bool(moved), bool(pressed)), events)
+        with patch.object(H, "_window_under_pointer_is_ours", lambda: True):
+            them.last = 0.0
+            them._read(mouse(1), 1)                                       # on our own button: no taking over, but the pointer is not pulled away from there either
+            self.assertGreater(them.clicked, 0)
+        them.pardon()
+        them._read(key(0x4C), 1)                                          # one of our own keys
+        self.assertEqual(them.last, 0.0)
 
 
 # ---------------------------------------------------------------------------- acting, and the proof of it
@@ -918,7 +1265,7 @@ class Stage:
     sheet = lambda self, f: self.cells and (lambda names: {n: self.cells[n] for n in names if n in self.cells})
     text_before_caret = lambda self, n: self.near
     settle = lambda self, *a: "quiet"
-    snapshot = lambda self, h: self.looks.pop(0) if len(self.looks) > 1 else self.looks[0]
+    snapshot = lambda self, h: self.looks.pop(0) if len(self.looks) > 1 else self.looks[0] if self.looks else screen()
     reports = lambda self, h: h in self.events.talks
     cost = lambda self, h: 0.03
     picture = 1
@@ -937,7 +1284,8 @@ class Stage:
         return True
 
     # -- as Input
-    cursor = lambda self: (0, 0)
+    cursor = borrow = lambda self: (0, 0)
+    give_back = lambda self, back: self.move(*back)
     kept = lambda self, begin: self.fg == begin
 
     def move(self, x, y):
@@ -991,6 +1339,33 @@ class Acting(unittest.TestCase):
         self.assertEqual(s.clicks, [("left", 1, 520, 610)])
         self.assertEqual(s.log[-1], ("move", 0, 0))                       # and the pointer is back where it was
 
+    def test_nothing_is_clicked_when_they_are_at_it_themselves(self):
+        """The wait for their hand comes after the last look, and in that time they click, or what was aimed at moves."""
+        press = lambda: setattr(A.person, "last", time.monotonic() + 0.02)  # noqa: E731
+        with patch.object(A.person, "last", 0.0):
+            s, e = self.s, self.s.add("发送", frame="Chrome")
+            s.borrow = lambda: press() or (0, 0)
+            got = s.act("click", e)
+            self.assertEqual((got.ok, got.sent, got.why, s.clicks), (False, False, "theirs", []))
+            self.assertEqual((F.press(s, s, "tap", [(5, 5)], 1).why, s.clicks), ("theirs", []))
+            s.borrow = lambda: (0, 0)
+            for do in (lambda: F.drag(s, s, e, s.add("回收站", rect=(300, 300, 340, 340))), lambda: F.press(s, s, "tap", [(5, 5)], 1), lambda: F.press(s, s, "swipe", [(5, 5), (9, 9)], 1)):
+                A.person.last = 0.0
+                s.click = s.drag = lambda *a, **k: press() or False
+                self.assertEqual(do().why, "theirs")
+            A.person.last = 0.0
+            s.click = lambda *a, **k: False
+            self.assertIn("administrator", F.press(s, s, "tap", [(5, 5)], 1).note)      # and that is something else
+            s = Stage()
+            e = s.add("发送", frame="Chrome")
+            s.borrow = lambda: (time.sleep(0.1), setattr(s.st(e), "rect", (500, 600, 540, 620)), (0, 0))[2]
+            s.act("click", e)
+            self.assertEqual(s.clicks, [("left", 1, 520, 610)])
+            s = Stage()
+            e = s.add("发送", frame="Chrome")
+            s.borrow = lambda: (time.sleep(0.1), setattr(s.st(e), "alive", False), (0, 0))[2]
+            self.assertEqual((s.act("click", e).why, s.clicks), ("gone", []))
+
     def test_what_is_no_longer_it_is_not_clicked(self):
         for change, word in (({"name": "photo 3"}, "now"), ({"alive": False}, "no longer"), ({"enabled": False}, "greyed"),
                              ({"offscreen": True}, "out of view")):
@@ -1032,6 +1407,85 @@ class Acting(unittest.TestCase):
         s.over[50, 10] = 'button "x"'
         s.act("click", e)
         self.assertEqual(s.clicks, [("left", 1, 25, 10)])
+
+    def test_they_have_their_pointer_back_before_it_is_looked_what_came_of_it(self):
+        """For most of a second it stood on what we had clicked, and their own click where they believed it to be went there too."""
+        for op, under, back in (("click", False, True), ("dclick", False, True), ("click", True, False), ("rclick", False, False)):
+            s = Stage()
+            e, seen = s.add("Reply", rect=(0, 0, 20, 20), frame="Chrome"), []
+            if under:                                                     # a control that shows only under the pointer: it stays until that was seen
+                s.over[10, 10] = 'item "message"'
+                s.on["move"] = s.over.clear
+            with patch.object(F._Watch, "look", lambda self: seen.append(s.log[-1]) or ("none", "", False)), \
+                    patch.object(F.system, "saw_click", lambda x, y: True):      # noqa: B023
+                s.act(op, e, budget=0.2)
+            self.assertEqual((seen[len(seen) // 2:] == [("move", 0, 0)] * (len(seen) - len(seen) // 2), ("move", 0, 0) in seen), (back, back), (op, under))
+            self.assertEqual((s.log[-1], len(s.clicks), s.log.count(("move", 0, 0))), (("move", 0, 0), 1, 1), (op, under))
+
+    def test_it_stays_until_a_busy_program_has_seen_the_click(self):
+        """Some look only when they get to it whether the pointer is on the button: it was gone by then, and nothing was pressed."""
+        def run(at_the_third=lambda s: False, stop=False):
+            """It is asked about every 30 ms, and says no twice. Returns the stage, how often it was asked, when the pointer went back and when all was over."""
+            s = Stage()
+            e = s.it = s.add("发送", rect=(0, 0, 20, 20), frame="Chrome")
+            asked, t = [], {}
+            s.on["click"] = lambda: t.setdefault("click", time.monotonic())
+            s.on["move"] = lambda: t.setdefault("back", time.monotonic() - t["click"])
+            saw = lambda x, y: asked.append((x, y)) or len(asked) > 2 and at_the_third(s)  # noqa: E731
+            with patch.object(F.system, "saw_click", saw), patch.multiple(A.person, moved=0.0, last=0.0):
+                try:
+                    s.act("click", e, budget=0.4, stop=(lambda: len(asked) > 2) if stop else None)
+                except ZeroDivisionError:
+                    t["broke"] = True
+            self.assertEqual((set(asked), s.their_place, len(s.clicks)), ({(10, 10)}, None, 1))
+            return s, len(asked), t.get("back"), time.monotonic() - t["click"], "broke" in t
+        with patch.object(F.system, "saw_click", lambda x, y: True):
+            s, t = Stage(), []
+            s.on["click"] = s.on["move"] = lambda: t.append(time.monotonic())
+            s.act("click", s.add("发送", rect=(0, 0, 20, 20), frame="Chrome"), budget=0.4)
+            self.assertLess(t[1] - t[0], 0.15)                            # one that answers at once
+        s, n, back, over, _ = run(lambda s: True)                         # it has seen it at last, and is not asked again
+        self.assertEqual(n, 3)
+        self.assertTrue(0.06 < back < 0.3 < over, (back, over))
+        s, n, back, over, _ = run()                                       # it never does: then when the look is over
+        self.assertTrue(n > 5 and 0.35 < back <= over, (n, back, over))
+        s, n, back, over, _ = run(lambda s: s.st(s.it).__setattr__("name", "已发送"))      # or when something has come of it
+        self.assertTrue(back < 0.3, back)
+        for stop, broken in ((True, False), (False, True)):               # stopped, or something went wrong
+            s, n, back, over, broke = run((lambda s: 1 / 0) if broken else (lambda s: False), stop)
+            self.assertTrue(back < 0.3 and broke is broken, (back, broke))
+
+    @unittest.skipUnless(sys.platform == "win32", "what Windows tells of a program at work")
+    def test_a_program_at_work_has_not_seen_the_click(self):
+        from ctypes import wintypes
+        from spacedive import person as H
+        k, got, up = H.kernel32, [], threading.Event()
+
+        def run():                                                        # (with a window for messages only: there is nothing to be seen)
+            got.append(H.user32.CreateWindowExW(0, "Static", None, 0, 0, 0, 0, 0, wintypes.HWND(-3), None, None, None))
+            up.set()
+            msg = wintypes.MSG()
+            while H.user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
+                if msg.message == 0x401:
+                    k.Sleep(300)
+                elif msg.message == 0x402:
+                    k.WaitForSingleObject(wintypes.HANDLE(-1), 300)       # asleep, but over something else: our own end
+        threading.Thread(target=run, daemon=True).start()
+        up.wait(2)
+        with patch.object(F.system.user32, "WindowFromPoint", lambda p: got[0], create=True):
+            rests = lambda: any(F.system.saw_click(5, 5) or time.sleep(0.02) for _ in range(50))  # noqa: E731
+            for work, answers in ((0x401, None), (0x402, None), (0x401, True)):
+                self.assertTrue(rests())
+                H.user32.PostMessageW(got[0], work, 0, 0)
+                time.sleep(0.05)
+                with patch.object(P.Perception, "answers", staticmethod(lambda h, secs: True) if answers else P.Perception.answers):      # that alone does not say it
+                    t0 = time.monotonic()
+                    self.assertFalse(F.system.saw_click(5, 5))
+                self.assertLess(time.monotonic() - t0, 0.1)
+            self.assertTrue(rests())
+            H.user32.PostMessageW(got[0], 0x12, 0, 0)
+        with patch.object(F.system.user32, "WindowFromPoint", lambda p: 0, create=True):
+            self.assertTrue(F.system.saw_click(5, 5))                     # it cannot be told
 
     def test_a_button_that_only_shows_under_the_pointer(self):
         s, e = self.s, self.s.add("Reply", rect=(0, 0, 20, 20), frame="Chrome")
@@ -1075,6 +1529,26 @@ class Acting(unittest.TestCase):
         s.cost = lambda h: 2.0                                            # one that takes 2 s to read is not read again before it
         s.looks = [screen("button Next", "text Page 2")]
         self.assertTrue(s.act("click", e, base=screen("button Next", "text Page 1")).ok)
+
+    def test_nor_is_one_believed_that_tells_only_half(self):
+        """The Calculator reports a new line in its history, and never the number on its display: every digit was taken for a click
+        that had done nothing, and the model was asked again after each."""
+        s, e = self.s, self.s.add("四", frame="XAML")
+        for cost, sees in ((0.016, True), (0.3, False)):
+            s.cost = lambda h, c=cost: c
+            s.looks = [screen("button 四", "text 显示为 0"), screen("button 四", "text 显示为 4")]
+            t0 = time.monotonic()
+            self.assertEqual(s.act("click", e, base=screen("button 四", "text 显示为 0")).ok, sees)
+            self.assertLess(time.monotonic() - t0, 0.4 if sees else 1.0)
+        s.cost = lambda h: 0.016
+        held = screen("button 四", "text 显示为 0")
+        for x in held.elements:
+            x.key, x.ctype, x.focused = (e.key if x.name == "四" else x.key), BUTTON, x.name == "四"
+        first = screen("button 四", "text 显示为 0")
+        for x in first.elements:
+            x.key, x.ctype = (e.key if x.name == "四" else x.key), BUTTON
+        s.looks = [first, held]
+        self.assertFalse(s.act("click", e).ok)                                # that it has the keyboard now is what every click does
 
     def test_what_cannot_be_read_again_is_looked_at_as_a_picture(self):
         """A page that takes long to read, clicked a second time in one plan, and words in a program that draws itself."""
@@ -1234,6 +1708,16 @@ class Typing(unittest.TestCase):
                                 threading.Timer(0.2, lambda: setattr(s.st(s.kb), "value", "25")).start())
         self.assertTrue(s.act("type", None, "25", budget=0.7).ok)
 
+    def test_a_window_that_comes_up_goes_by_what_the_model_may_know(self):
+        """On a Mac the title of somebody's chat is their own business, in this report as in all the others."""
+        s = self.s = Stage()
+        s.names[2], s.kb = "和张三的聊天", s.add("", 50033, frame="Chrome", value="")
+        s.on["text"] = lambda: threading.Timer(0.05, lambda: setattr(s, "fg", 2)).start()
+        with patch.object(F.system, "named", lambda hwnd, title: "WeChat" if hwnd == 2 else title):
+            got = s.act("type", None, "你好", budget=0.7)
+        self.assertIn('"WeChat" came to the front just then', got.note)
+        self.assertNotIn("张三", got.note)
+
     def test_the_box_gets_the_keyboard_first_or_nothing_is_typed(self):
         s = self.s
         s.kb = None
@@ -1304,6 +1788,47 @@ class Typing(unittest.TestCase):
         self.assertEqual(P.changed_spots(a, a), [])
         self.assertEqual(P.changed_spots(a, a + 1), [(0, 0, 1000, 600)])
 
+    def test_what_has_moved_when_they_scrolled(self):
+        """Messages to the left of a line, the chats to its right, and nothing in between in a list of downloads. In a table such lines part nothing:
+        the button of the next order looked the same, and it was pressed."""
+        import base64
+        import io
+
+        import numpy as np
+        from PIL import Image
+        from spacedive import seeing
+
+        chats = np.random.default_rng(1).integers(0, 2, (90, 60)).repeat(4, 0).repeat(4, 1) * 200
+
+        def page(first, rows, line=235, name=60, table=False, way=1):
+            a = np.full((400, 800), 255, np.uint8)
+            for i in range(10):                                               # each row has a name of its own, and all of them the same button
+                a[i * 40 + 12:i * 40 + 28, 40:140 + name * ((first + i) % 4)] = 60
+                a[i * 40 + 10:i * 40 + 30, 700:760] = 90
+            if line < 255 and not table:
+                a[40:, 500:740] = chats
+            a[:, 400], a[:40] = line, 255                                     # (above them a bar that stays)
+            a[10:30, 700:760] = 90
+            buf = io.BytesIO()
+            Image.fromarray(a[:rows, ::way]).save(buf, "JPEG", quality=88)
+            return base64.b64encode(buf.getvalue()).decode()
+        was, plain = page(0, 400), page(0, 400, 255)
+        moved = lambda now, *at, was=was: seeing.has_moved(was, now, [(x + 0.4, y - 0.4) for x, y in at])  # noqa: E731
+        self.assertFalse(moved(page(0, 400), (60, 100)))                      # they turned the wheel at the end of the list
+        now = page(1, 400)
+        self.assertTrue(moved(now, (60, 100)))
+        self.assertTrue(moved(now, (60, 116)))                                # between two rows
+        self.assertFalse(moved(now, (730, 100)))                              # beyond the line
+        self.assertFalse(moved(now, (730, 20), (60, 15)))                     # above them
+        self.assertTrue(moved(now, (730, 20), (60, 100)))
+        self.assertTrue(moved(page(1, 400, 255), (730, 100), was=plain))      # the button of another row now, though it looks the same
+        self.assertFalse(moved(page(1, 400, 255), (730, 20), was=plain))
+        for way, x in ((1, 730), (-1, 69)):
+            for table in (True, False):
+                self.assertIs(moved(page(1, 400, table=table, way=way), (x, 100), was=page(0, 400, table=table, way=way)), table)
+        for other in (page(0, 200), "x", ""):                                 # the window has another size; no picture
+            self.assertTrue(moved(other, (730, 20)))
+
     def in_a_sheet(self, text, **after):
         """`text` typed from B2 on, and what the cells hold then. Excel makes a new cell of one that was written in: the old one is gone."""
         s = self.s = Stage()
@@ -1369,6 +1894,151 @@ class Typing(unittest.TestCase):
         self.assertIn('cell C2 is empty', self.in_a_sheet("菜谱\t张敏\n", B2="菜谱").note)
         self.assertIn("#NAME?", self.in_a_sheet("菜谱\t=SUMM(A1)\n", B2="菜谱", C2="#NAME?").note)
         self.assertFalse(self.in_a_sheet("95\n").ok)                                               # as it was
+
+    def excel(self, *swallowed, turns=None, local=None, enter=(1, 0)):
+        """A sheet that takes in keys and swallows some: these, by their number. Returns the stage; what was written is in `s.held`."""
+        s = Stage()
+        s.held, s.at, s.typed, s.calmed, s.cell = {}, [2, 2], 0, 0, ""
+        s.kb = s.add("B2", T.DATA_TYPE, kind="row", frame="XLDESK", value="")
+
+        def text(what, stop=None):
+            s.log.append(("text", what))
+            for ch in what:
+                s.typed += 1
+                if s.typed in swallowed:
+                    continue
+                if ch in "\t\n":
+                    if s.cell:
+                        s.held[T.cell_at(*s.at)] = s.cell
+                    s.at[:] = (s.at[0], s.at[1] + 1) if ch == "\t" else (s.at[0] + 1, 2) if enter == (1, 0) else (s.at[0] + enter[0], s.at[1] + enter[1])
+                    s.cell = ""
+                else:
+                    s.cell += ch
+            return len(what)
+
+        def combo(key):
+            s.log.append(key)
+            s.at[0] += {"down": 1, "up": -1}.get(key, 0)
+            s.at[1] += {"right": 1, "left": -1}.get(key, 0)
+
+        def tells(names):
+            return {n: "7" if (v := s.held.get(n, "")).startswith("=") else (turns or {}).get(v, v) for n in names}
+        tells.formulas = lambda names: {n: (v := s.held.get(n, "").replace("sum", "SUM"), (local or {}).get(v, v)) for n in names}
+        tells.here = lambda: T.cell_at(*s.at)
+        tells.calm = lambda stop: setattr(s, "calmed", s.calmed + 1)
+        s.text, s.combo, s.sheet = text, combo, lambda f: tells
+        return s
+
+    def test_what_the_sheet_swallowed_is_written_again(self):
+        """Seen live: an Excel that had just come up lost a letter or a whole cell of every other table, and a model was asked to mend it."""
+        table, full = "姓名\t总分\n刘洋\t=sum(B2:C2)\n赵磊\t97\n", {"B2": "姓名", "C2": "总分", "B3": "刘洋", "C3": "=sum(B2:C2)", "B4": "赵磊", "C4": "97"}
+        for lost in ((), (2,), (7, 8), (18,), (13, 14, 15), (22, 24)):         # 名; all of 刘洋; the 2 of B2; "m(B"; 赵, 97
+            with self.subTest(lost):
+                s = self.excel(*lost)
+                got = s.act("type", None, table)
+                self.assertEqual((got.ok, got.evidence, s.held, s.calmed), (True, "value_matches", full, 1))
+                self.assertEqual(s.at, [5, 2])                                 # and the next thing typed goes where it would have gone
+                self.assertEqual(len([x for x in s.log if x[0] == "text"]) > 2, bool(lost))
+
+    def test_once_it_was_cut_off_nothing_more_of_that_table_is_typed(self):
+        """They turned to a letter of their own while Excel was coming up, and said "go on". The wait for Excel took that for the end of
+        the wait, and all of the table went into the letter."""
+        s = self.excel()
+        says = iter([True])                                                    # it is said once; after that all is well again
+        s.sheet(None).calm = lambda stop: stop()
+        real = s.text
+
+        def text(what, stop=None):
+            s.cut = "stopped" if stop() else ""
+            return 0 if s.cut else real(what)
+        s.text = text
+        got = s.act("type", None, "一月\t800\n", between=lambda: next(says, False))
+        self.assertEqual((got.ok, got.why, got.sent, s.held), (False, "cut", False, {}))
+
+    def test_a_window_that_comes_while_excel_is_waited_for_gets_none_of_the_table(self):
+        """Seen live: it came in the third of a second before the first letter, was taken for the one that was meant, and three
+        letters stood in their document."""
+        s = self.excel()
+        s.names[2], real, meant = "清单 - Word", s.text, []
+        s.sheet(None).calm = lambda stop: setattr(s, "fg", 2)
+
+        def text(what, stop=None):
+            meant.append(s.into)
+            s.cut = "" if s.into in (0, s.fg) else "focus"
+            return 0 if s.cut else real(what)
+        s.text = text
+        got = s.act("type", None, "一月\t800\n")
+        self.assertEqual((got.ok, got.why, got.sent, s.held, meant, s.into), (False, "cut", False, {}, [1], 0))
+        self.assertIn('After 0 of 7 characters "清单 - Word" came to the front', got.note)
+
+    def test_nor_is_a_key_pressed_in_it_or_its_text_replaced(self):
+        for op, more, has in (("key", {"text": "ctrl+home"}, True), ("set", {"text": "新的"}, True), ("set", {"text": "新的"}, False)):
+            s = Stage()
+            box = s.add("Title", 50004, value="旧的")
+            s.kb = box if has else None
+            s.names[2], real = "清单 - Word", s.focus
+
+            def focus():
+                s.fg = 2
+                return real()
+            s.focus = focus                                                   # (it comes while that is being asked)
+            got = s.act(op, box if op == "set" else None, **more)
+            self.assertEqual((got.ok, got.why, [x for x in s.log if x[0] == "text" or isinstance(x, str) and x != "focus"]), (False, "cut", []), op)
+            self.assertIn('"清单 - Word" came to the front just then. Nothing of this command was typed or pressed', got.note)
+
+    def test_what_stood_in_the_cells_is_kept(self):
+        """So that it can be put back by hand when Undo would take back their own change first."""
+        s = self.excel()
+        s.held.update(B2="38", C2="=sum(A1:A2)")
+        s.sheet(None).sheet = lambda: "库存"
+        got = s.act("type", None, "43\t7\n77\n")
+        self.assertEqual(got.was, {("库存", "B2"): "38", ("库存", "C2"): "=SUM(A1:A2)", ("库存", "B3"): ""})
+        self.assertIsNone(self.excel().act("type", None, "43\t7\n").was)          # (another program: it does not say which sheet)
+
+    def test_undo_knows_of_the_cells_that_were_written_over(self):
+        table = "姓名\t总分\n刘洋\t97\n"
+        for lost, again in (((), 0), ((2,), 1), ((1, 2), 0), ((2, 5, 7, 8), 2)):        # (a cell that was empty is one step, as it would have been)
+            self.assertEqual(self.excel(*lost).act("type", None, table).again, again, lost)
+
+    def test_where_enter_does_not_lead_down_nothing_is_written_a_second_time(self):
+        """Excel can be set to go to the right, or a row is selected: the words stood in the cells beside, and were written below as well."""
+        for enter in ((0, 1), (-1, 0)):
+            s = self.excel(enter=enter)
+            got = s.act("type", None, "房租\n伙食\n油费\n")
+            self.assertFalse(got.ok)
+            self.assertIn("not in B5: Tab and Enter lead elsewhere", got.note)
+            self.assertEqual(len(s.held), 3)
+
+    def test_an_excel_that_speaks_another_language(self):
+        table = "房租\t800\n一半\t=SUMME(C2)*0,5\n"
+        s = self.excel(local={"=SUM(C2)*0.5": "=SUMME(C2)*0,5"})
+        tells = s.sheet(None)
+        written = tells.formulas
+        tells.formulas = lambda names: {n: ("=SUM(C2)*0.5", v[1]) for n, v in written(names).items()}
+        self.assertTrue(s.act("type", None, table).ok)
+
+    def test_a_nought_can_be_a_dash(self):
+        for has in ("-", " - ", " -   ", "¥ -", "$ -  "):
+            self.assertTrue(F._took("0", has, ""), has)
+        self.assertFalse(F._took("5", "-", ""))
+        self.assertFalse(F._took("0", "-5", ""))
+
+    def test_what_excel_made_of_it_is_not_written_again(self):
+        s = self.excel(turns={"张": "张敏"})                                   # it completes words
+        got = s.act("type", None, "张\t95\n")
+        self.assertIn('cell B2 reads "张敏", not "张"', got.note)
+        self.assertEqual([x for x in s.log if x in ("up", "down", "left", "right")], [])
+
+    def test_a_sum_is_compared_with_what_was_written_not_with_what_it_shows(self):
+        for typed, written in (("=sum(b2:c2)", "=SUM(B2:C2)"), ("=SUM(B2:C2", "=SUM(B2:C2)"), ("=1.50 * 2", "=1.5*2"), ("=IF(A1>=2,\"好\",\"\")", "=IF(A1>=2,\"好\",\"\")"),
+                               ("=SORT(A1:A3)", "=SORT(A1:A3)"), ("=$A$1-B2", "=$A$1-B2"), ("=B2*.05", "=B2*0.05")):
+            self.assertEqual(F._formula(typed), F._formula(written))
+        for typed, written in (("=SUM(B2:C2)", "=SUM(B2:C)"), ("=B2+C2", "=B2C2"), ("=B2*1.5", "=B2*15"), ("=B2-C2", "=B2")):
+            self.assertNotEqual(F._formula(typed), F._formula(written))
+            self.assertTrue(F._missing(typed, written))
+        self.assertFalse(F._missing("=SUM(B2:C2)", "=SUM(B2:D2)"))
+        self.assertTrue(F._missing("刘洋", ""))
+        self.assertFalse(F._missing("刘", "刘洋"))
 
     def test_places_in_a_sheet(self):
         for name, at in (("A1", (1, 1)), ("Z9", (9, 26)), ("AA10", (10, 27)), ("AZ3", (3, 52)), ("XFD1048576", (1048576, 16384))):
@@ -1437,6 +2107,7 @@ class TheTitleBarOfOffice(unittest.TestCase):
                 ("报告 - 终稿 - Word", "\u202a报告 - 终稿\u202c  -  已保存到这台电脑", True), ("报告 - 终稿 - Word", "\u202a报告 - 终稿\u202c", False),
                 ("成绩 - Excel", "", None), ("成绩 - Excel", None, False)):         # it says nothing; it does not answer
             per = P.Perception.__new__(P.Perception)
+            per._drawn, per._empty = {}, {}
             answers = [None, caption]             # Excel's own objects say nothing here
             per._timed = lambda ask, secs: answers.pop(0)  # noqa: B023
             with patch.multiple(P, window_class=lambda h: "XLMAIN", window_title=lambda h: title, window_rect=lambda h: (0, 0, 9, 9)):  # noqa: B023
@@ -1445,6 +2116,7 @@ class TheTitleBarOfOffice(unittest.TestCase):
     def test_what_excel_itself_says_goes_first(self):
         for own in (True, False):
             per = P.Perception.__new__(P.Perception)
+            per._drawn, per._empty = {}, {}
             per._timed = lambda ask, secs: ask()
             with patch.multiple(P, window_class=lambda h: "XLMAIN", sheet=SimpleNamespace(saved=lambda h: own)):  # noqa: B023
                 self.assertIs(per.saved(1), own)
@@ -1553,6 +2225,7 @@ class ExcelRead(unittest.TestCase):
         grid = El(7, P.GRID_TYPE, "Grid", *[El(7, P.DATA_TYPE, n, key=(42, 7, 4, i)) for i, n in enumerate(cells)], mute=mute)
         els = {1: El(1, 50032, "Book1 - Excel", mute=mute), 2: El(2, 50021, "Ribbon", El(2, 50000, "Bold"), mute=mute), 3: El(3, 50033, "", El(7, 50033, "Book1", grid, mute=mute), mute=mute)}
         per = P.Perception.__new__(P.Perception)
+        per._drawn, per._empty = {}, {}
         per._bad_parts, per._parts, per._late, per.tree, per.cache, per.cond, per.windowless = {}, {}, {}, "tree", "cache", "cond", "windowless"
 
         def read(h, _):
@@ -1622,6 +2295,7 @@ class ExcelRead(unittest.TestCase):
         h = u.CreateWindowExW(0, "Edit", "B12", 0x80, 10, 20, 90, 24, None, None, None, None)
         self.addCleanup(u.DestroyWindow, ctypes.c_void_p(h))
         per, asked = P.Perception.__new__(P.Perception), []
+        per._drawn = {}
         per._late, per._own_ask, per.seat = {}, None, lambda: (h, 0)
         per._probe = lambda raw: (asked.append(raw), time.sleep(3))
         per.uia = SimpleNamespace(GetFocusedElement=lambda: "box", GetFocusedElementBuildCache=lambda _: time.sleep(3))

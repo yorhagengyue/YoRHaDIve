@@ -24,6 +24,8 @@ from winrt.windows.graphics.imaging import BitmapAlphaMode, BitmapPixelFormat, S
 from winrt.windows.media.ocr import OcrEngine  # noqa: E402
 from winrt.windows.storage.streams import DataWriter  # noqa: E402
 
+from . import copying  # noqa: E402
+
 TIME_LIMIT = 6.0        # seconds for one picture; a recogniser that hangs must not hang the assistant
 
 _CJK = r"\u3400-\u9fff\u3000-\u303f\uff00-\uffef"
@@ -87,7 +89,7 @@ class ScreenReader:
             boxes = [{"left": l, "top": t, "width": r - l, "height": b - t}]
         hits: list[TextHit] = []
         for box in boxes:
-            raw = self._grab.grab(box)
+            raw = copying.copy(self._grab, box)
             hits += self._pieces(self._recognize(bytes(raw.bgra), raw.width, raw.height), box["left"], box["top"])
         self.last_ms = (time.perf_counter() - t0) * 1000
         return hits

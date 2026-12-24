@@ -9,6 +9,8 @@ from ctypes import wintypes
 import numpy as np
 from PySide6.QtCore import QAbstractNativeEventFilter
 
+from .person import person
+
 FONT = "Segoe UI"
 TEXT_FONT = "Microsoft YaHei UI"   # for words meant to be read: clear Chinese at larger sizes
 POINTS = 1.0                       # how much a size in points has to grow to look the same here
@@ -205,6 +207,7 @@ class HotkeyFilter(QAbstractNativeEventFilter):
         if event_type == b"windows_generic_MSG":
             msg = wintypes.MSG.from_address(int(message))
             if msg.message == WM_HOTKEY:
+                person.pardon()                    # (one of ours: they do not want the keyboard for themselves)
                 self.on_hotkey(int(msg.wParam))
                 return True, 0
         return False, 0
@@ -215,6 +218,7 @@ class Hotkeys:
 
     def __init__(self, qt, on_hotkey) -> None:
         self.qt, self.filter = qt, HotkeyFilter(on_hotkey)
+        self.alone: dict[int, int] = {}            # those that are one key and nothing held with it
         qt.installNativeEventFilter(self.filter)
 
     def put_on(self, ident: int, codes: list[int]) -> bool:
@@ -225,10 +229,16 @@ class Hotkeys:
                 mods |= MODS[c]
             else:
                 vk = c
-        return bool(vk and user32.RegisterHotKey(None, ident, mods, vk))
+        if not vk or not user32.RegisterHotKey(None, ident, mods, vk):
+            return False
+        if mods == 0x4000:
+            self.alone[ident] = vk
+            person.taken.add(vk)
+        return True
 
     def take_off(self, ident: int) -> None:
         user32.UnregisterHotKey(None, ident)
+        person.taken.discard(self.alone.pop(ident, 0))
 
     def close(self) -> None:
         self.qt.removeNativeEventFilter(self.filter)

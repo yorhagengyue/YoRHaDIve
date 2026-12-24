@@ -21,6 +21,7 @@ DOCUMENT_TYPE = 50030
 MAX_INTERACTIVE = 150       # how many controls of a window the model is shown; the rest can still be named
 MAX_TEXT = 45
 MAX_TASKBAR = 45
+_CONTROLS = {"button", "checkbox", "menu", "tab", "combo", "slider", "radio", "spinner"}         # beside a document with text of its own these are the ribbon
 MAX_CELLS = 6000            # characters for what stands in a spreadsheet
 CELL = re.compile(r"[A-Z]{1,3}[1-9]\d{0,6}")
 _EDGE = re.compile(r"[A-Z]{1,3}|\d{1,7}|Select All|全选")          # the letters and numbers along the edge of a sheet
@@ -100,6 +101,8 @@ class Snapshot:
     disabled: list[Element] = field(default_factory=list, repr=False)    # greyed out: there, but not to be pressed
     more: Callable[[], list[Element]] | None = field(default=None, repr=False)    # reads the taskbar, when it is needed
     writing: tuple[str, str, str] | None = None     # of the document in it: what stands before the caret, what is selected, what stands behind
+    view: tuple[str, str] | None = None             # and what of it can be seen, and what is selected
+    box: tuple | None = None                        # of a box they write in, where there is no document: the same three (the first None: the caret is not known)
     last_match: Match | None = field(default=None, repr=False)
     strange: bool = False           # it is none of the task's windows, and what is in it was left out
 
@@ -111,7 +114,7 @@ class Snapshot:
         found = [e for e in self.elements if e.ctype == DATA_TYPE and CELL.fullmatch(e.name)]
         return found if len(found) >= 30 else []
 
-    def _sheet(self) -> list[str]:
+    def _sheet(self, room: int = MAX_CELLS, each: int = 120) -> list[str]:
         """What stands in the cells that can be seen, a line for each row. Thousands of them are empty, and to pick the
         right row out of a picture goes wrong: the values are asked for, not read off."""
         cells = self.cells()
@@ -121,25 +124,41 @@ class Snapshot:
         for e in cells:
             if e.value:
                 rows.setdefault(int(re.sub(r"\D", "", e.name)), []).append(e)
-        lines, room = [], MAX_CELLS
+        lines, above = [], ""
         for n in sorted(rows):
-            line = "  ".join(f'{e.name}="{e.value[:120]}"' for e in sorted(rows[n], key=lambda e: e.rect[0])).replace("\n", " ")
+            line = "  ".join(f'{e.name}="{e.value if len(e.value) <= each else e.value[:each - 1] + "…"}"' for e in sorted(rows[n], key=lambda e: e.rect[0])).replace("\n", " ")
             room -= len(line)
             if room < 0:
+                above = f" above row {n}"
                 lines.append(f"(and {len(rows) - len(lines)} more rows)")
                 break
             lines.append(line)
         on = [e.name for e in cells if e.state == "[selected]"]
-        return ["Cells with something in them, on the part of the sheet that can be seen (every other cell there is empty):", *(lines or ["(none)"]),
+        return [f"Cells with something in them, on the part of the sheet that can be seen (every other cell there{above} is empty):", *(lines or ["(none)"]),
                 "Selected: " + (on[0] + (f" to {on[-1]}" if len(on) > 1 else "") if on else "no cell that can be seen")]
 
     def _written(self) -> list[str]:
         """The text of the document in front, with the caret in it."""
+        if self.box:
+            before, chosen, after = self.box
+            mark = "" if before is None else f"⟦{chosen}⟧" if chosen else "▮"
+            return ["All of the text in the box that has the keyboard" + (":" if before is None else " (what is in ⟦⟧ is selected):" if chosen else " (▮ is the caret):"),
+                    (before or "") + mark + after, ""]
         if self.writing is None:
             return []
         before, chosen, after = self.writing
         mark = f"⟦{chosen}⟧" if chosen else "▮"
-        return [f"Text of the document ({'what is in ⟦⟧ is selected' if chosen else '▮ is the caret'}):", (before + mark + after) if before or chosen or after else "▮ (it is empty)"]
+        out = [f"Text of the document ({'what is in ⟦⟧ is selected' if chosen else '▮ is the caret'}):", (before + mark + after) if before or chosen or after else "▮ (it is empty)"]
+        # The caret stays where it is while they scroll, and "this page" is the one they see
+        bare = lambda s: re.sub(r"\s+", "", s)  # noqa: E731
+        seen = (self.view[0] if self.view else "").strip()
+        if bare(seen) and bare(seen) != bare(before + chosen + after):
+            if bare(seen) in bare(before + chosen + after):
+                first, last = seen.split("\n")[0].strip()[:40], seen.split("\n")[-1].strip()[:40]
+                out.append(f'(Of that, what can be seen on the screen now goes from "{first}" to the line that begins with "{last}".)')
+            else:
+                out.append(f"(That is around the caret. What can be seen on the screen now is this part:)\n{seen[:2000]}")
+        return out
 
     def load_more(self) -> bool:
         """Read the taskbar now, if that has not been done. It is some 20 ms that most looks never need."""
@@ -185,6 +204,50 @@ class Snapshot:
         if self.screen_error:
             lines.append(f"(The text on the screen could not be read: {self.screen_error})")
         return "\n".join(lines)
+
+    def words(self, room: int = 20000) -> str:
+        """What is written in the window, to the letter, for a question about it: in a picture of a large screen a 5 looks like a 7."""
+        if self.stale:                             # what it showed some time ago: the picture is newer
+            return ""
+        top = min((e.rect[1] for e in self.cells() or [e for e in self.elements if e.ctype == DOCUMENT_TYPE]), default=0)
+        below = [e for e in self.elements if e.kind == "button" and e.zone != "taskbar" and e.rect[1] > top and re.search(r"\d", e.name)]       # "Sum 571", "Page 3 of 12"
+        if sheet := self._sheet(20000, 200):
+            return "\n".join([*sheet, *self._in_rows(below)])
+        lines = []
+        if self.view and any(self.view):
+            lines = [self.view[0], *([f"(selected in it: {self.view[1]})"] if self.view[1] else [])]
+        elif self.writing and any(self.writing):
+            before, chosen, after = self.writing
+            lines = ["(around the caret, which need not be in view: for what can be seen the picture counts)", before + (f"⟦{chosen}⟧" if chosen else "") + after]
+        lines += self._in_rows([e for e in self.elements if e.zone != "taskbar" and not (lines and e.kind in _CONTROLS and e not in below)])
+        out = []
+        for line in lines:
+            room -= len(line) + 1
+            if room < 0:
+                out.append(line[:max(0, room + len(line))] + " (…)")
+                break
+            out.append(line)
+        return "\n".join(out)
+
+    @staticmethod
+    def _in_rows(elements: list[Element]) -> list[str]:
+        """What stands side by side in one line, from left to right: that is what says which number belongs to which name."""
+        said: dict[str, list[tuple]] = {}
+        rows: list[list[tuple]] = []
+        for e in sorted(elements, key=lambda e: (not e.popup, e.rect[1], e.rect[0])):
+            text = " ".join(dict.fromkeys(" ".join(x.split()) for x in (e.name if e.name != e.auto else "", e.value or "") if x))
+            if not text or any(_inside(e.rect, r) or _inside(r, e.rect) for r in said.get(text, ())):       # (a row and the text in it are listed both)
+                continue
+            said.setdefault(text, []).append(e.rect)
+            top, bottom = e.rect[1], e.rect[3]
+            for row in reversed(rows[-40:]):
+                _, up, _, low = row[0][0]
+                if row[0][2] == e.popup and 2 * (min(bottom, low) - max(top, up)) > max(bottom - top, low - up):
+                    row.append((e.rect, text, e.popup))
+                    break
+            else:
+                rows.append([(e.rect, text, e.popup)])
+        return ["  |  ".join(text for _, text, _ in sorted(row, key=lambda x: x[0][0])) for row in rows]
 
     def resolve(self, name: str, n: int | None = None) -> Element | None:
         """The element a command means, or None. Why it is None is in `last_match`."""
@@ -582,6 +645,10 @@ def _resolve(snap: Snapshot, name: str, number: int | None, kind: str | set[str]
             return Match(chosen, "ok")           # name and number agree, and nothing has a better claim to the name
     if not cands and _THING_END.search(_canon(fold(name))):      # "下载文件夹": the row called 下载
         cands = fitting(_THING_END.sub("", _canon(fold(name))), [e for e in pool if e.kind in KINDS["item"]])[1]
+    if not cands and kinds & {"edit", "combo"}:    # "搜索应用" is what stands in the box; it is called 搜索
+        said = _canon(fold(name)).replace(" ", "")
+        cands = [e for e in pool if len(b := _canon(fold(e.name)).replace(" ", "")) > 1 and b in said and not e.zone]
+        cands = cands if len(cands) == 1 else []
     if not cands:
         q = norm(name)
         near = [e for e in [*pool, *snap.disabled] if q and norm(e.name) and (q in norm(e.name) or norm(e.name) in q)]
@@ -848,7 +915,7 @@ def prune(rows: list[Element]) -> list[Element]:
     return keep
 
 
-def arrange(rows: list[Element]) -> list[Element]:
+def arrange(rows: list[Element], all_text: bool = False) -> list[Element]:
     """Order, thin out and number what was read. An open menu comes first, then the window in reading order,
     then the taskbar. What goes beyond the allowance is kept but not listed: the model does not see it, a
     command that names it still finds it."""
@@ -866,8 +933,8 @@ def arrange(rows: list[Element]) -> list[Element]:
             out.append(e)
             continue
         if e.kind == "text":
-            if norm(e.name) in seen:
-                continue                         # text that only repeats a control's label
+            if norm(e.name) in seen and not all_text:
+                continue                         # text that only repeats a control's label (or a 2 in a table, where there is a page 2 to go to: a question needs it)
             bucket = "text"
         else:
             spot = (e.kind, e.name, e.rect[0] // 8, e.rect[1] // 8)
@@ -880,3 +947,25 @@ def arrange(rows: list[Element]) -> list[Element]:
         e.id = len(out)
         out.append(e)
     return out
+
+
+_QUOTED = re.compile(r"[「『“\"《']([^「」『』“”\"《》'\n]{2,60})[」』”\"》']")
+
+
+def about(text: str, elements) -> Element | None:
+    """The control that words are about, by what they quote: a figure it shows, or its name or what stands in it."""
+    tokens = set(re.findall(r"\d+[:：.]\d+|\d{3,}", re.sub(r"(?<=\d)[,\s](?=\d{3})", "", text)))
+    best, score = None, 0
+    for e in elements if tokens else ():
+        name = re.sub(r"(?<=\d)[,\u202f](?=\d{3})", "", e.name + " " + (e.value or ""))
+        got = sum(len(t) for t in tokens if t in name)
+        if got > score:
+            best, score = e, got
+    if score >= 3:
+        return best
+    for words in _QUOTED.findall(text):
+        there = [e for e in elements if words in (e.value or "")] or [e for e in elements if e.name.strip() == words]
+        there.sort(key=lambda e: (not e.focused, bool(e.zone)))
+        if there and (len(there) == 1 or there[0].focused):
+            return there[0]
+    return None

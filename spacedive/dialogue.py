@@ -35,6 +35,12 @@ HOLD = re.compile(rf"^{_LEADIN}(?:{_HOLD1}{_TAIL}{_SEP}*)+$", re.I)
 # "等一下，我接个电话": the reason somebody gives for asking to wait is not a request
 _HOLD_WHY = re.compile(rf"^{_LEADIN}(?:(?:等一?下|等等|稍等|停一下|hold on|wait){_TAIL}{_SEP}*|(?:{_HOLD1}|停|停下|别动|算了|{_STOP1}了|先?不(?:弄|做|搞|写|点|发)了){_TAIL}{_SEP}+|"
                        r"等我(?=看|说|弄|想|写|找|确认|接|回))(?P<why>(?!.*(?:随便|受够))(?!(?!我(?:先|去|要|得)*[跟和给找回]).*[他她]).+)$", re.I)
+# its own ears, and not the loudspeakers: "静音" said to somebody who listens. (What makes a noise is named: "电脑静音", "mute the video".)
+_EARS = r"(?:你的?|自己的?|那个)*(?:麦克风|话筒|麦|耳朵|语音|录音|mic(?:rophone)?)"
+MUTE = re.compile(rf"^{_LEADIN}(?:(?:你|自己|先|给我|把)*(?:静音|闭麦|禁麦|闭嘴|安静|休眠|睡(?:觉|吧)|[缪谬妙]特|mute)(?:一下|一会儿?|模式|点儿?|掉)?|(?:把|将)?{_EARS}(?:给我|先)*(?:静音|关掉?|关上|关闭|闭上|停掉?)|(?:静音|关掉?|关上|关闭|闭上){_EARS}|"
+                  r"(?:你|先|从现在)*(?:别|不要|不用|不许|停止|停下来?别?)(?:再|继续|一直|偷)*(?:听|收听|监听|聆听)(?:我们?)?(?:说话?|讲话?|的?声音|这边)?|"
+                  rf"(?:please\s+)?(?:mute|be quiet|shut up|go to sleep|(?:stop|quit) listening|(?:do not|don'?t) listen|(?:mute|turn off)(?: (?:yourself|the|your|my|mic(?:rophone)?))+)(?: (?:to me|please|now))*){_TAIL}$", re.I)
+UNMUTE = re.compile(rf"^{_LEADIN}(?:(?:取消|解除|关掉?|关闭|不要|别)静音了?|(?:开|打开)(?:一下)?{_EARS}|(?:把|将)?{_EARS}打?开|(?:继续|接着|重新|可以|开始)听(?:我(?:说话?)?)?|醒醒?来?|(?:please\s+)?(?:un-?mute|start listening|wake up|listen(?: to me)?)(?: yourself)?){_TAIL}$", re.I)
 RESUME = re.compile(
     r"^(?:(?:好了?的?|行了?|可以了?|嗯+|没事|ok|okay|没问题|我?(?:看|弄|说|接|搞)?(?:完|好)了|那|那就|现在|你|请|都)[\s,，]*)*"
     r"(?:可以)?(?:(?:从[^，,]{1,8})?继续(?:做|弄|操作|执行|干|走|来)?|接着(?:来|做|弄|干|刚才的)|(?:弄|做|开始|你来)(?=吧|$)|来(?=吧)|go ahead|恢复(?:执行)?|别停|往下做|resume|continue|go on|keep going|carry on)(?:啊|吧|了|呀|哈|就行)*(?:继续(?:弄|做)?)?$", re.I)
@@ -48,6 +54,23 @@ _LEAD_FILL = re.compile(r"^(?:(?:嗯+|呃+|额+)[\s,，。、]*(?=.)|(?:啊|哎|
                         r"(?:那个|这个|就是说?|然后呢|好了?|好的|行|来|对了)(?:\s*[,，。、]\s*|(?=(?:那个|就是)?(?:帮我|请|打开|把|给我)))|[哎欸诶](?=帮我|给我|把|请))+", re.I)
 _HANGING = re.compile(r"[\s,，、]*(?:呃+|额+|嗯+|(?<![的边面头色])那个|就是说?|然后|um+|uh+)$", re.I)
 _SOUNDS = re.compile(r"[\s,，、]*(?:呃+|额+|嗯+|就是说?|um+|uh+)$", re.I)
+
+# "呃，停，我说的是把你自己静音，就是不要听我说话": said once more in more words, because "静音" was taken for the loudspeakers
+_I_MEAN = re.compile(r"^(?:(?:不是|不对|对|ok(?:ay)?|呃+|嗯+|啊|那个|我(?:说的|指的|的?意思)是|我是(?:说|让|叫)|就是(?:说)?|是(?:说|让|叫)|意思(?:就)?是|i mean(?:t)?|no)[\s,，]*)+", re.I)
+
+
+def to_its_ears(text: str) -> bool:
+    """Is all of this about not being heard any longer?"""
+    if MUTE.match(bare(text)):
+        return True
+    found = False
+    for part in filter(None, map(bare, re.split(r"[，,。；;！!]+", text))):
+        rest = bare(_I_MEAN.sub("", part))
+        if rest and MUTE.match(rest):
+            found = True
+        elif rest and not STOP.match(rest) and not NOD.match(rest):
+            return False
+    return found
 
 
 def unfill(s: str) -> str:
@@ -317,14 +340,16 @@ _OPEN_LIST = re.compile(r"(?:(?:分别|依次|各自)(?:叫做?|是|为|命名�
 _NO_CONTENT = re.compile(r"(?:给|跟)[^，,。]{1,10}?(?:发|写|回)(?:一?[条封个])?(?:消息|微信|邮件|短信|信息|信)?$|(?:发|写)一?[条封个]?(?:消息|微信|邮件|短信|信)给[^，,。]{1,10}$|回复(?:他|她|对方)$")
 _OPEN_TAIL = re.compile(
     r"(?:打开|启动|点击|双击|右键|切[到换]|切换到|搜索|(?:搜索?|查找?|找|看|算|点|读|念|翻译)一下|输入|键入|(?<![大小填手书缩抄])写[上下]?|发给|发送给|发到|告诉|提醒我?|回复|新建|创建|"
-    r"重命名[为成]|改[成为]|换成|设[成为]|调到|[移拖放存]到|复制到|保存[到为成]|另存为|叫做?|命名为|选中|"
+    r"重命名[为成]|改[成为]|换成|设[成为]|[译变]成|调到|[移拖放存]到|复制到|保存[到为成]|另存为|叫做?|命名为|选中|"
     r"帮我|帮忙|请你?|麻烦你?|替我|给我|我想让?你?|我要|我想知道|我想问一?下?|我希望你|你能不能|能不能|"
-    r"(?<![回过上下进出除失])去|(?<![看见碰遇迟找收听达不])到|(?<!不)用|(?<!求)和|[把将给从向往跟与或让]|第一步|百分之|"
+    r"(?<![回过上下进出除失里面边夹])(?<!里头)(?<!外头)去|(?<![看见碰遇迟找收听达不])到|(?<!不)用|(?<!求)和|[把将给从向往跟与或让]|第一步|百分之|"
     r"然后|接着|并且?|而且|以及|还有|或者|如果|因为|所以|但是|比如说?|关于|就是说?|我说的是|第|"
     r"(?:(?<![第这那每下上另])[一两]|[建写来订开做发])[张份封篇段条个]|"
     r"\b(?:open|click|go to|type|write|search(?: for)?|send(?: to)?|find|and|then|the|an?|to|for|my|with|of|in|on))$", re.I)
 # "把微信打开": what it is about came first, so the verb at the end is the whole of it
 _BA_DONE = re.compile(r"\S(?:打开|启动|点击|双击|右键|选中|(?:点|搜索?|找|看|算|读|念|翻译)一下|成[一两二三四五六七八九十\d]+[张个份页段行列]|(?:复制|拷贝|打印|备份|[抄印存])一?[份张遍]|[记写]下来?)$")
+# the same with a verb that no list has: "帮我把话费交了", "把会议约到三点" are not waiting for their end. (那几个 and 我昨天下了 are)
+_BA_WHOLE = re.compile(r"(?:[^\W\d_](?:了|吧|掉|完|好|一下|给我|[下过起出回进上][来去]|(?:[里外边]|里头|里面|外头|外面|夹)去|(?:到|[寄交送还借卖递带捎传][^\W\d_]?给|[存写放留摆贴挂记][^\W\d_]?在)[^，,。]{1,8}(?<![的个份张本些版条次位件]))|[点打加换做发起改弄搞评投][一几]?[个下][^\W\d_的]{1,3})$")
 _WHERE_ONLY = re.compile(rf"^(?:{_ASKING}\s*)*(?:在|到|从)[^，,。]*(?:里面?|上面?|下面?|中间?|旁边|盘)$")
 _GIVE_ONLY = re.compile(rf"^(?:{_ASKING}\s*)*(?:给|跟|告诉|通知|提醒)[^，,。给跟]{{1,3}}$")
 _ENDS_ASKING = re.compile(r"(?:什么|多少|怎么回事|怎么样|哪[里儿个些]|是谁|干嘛|吗|呢|几[行个列点页次]|星期几|对不对|能不能看见|什么意思)$")
@@ -381,7 +406,7 @@ def _ending(t: str) -> str:
     m = _BA.match(t)
     if re.search(rf"(?:的话|就|并|后){_V}$|(?:再|换|差|少|多|选|用|留)[^，,]{{0,2}}一[个张条份段]$", t, re.I):
         return "done"                              # "有的话打开", "再加一个": the thing was named before
-    if _OPEN_TAIL.search(t) or _WHERE_ONLY.match(t) and not _ASK.search(t) or _GIVE_ONLY.match(t) or m and not _BA_V.search(m.group(1)):
+    if _OPEN_TAIL.search(t) or _WHERE_ONLY.match(t) and not _ASK.search(t) or _GIVE_ONLY.match(t) or m and not _BA_V.search(m.group(1)) and not _BA_WHOLE.search(m.group(1)):
         return "open"
     if re.search(r"(?:里|上|下|边|角|面|中|头)的$", t) or announces_more(t) or _NO_CONTENT.search(t) or _OPEN_LIST.search(t):
         return "more"
@@ -406,6 +431,11 @@ def patience(text: str, normal: int, p_done: float | None = None) -> int:
 _LEANS = re.compile(r"^(?:的|里的?|里面的?|上的|上面的|下面的|旁边的|分别|依次|各自|名字|名称|叫做?|命名|其中|以及|和(?![他她你我])|并且|而且|外加|再加|还有(?=[^，,]{1,8}$)|第[一二三四五六七八九十\d]+个?(?=[叫是]))")
 _SAYS = re.compile(r"^(?:就?说|告诉[他她]|问[他她]|内容|跟[他她]说|正文|主题)")
 _WANTS_VERB = re.compile(rf"(?:帮我|请你?|麻烦你?|能不能|给我|我想让?你?|然后|接着|并且?)$|^(?:{_ASKING}\s*)*(?:把|将|在|到|从)", re.I)
+# ... and these have it already. No place is called "打开计算器": an order that follows is one of its own. A name may well be 删除清单 or 新建文件夹,
+# so there it has to be a whole sentence
+_WANTS_NAME = re.compile(r"(?:叫做?|[名称]为|(?:改|换|设|调|变|译|存|另存|命名)[成为])$")
+_OWN_ORDER = re.compile(r"[把将]|帮我|帮忙|麻烦|[一两三四五六七八九十\d]+[个下份张条]|(?:了|吧|一下|一点)$|^(?:打开|启动|关[掉闭]|切换?到|播放)(?!方式|记录|时间|清单|次数|的)[^，,。]{2}")
+_HAS_VERB = re.compile(r"(?:(?:移|挪|搬|放|拖|拷|存|贴|写|填|加|发|传|调|设|改|定|移动|复制|保存|粘贴|上传|调整|设置)[到进入给])$")
 _CJK = re.compile(r"[\u4e00-\u9fff]")
 
 
@@ -431,7 +461,7 @@ def continues(prev: str, new: str, gap: float = 0.0) -> bool:
     if people_talk(n):
         return False
     if how == "open":
-        return not is_order(n) or bool(_WANTS_VERB.search(p))
+        return not is_order(n) or bool(not _OWN_ORDER.search(n) if _WANTS_NAME.search(p) else _WANTS_VERB.search(p) and not _HAS_VERB.search(p))
     if _REMARK.search(n):
         return False
     if gap > 4 or re.match(r"^(?:撤回|(?:确认|确定|换行)$)", n):      # these mean something by themselves
@@ -500,4 +530,4 @@ def fix_names(text: str, names) -> str:
 
 # "that was meant for you": run the sentence that was just ignored as small talk
 DO_IT = re.compile(r"^(?:照做|就是这句|就这句|执行|执行刚才那句|刚才那句照做|是对你说的|对你说的|就是对你说的|是指令|"
-                   r"我是在跟你说|我在跟你说话?|do it|that was for you|i meant you)$", re.I)
+                   r"我是在跟你说|我在[跟对]你说话?|do it|that was for you|i meant you)$", re.I)

@@ -7,6 +7,7 @@ import json
 import sys
 import time
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -14,14 +15,17 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
+from spacedive import pointing
 from spacedive.agent import Agent, Job
 from spacedive.answers import Scenes, guide_only, guide_target, question_kind
 from spacedive.app import App
 from spacedive.codex import CodexError, STARTER_MODELS, visible_line
 from spacedive.commands import Command
 from spacedive.config import Config
-from spacedive.fastpath import FastPath
+from spacedive.executor import Outcome
+from spacedive.fastpath import FastPath, Front
 from spacedive.perception import Element, Events, Snapshot
+from spacedive.routing import Decision
 
 
 PROFILE = json.loads((ROOT / "profiles" / "codex-astra.json").read_text(encoding="utf-8"))
@@ -56,13 +60,13 @@ def fake_agent(emit, cfg=None):
     ex.per.below_the_fold.return_value = []
     ex.per.screenshot.return_value = FRAME.copy()
     ex.per.still_there.return_value = True
-    ex.input = Mock()
+    ex.input = Mock(their_place=None)
+    ex.input.cursor.return_value, ex.per.window_at.return_value = (0, 0), 0
     ex.windows = lambda: []
-    ex.baseline = lambda: None
     ex.user_touched = lambda: False
     ex.window_top = lambda: None
     ex._where = lambda: None
-    ex._subject = lambda text: {}
+    ex.place, ex.front = lambda *a, **kw: {}, lambda: None
     ex._front = lambda hwnd: True
     ex._shape = lambda: (42,)
     a.answers.scenes.grab = Mock(return_value=FRAME.copy())
@@ -72,10 +76,337 @@ def fake_agent(emit, cfg=None):
     ]
     ex.snap = Snapshot(42, "test", "mock.exe", (0, 0, 640, 480), els, 0)
     ex.per.snapshot.return_value = ex.snap
+    a._eyes = Mock(snapshot=Mock(return_value=ex.snap))
     ex.per.foreground.return_value = Snapshot(42, "test", "mock.exe", (0, 0, 640, 480), [], 0)
     a.fast = FastPath(ex.find_element, lambda _: False, lambda _: False, lambda: "mock.exe", lambda _: True)
     a.state = "listening"
     return a
+
+
+class Pointing(unittest.TestCase):
+    """The person's wish: "what I am looking at, it can see too"."""
+    FILES = ("合同.txt", "课件.txt", "图纸.txt")
+
+    def setUp(self):
+        self.a = a = fake_agent(lambda e: None)
+        self.ex, self.per = a.executor, a.executor.per
+        self.per.front.return_value = 42
+        self.mouse((0, 0))
+        idle = patch("spacedive.system.untouched", lambda: 0.3)              # (not how long nobody has been at this computer)
+        idle.start()
+        self.addCleanup(idle.stop)
+
+    def mouse(self, at, top=42, on=None):
+        """It is there, over that window; `on`: what the program says lies there."""
+        self.ex.input.cursor.return_value, self.per.window_at.return_value = at, top
+        self.per.things_at.return_value = SimpleNamespace(wait=lambda secs: True, answer=on)
+
+    def files(self, *names, selected=()):
+        snap = self.ex.snap
+        rows = [Element(i, "item", n, (0, 20 * i, 90, 20 * i + 20), key=(9, i), state="[selected]" if n in selected else "") for i, n in enumerate(names)]
+        return replace(snap, elements=[*rows, Element(90, "edit", "名称", (5, 22, 80, 38))])
+
+    def said(self, text, at, top=42):
+        self.mouse(at, top)
+        self.a._take = lambda *x: None
+        self.a.submit(text)
+        self.ex.pointing = self.a._points
+        return self.a._context(text, self.ex.snap)
+
+    def later(self, *words):
+        """What the model is told of the things that were said meanwhile."""
+        return self.a._context(None, self.ex.snap, [j for j in self.a._additions if not words or j.text in words])
+
+    def test_this_is_what_the_pointer_was_on(self):
+        self.assertIn('on button "保存" #2', self.said("把这个点了", (250, 30)))
+        self.assertIn('on button "查看" #1', self.said("what is this", (120, 30)))
+        self.assertIn('means what the mouse pointer is on: button "设置" #3', self.said("是鼠标指的那个", (350, 30)))
+
+    def test_this_is_not_what_we_are_just_clicking(self):
+        """They pointed at a file and said "把这个改成红色", while the pointer stood on 发送 for a click of ours."""
+        self.ex.input.their_place = (250, 30)
+        for hearing in (False, True):
+            self.a.hearing(hearing)
+            self.assertIn('on button "保存" #2', self.said("把这个点了", (120, 30)))
+
+    def test_what_is_described_is_not_pointed_at(self):
+        """Asked for a new folder "in the folder next to it", with the mouse left on "Downloads" in the pane at the side: it was made in Downloads."""
+        for t in ("旁边那个文件夹里再建个文件夹", "右边的那个窗口", "把最大的那个删了", "刚才那张图", "另外那个", "另一个", "打开右下角那个图标", "剩下那些都删了", "最大那个", "最后那行"):
+            self.assertEqual(pointing.THIS.findall(t), [], t)
+        for t, n in (("把那个删了", 1), ("我点的那个", 1), ("旁边这个", 1), ("把这个移到那个文件夹", 2), ("把这个文件夹旁边那个删了", 1), ("那边是什么", 1)):
+            self.assertEqual(len(pointing.THIS.findall(t)), n, t)
+        self.assertNotIn("mouse", self.said("把旁边那个点了", (250, 30)))
+
+    def test_a_mouse_that_was_left_in_another_window_is_no_answer(self):
+        e = SimpleNamespace(wait=lambda secs: True, answer=[("下载", 50007, (4, 4))])
+        for anew, has, no in ((False, "It was not brought there for these words", "the mouse pointer of the user was on"), (True, "the mouse pointer of the user was on", "not brought")):
+            p = pointing.Pointed("那个", (5, 5), 77, "资料", "explorer.exe", asked=e, anew=anew)
+            says = pointing.told([p], self.ex.snap, self.per)
+            self.assertIn(has, says)
+            self.assertNotIn(no, says)
+
+    def test_a_mouse_that_was_left_there_does_not_choose_between_two(self):
+        """"把那个清单报告重命名成课件": there was a draft and a final one, the mouse had been left on the final one, and that was renamed unasked."""
+        snap = self.files("清单报告-初稿.txt", "清单报告-终稿.txt")
+        for anew, asks in ((True, False), (None, True), (False, True)):
+            p = pointing.Pointed("那个", (50, 30), 42, "资料", "explorer.exe", name="清单报告-终稿.txt", kind="item", key=(9, 1), anew=anew)
+            says = pointing.told([p], snap, self.per)
+            self.assertIn('on item "清单报告-终稿.txt" #1', says)
+            self.assertIs("`ask` which" in says, asks, anew)
+            self.assertIs('no more than "那个", go by the mouse' in says, asks, anew)      # (asked what is in "this one" it asked back which)
+        p = pointing.Pointed("鼠标", (50, 30), 42, "资料", "explorer.exe", name="清单报告-终稿.txt", kind="item", key=(9, 1), anew=False)
+        both = self.files("清单报告-初稿.txt", "清单报告-终稿.txt", selected=("清单报告-初稿.txt",))
+        self.assertEqual(pointing.told([p], both, self.per, (), "把那个清单报告重命名成课件；鼠标指着的那个"), 'The user means what the mouse pointer is on: item "清单报告-终稿.txt" #1.')
+
+    def test_a_mouse_that_was_wrong_is_no_answer_either(self):
+        """"鼠标放错了，把旁边那个删了", with a file still selected from before: what the mouse was on "is what 鼠标 means"."""
+        both = self.files("清单报告-初稿.txt", "清单报告-终稿.txt", selected=("清单报告-初稿.txt",))
+        for word, said, sure in (("鼠标", "鼠标放错了，把旁边那个删了", False), ("这个", "把这个删了", True)):
+            p = pointing.Pointed(word, (50, 30), 42, "资料", "explorer.exe", name="清单报告-终稿.txt", kind="item", key=(9, 1))
+            with patch.object(pointing, "rival", lambda *a: None):
+                says = pointing.told([p], both, self.per, (), said)
+            self.assertIs(f'is what "{word}" means' in says or "The user means" in says, sure, says)
+            self.assertIn("#1", says)
+
+    def test_a_mouse_that_is_only_talked_about_is_no_answer(self):
+        for t in ("是鼠标指的那个", "鼠标指着的那个", "鼠标停着的这个文件删了", "鼠标下面那个", "鼠标上这个", "鼠标那个", "我指着的这个", "我指的那个", "手指的那个", "就我鼠标现在放的地方", "不是初稿，是鼠标指着的那个",
+                  "把鼠标下面这个文件删了", "把鼠标下面的那个文件改名成课件", "把鼠标停着的那个文件删了", "把鼠标放着的那个文件删了", "把鼠标上这个文件删了", "把鼠标所在的这个文件删了",
+                  "将鼠标下的那个文件删了", "把光标下面这个文件删了", "鼠标底下的文件删了", "把鼠标点着的那个删了", "把鼠标对着的那个删了", "把鼠标在的那个文件删了", "把鼠标指针下面那个删了",
+                  "把鼠标这里的文件删了", "鼠标现在指着这个，删掉它", "鼠标停在这个文件上，把它删了", "鼠标指的是什么", "把鼠标指着的这个文件名字不对的地方改了", "鼠标指着的那个不要了", "把鼠标下面这个文件移到右边的文件夹", "把鼠标指向的那个删了",
+                  "the one under my mouse", "the one the mouse is on", "where the pointer is", "the file i'm pointing at",
+                  "delete the file under my cursor", "delete the file under my mouse", "rename the one my cursor is on", "rename the one my cursor is on to notes",
+                  "the one with the mouse on it"):
+            self.assertTrue(pointing._means_the_mouse(t), t)
+            self.assertTrue(pointing.THIS.search(t), t)                       # (else it is not even looked where the mouse is)
+        for t in ("网上搜一个无线鼠标", "打开 Cursor", "open cursor", "把光标移到最后一行", "打开鼠标设置", "把鼠标放到右上角", "把鼠标驱动那个安装包删了", "我指的是合同", "意思是指的那种", "鼠标垫那份报价", "这个指标是什么",
+                  "不是鼠标指着的那个", "除了鼠标指着的这个，其他都删了", "鼠标指着的那个旁边的文件", "鼠标指着的那个下面一个", "鼠标指着的这个以外都删", "not the one under the mouse", "the one next to where the mouse is",
+                  "type hello where the cursor is", "指着名单念一遍", "买个鼠标，再买个键盘", "鼠标放大一点", "鼠标指针换大一号", "鼠标停用",
+                  "鼠标指的不是这个，是旁边那个，把它删了", "鼠标放错了，把旁边那个删了", "鼠标放在合同上，先别点", "鼠标悬停在合同上看看", "鼠标指的那个不对，删旁边那个", "鼠标放的位置不对",
+                  "把鼠标放在这个文件上", "鼠标放到那个按钮上看看提示", "把鼠标停在那里别动", "把鼠标上的灯关了", "把光标所在的这一行删了", "把光标下面那一段加粗", "光标停着的地方写上你好",
+                  "put the mouse on the contract", "my mouse is on the wrong one, delete the one next to it", "delete the line my cursor is on",
+                  "the word under the cursor"):
+            self.assertFalse(pointing._means_the_mouse(t), t)
+
+    def test_a_file_that_is_pointed_at_needs_no_model(self):
+        ex = self.ex
+        front = Front("explorer.exe", "w", "CabinetWClass")
+        fast = FastPath(ex.find_item, lambda _: False, lambda _: False, lambda: "explorer.exe", lambda _: True, lambda: front, find_item=ex.find_item, item_name=ex.item_name, torn=ex.torn)
+
+        def said(text, at=(50, 30), top=42, selected=()):
+            ex.snap = self.files(*self.FILES, selected=selected)
+            self.said(text, at, top)
+            return [str(c) for c in fast.plan(text)[0]][:2]
+        self.assertEqual(said("把这个改名叫账单"), ["click #1", "key f2"])
+        self.assertEqual(said("把这个文件重命名为账单"), ["click #1", "key f2"])
+        self.assertEqual(said("把这个删掉"), ["click #1", "key delete"])
+        self.assertEqual(said("把这个改名叫账单", selected=["课件.txt"])[0], "key f2")
+        self.assertEqual(said("把这个改名叫账单", (500, 500), selected=["图纸.txt"])[0], "key f2")       # it is on nothing: what is selected
+        self.assertEqual(said("把这个改名叫账单", (500, 500))[0], "key f2")
+        self.assertEqual(said("把课件改名叫账单", (50, 50))[0], "click #1")
+
+    def test_what_we_left_selected_ourselves_is_no_other_file_they_could_mean(self):
+        """Eight folders were made, the last one is still selected, and they point at a file: that was asked about. And the other way
+        round: one was made, "call this one …", and the mouse just happened to lie on another."""
+        ex = self.ex
+        fast = FastPath(ex.find_item, lambda _: False, lambda _: False, lambda: "explorer.exe", lambda _: True, lambda: Front("explorer.exe", "w", "CabinetWClass"),
+                        find_item=ex.find_item, item_name=ex.item_name, torn=ex.torn)
+        ex.snap = self.files(*self.FILES, selected=["图纸.txt"])
+        ex.ours.extend(["一月", "图纸"])
+        for lay, plan, told in (((400, 400), ["click #1", "key delete"], 'that is what "这个" means'), ((50, 30), None, "was not brought anywhere")):
+            ex.lay = lay
+            self.assertIn(told, self.said("把这个删掉", (50, 30)))
+            cmds = [str(c) for c in fast.plan("把这个删掉")[0]]
+            self.assertEqual(cmds[:2], plan) if plan else self.assertNotIn("click #1", cmds)
+        ex.lay = (400, 400)                                                  # it has gone there some time ago, and lies there
+        self.a._trail.cursor = lambda: (50, 30)
+        with patch("spacedive.system.untouched", lambda: 30.0):
+            self.a.hearing(True)
+            self.assertIn("was not brought anywhere", self.said("把这个删掉", (50, 30)))
+        with patch("spacedive.system.untouched", lambda: 0.3):
+            self.a.hearing(True)
+            self.assertIn('that is what "这个" means', self.said("把这个删掉", (50, 30)))
+        ex.ours.clear()                                                      # their own doing: that has to be asked
+        self.a.hearing(False)
+        self.assertIn("`ask` before you delete", self.said("把这个删掉", (50, 30)))
+
+    def test_where_nobody_can_tell_it_is_not_guessed(self):
+        """It was moved a while ago, or only slid a line down when they let go of it: either can be meant."""
+        ex = self.ex
+        ex.snap = self.files(*self.FILES, selected=["图纸.txt"])
+        ex.ours.extend(["图纸"])
+        for lay, idle, says in (((400, 400), 5.0, "`ask` before"), ((50, 15), 0.3, "`ask` before"), ((400, 400), 0.3, 'that is what "这个" means'), ((400, 400), 30.0, "was not brought anywhere"), ((52, 31), 0.3, "was not brought anywhere")):
+            ex.lay = lay
+            with patch("spacedive.system.untouched", lambda idle=idle: idle):
+                self.a.hearing(True)
+                self.assertIn(says, self.said("把这个删掉", (50, 30)), (lay, idle))
+                self.a.hearing(False)
+
+    def test_what_an_earlier_request_made_is_no_longer_just_now(self):
+        ex = self.ex
+        ex.ours.extend(["旧的"])
+        ex.input.cursor.return_value = (1, 1)
+        ex.begin()
+        self.assertEqual(list(ex.ours), ["旧的"])                     # nothing was done yet: "this" may still be that one
+        ex._execute_inner = lambda c, upcoming=(): Outcome("ok")
+        ex._execute(Command("type", text="新的"), ())
+        ex._execute(Command("type", text="再一个"), ())
+        self.assertEqual([n for n in dict.fromkeys(ex.ours) if n], ["新的", "再一个"])
+
+    def test_what_they_took_back_does_not_count(self):
+        def points(text):
+            return [pointing.Pointed(w, (i, i), 1, name=str(i), nth=i) for i, w in enumerate(pointing.THIS.findall(text))]
+        for raw, final, left in (("把这个，不对，把这个删掉", "把这个删掉", [1]), ("把这个移到那个文件夹", "把这个移到那个文件夹", [0, 1]), ("把这个改名叫账单，不对，叫发票", "把这个改名叫发票", [0]),
+                                 ("好的，把这个删掉。", "把这个删掉", [0]), ("嗯，那个，把这个删掉", "把这个删掉", [1]), ("把这个复制到这里，不对，移到这里", "把这个移到这里", [0, 2])):
+            self.assertEqual([int(p.name) for p in pointing.kept(points(raw), raw, final)], left, (raw, final))
+            self.assertEqual([p.nth for p in pointing.kept(points(raw), raw, final)], list(range(len(left))), raw)
+
+    def test_two_that_were_pointed_at_are_told_alike(self):
+        ex = self.ex
+        ex.snap = self.files(*self.FILES)
+        p, q = (pointing.Pointed("这个", at, 42, nth=i) for i, at in enumerate(((50, 10), (50, 50))))
+        self.per.things_at.return_value = SimpleNamespace(wait=lambda secs: True, answer=None)
+        told = pointing.told([p, q], ex.snap, self.per, (), "把这个，不对，把这个删掉")
+        self.assertIn('At the first "这个" the pointer was on item "合同.txt"', told)
+        self.assertIn('At the second "这个" the pointer was on item "图纸.txt"', told)
+        self.assertNotIn("means", told)
+        self.assertIn("took back", told)
+
+    def test_a_file_in_another_window_is_not_the_one_that_is_selected_here(self):
+        """"Rename this to …" with the mouse on a file of the folder behind: F2 went to what was selected in front."""
+        ex = self.ex
+        fast = FastPath(ex.find_item, lambda _: False, lambda _: False, lambda: "explorer.exe", lambda _: True, lambda: Front("explorer.exe", "w", "CabinetWClass"),
+                        find_item=ex.find_item, item_name=ex.item_name, torn=ex.torn)
+        ex.snap = self.files(*self.FILES, selected=["图纸.txt"])
+        ex.pointing = [pointing.Pointed("这个", (900, 30), 77, name="别处.txt")]
+        for text in ("把这个改名叫账单", "把这个删掉"):
+            self.assertEqual(fast.plan(text)[0], [], text)
+        ex.pointing = [pointing.Pointed("这个", (900, 30), 77, name="别处.txt", anew=False)]      # it only lies there
+        self.assertEqual([str(c) for c in fast.plan("把这个改名叫账单")[0]][:1], ["key f2"])
+
+    def test_the_rest_of_a_sentence_brings_its_own_points_and_no_others(self):
+        """The first half had been begun already, and the whole came with what was pointed at in the sentence before it as well."""
+        a = self.a
+        old, new = (pointing.Pointed("这个", (1, 1), 42, name=n) for n in ("上一句的", "这一句的"))
+        a._before, a._points = [old], [new]
+        a._begin = lambda job, wait=0.0: got.append(job.pointed)
+        got = []
+        a._go_on("打开记事本", Decision("request", "打开记事本，把这个写进去"), whole=True)
+        self.assertEqual(got, [[new]])
+        a._go_on("把这个", Decision("continue_previous", "把这个和这个删了"))
+        self.assertEqual(got[1:], [[old, new]])
+
+    def test_one_is_selected_and_the_mouse_is_on_another(self):
+        ex = self.ex
+        fast = FastPath(ex.find_item, lambda _: False, lambda _: False, lambda: "explorer.exe", lambda _: True, lambda: Front("explorer.exe", "w", "CabinetWClass"),
+                        find_item=ex.find_item, item_name=ex.item_name, torn=ex.torn)
+        ex.snap = self.files(*self.FILES, selected=["图纸.txt"])
+        for text in ("把这个改名叫账单", "把这个删掉"):
+            told = self.said(text, (50, 30))
+            self.assertEqual(fast.plan(text)[0], [])
+            self.assertIn('on item "课件.txt" #1', told)
+            self.assertIn('what is selected ("图纸.txt")', told)
+        self.assertEqual([str(c) for c in fast.plan("把合同改名叫账单")[0]][:1], ["click #0"])
+
+    def test_it_is_not_mentioned_where_nobody_points(self):
+        for text, at in (("保存一下", (250, 30)), ("这样不行，再来一次", (250, 30)), ("这次存到桌面", (250, 30)), ("把这个点了", (600, 400))):
+            self.assertNotIn("pointer", self.said(text, at), text)
+        self.per.own.return_value = True
+        self.assertNotIn("pointer", self.said("把这个点了", (250, 30)))              # over our own bar
+
+    def test_the_list_has_moved_up_by_the_time_it_is_done(self):
+        """"Delete this one too" while another is being deleted: at that place lay the next file when its turn came."""
+        a, ex = self.a, self.ex
+        a.busy, a.state, ex.snap = True, "working", self.files(*self.FILES)
+        self.mouse((50, 30), on=[("名称", 50004, (9, 1, 1)), ("课件.txt", 50007, (9, 1)), ("项目视图", 50008, (9,))])
+        a.submit("把这个文件也删掉")
+        self.mouse((400, 400))                               # and has gone on
+        a.submit("那个文件夹里面有什么")                          # neither a later "that" nor what somebody else says changes it
+        ex.snap = self.files("课件.txt", "图纸.txt")             # numbered anew: 图纸 has the key now that 课件 had
+        self.assertIn('on item "课件.txt" #0', self.later("把这个文件也删掉"))
+        ex.snap = self.files("图纸.txt")
+        self.assertIn('called "课件.txt", which is not listed any more', self.later("把这个文件也删掉"))
+
+    def test_another_window_has_come_to_the_front_since(self):
+        ex = self.ex
+        ex.snap = self.files(*self.FILES)
+        with patch("spacedive.pointing.P.window_title", lambda h: "作业"), patch("spacedive.pointing.P.process_name", lambda p: "explorer.exe"), \
+                patch("spacedive.pointing.P.window_pid", lambda h: 5):
+            self.said("打开记事本，把这个写进去", (50, 30))
+        for p in ex.pointing:
+            p.settle(ex.snap, ex.per)                        # (at the first look of the task)
+        ex.snap = Snapshot(77, "无标题 - 记事本", "notepad.exe", (0, 0, 640, 480), [Element(0, "edit", "文本编辑器", (0, 0, 640, 480), hwnd=77)], 0)
+        with patch("spacedive.agent.programs.beyond_us", lambda p: False):
+            told = self.a._context("打开记事本，把这个写进去", ex.snap)
+        self.assertIn('on item "课件.txt" in another window: "作业" (explorer.exe)', told)
+        self.assertNotIn("文本编辑器\" #0: that may be", told)
+
+    def test_the_mouse_moves_on_while_they_speak(self):
+        """"把这个移到那个文件夹": on the file at the first word, on the folder at the second, back at their work when it is over."""
+        a, ex = self.a, self.ex
+        ex.snap = self.files(*self.FILES)
+        self.mouse((50, 10))
+        with patch("spacedive.pointing._LATE", (0.1, 0.0)):
+            a.hearing(True)
+            time.sleep(0.2)
+            a.preview("把这个")
+            self.mouse((50, 50))
+            time.sleep(0.2)
+            a.preview("把这个移到那个文件夹")
+            self.mouse((600, 400))
+            time.sleep(0.2)
+            a.submit("把这个移到那个文件夹")
+        job = a.inbox.get_nowait()
+        told = a._context(None, ex.snap, [job])
+        self.assertIn('on item "合同.txt" #0', told)
+        self.assertIn('At "那个" the pointer was on item "图纸.txt" #2', told)
+
+    def test_a_question_about_this_shows_what_the_pointer_is_on(self):
+        import base64
+        from PIL import Image
+        from spacedive.answers import question_messages
+        out = io.BytesIO()
+        Image.new("RGB", (800, 600), "white").save(out, "JPEG")
+        frame = {"b64": base64.b64encode(out.getvalue()).decode(), "w": 800, "h": 600, "pointer": (300, 200)}
+        for text, pictures in (("这是什么", 2), ("这个怎么用", 2), ("what is this", 2), ("鼠标指的是谁", 2), ("这个页面讲了什么", 1), ("这周有几节课", 1),
+                               ("what is this page about", 1), ("右边写了什么", 1)):
+            msg = question_messages(text, [frame])[-1]
+            self.assertEqual((len(msg["images"]), "(300,200)" in msg["content"]), (pictures, pictures == 2), text)
+        self.assertIn("以十字中心所在行作答", question_messages("鼠标指的是谁", [frame])[-1]["content"])
+        self.assertIn("多半就是那里", question_messages("这是什么", [frame])[-1]["content"])
+
+    def test_a_question_has_the_words_of_the_window(self):
+        """In the picture of a large screen 593 was read as 793."""
+        import base64
+        from PIL import Image
+        from spacedive.answers import Answers, question_messages
+        from spacedive.config import Config
+        out = io.BytesIO()
+        Image.new("RGB", (800, 600), "white").save(out, "JPEG")
+        frame = {"b64": base64.b64encode(out.getvalue()).decode(), "w": 800, "h": 600, "left": 100, "top": 0, "win_w": 1600, "win_h": 1200}
+        sheet = {"text": 'A5="Transport"  G5="593"', "title": "预算 - Excel", "program": "EXCEL.EXE", "rect": (900, 0, 1700, 1200)}
+        said = question_messages("六月花了多少", [frame], words=sheet)[-1]["content"]
+        for part in ('A5="Transport"  G5="593"', "标题：预算 - Excel", "EXCEL.EXE，在图里从(400,0)到(800,600)"):
+            self.assertIn(part, said)
+        for rect, where in (((100, 0, 1700, 1200), "占满整张图"), ((5000, 0, 5800, 600), "不在图里")):
+            self.assertIn(where, question_messages("六月花了多少", [frame], words=sheet | {"rect": rect})[-1]["content"])
+        self.assertNotIn("<<<", question_messages("六月花了多少", [frame])[-1]["content"])
+
+        def broken():
+            raise OSError("no answer")
+
+        for words, kind, told in ((lambda: sheet, "visual", True), (lambda: sheet, "chat", False), (broken, "visual", False), (lambda: time.sleep(3) or sheet, "visual", False)):
+            a = Answers(Config(), lambda ev: None, Mock(brains={}), grab=lambda edge: frame, words=words)
+            a.client = Mock(last_stats={})
+            a.client.live.return_value = iter(["593"])
+            t0 = time.monotonic()
+            a._run(a.epoch, "六月花了多少", kind, [])
+            self.assertEqual("593" in a.client.live.call_args[0][0][-1]["content"], told)
+            self.assertLess(time.monotonic() - t0, 1.5)
+
+    def test_another_window_is_called_by_its_name(self):
+        with patch("spacedive.agent.P.window_title", lambda h: "预算 - Excel"), patch("spacedive.agent.P.process_name", lambda p: "EXCEL.EXE"), \
+                patch("spacedive.agent.P.window_pid", lambda h: 5), patch("spacedive.agent.programs.beyond_us", lambda p: False):          # (one module for all of them)
+            self.assertIn('over another window: "预算 - Excel" (EXCEL.EXE)', self.said("把这个窗口关了", (900, 30), top=77))
 
 
 class Routing(unittest.TestCase):
@@ -299,7 +630,7 @@ class AgentTests(unittest.TestCase):
                 self.assertTrue(self.of("task_done"))
                 self.assertEqual(self.of("task_done")[-1]["outcome"], "stopped")
                 self.assertFalse(a._execute.mock_calls)
-                self.assertFalse(a.executor.input.mock_calls)
+                self.assertFalse([c for c in a.executor.input.mock_calls if c[0] != "cursor"])
             finally:
                 a.quit()
                 release.set()
@@ -346,7 +677,7 @@ class AgentTests(unittest.TestCase):
         self.assertTrue(self.of("answer_end")[-1]["failed"])
         a.answers.client.live.assert_called_once()
         self.assertTrue(a.inbox.empty())
-        self.assertFalse(a.executor.input.mock_calls)
+        self.assertFalse([c for c in a.executor.input.mock_calls if c[0] != "cursor"])
 
     def test_chat_is_private_and_has_context(self):
         a = self.a
@@ -421,7 +752,7 @@ class AgentTests(unittest.TestCase):
             self.assertEqual(a._execute(cmd).status, "ok")
         for cmd in [Command("key", text="ctrl+a"), Command("type", text="x"), Command("swipe", xy=(1, 2, 3, 4))]:
             self.assertEqual(a._execute(cmd).status, "refused")
-        self.assertFalse(a.executor.input.mock_calls)
+        self.assertFalse([c for c in a.executor.input.mock_calls if c[0] != "cursor"])
         self.assertFalse(a.executor.journal)
 
     def test_pixel_payment_and_named_review(self):
@@ -491,7 +822,7 @@ class AgentTests(unittest.TestCase):
         self.assertEqual(blocked, ["stopped"])
         self.assertFalse(a._speech_gate.is_set())
         self.assertTrue(a.inbox.empty())
-        self.assertFalse(a.executor.input.mock_calls)
+        self.assertEqual({c[0] for c in a.executor.input.mock_calls} - {"cursor"}, set())           # (it looks where the mouse is while they speak)
 
     def test_negative_phrases_dont_become_positive(self):
         a = self.a
@@ -523,7 +854,7 @@ class AgentTests(unittest.TestCase):
         ]:
             self.assertEqual(a._execute(cmd).status, "refused")
         a._ask.assert_not_called()
-        self.assertFalse(a.executor.input.mock_calls)
+        self.assertFalse([c for c in a.executor.input.mock_calls if c[0] != "cursor"])
 
     def test_switch_discards_stale_answers_without_starting_actions(self):
         a = self.a

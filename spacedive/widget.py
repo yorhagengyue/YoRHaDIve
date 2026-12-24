@@ -105,8 +105,9 @@ class DesktopSwitch(QWidget):
         g, area = screen.geometry(), screen.availableGeometry()
         x = self.settings.value("x", 0.5, type=float)
         y = self.settings.value("y", 0.32, type=float)
-        self._clamped_move(QPoint(g.left() + round(x * g.width()) - self.width() // 2,
-                                  g.top() + round(y * g.height()) - self.height() // 2), area)
+        at = QPoint(g.left() + round(x * g.width()), g.top() + round(y * g.height()))
+        there = QApplication.screenAt(at)          # (it may have been put on another screen, and that one may be gone)
+        self._clamped_move(at - QPoint(self.width() // 2, self.height() // 2), there.availableGeometry() if there else area)
 
     def _clamped_move(self, point, area):
         x = max(area.left(), min(point.x(), area.right() + 1 - self.width()))
@@ -244,7 +245,8 @@ class DesktopSwitch(QWidget):
         if (cursor - self.origin).manhattanLength() >= QApplication.startDragDistance():
             self.dragging = True
         if self.dragging:
-            self._clamped_move(cursor - self.offset, QApplication.primaryScreen().availableGeometry())
+            there = QApplication.screenAt(cursor) or QApplication.primaryScreen()
+            self._clamped_move(cursor - self.offset, there.availableGeometry())
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton or self.origin is None:

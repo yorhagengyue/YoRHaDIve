@@ -137,13 +137,20 @@ def names(path: str) -> frozenset[str] | None:
         return None
 
 
-def selected(hwnd: int, secs: float = 1.5) -> tuple[list[str], int] | None:
-    """What is selected in this window of Explorer: the first names, and how many there are. None: it cannot be told."""
-    def ask():
+def selected(hwnd: int, most: int = 3, secs: float = 1.5) -> tuple[list[str], int] | None:
+    """What is selected in this window of Explorer: the names (of a great many the first), and how many there are. None: it cannot be told.
+    Each name takes a millisecond, and more when the computer is busy: how many there are is known before, and is told whatever becomes of them."""
+    names, count = [], []
+
+    def ask() -> None:
         view = _view(hwnd)
         chosen = view.SelectedItems() if view is not None else None
-        return chosen and ([chosen.Item(i).Name for i in range(min(chosen.Count, 3))], chosen.Count)
-    return _aside(ask, secs)
+        if chosen:
+            count.append(chosen.Count)
+            for i in range(min(count[0], most)):
+                names.append(chosen.Item(i).Name)
+    _aside(ask, secs)
+    return (names[:], count[0]) if count else None
 
 
 def free(path: str, names: Sequence[str]) -> bool:

@@ -15,14 +15,14 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from test_conversation import Model  # noqa: E402
 from test_executor import EDIT, Desk, World, pretend  # noqa: E402
 from test_realtime import FRAME, PROFILE, output, wait_for  # noqa: E402
-from spacedive import actions, agent, perception as P  # noqa: E402
+from spacedive import actions, agent, limits, perception as P, person, system  # noqa: E402
 from spacedive.agent import Agent  # noqa: E402
 from spacedive.commands import Command, parse  # noqa: E402
 from spacedive.config import Config  # noqa: E402
@@ -82,10 +82,14 @@ class Scene(unittest.TestCase):
         apps = {"记事本": "notepad.exe", "计算器": "calculatorapp.exe", "微信": "weixin.exe"} if apps is None else apps
         for hook in (patch.object(actions, "user32", NoWindows()), patch.object(os, "startfile", NoWindows(), create=True),
                      patch.object(subprocess, "Popen", side_effect=AssertionError("a program would have been started")),
-                     patch.object(P, "Perception", lambda: w), patch.object(agent, "Input", lambda: w), patch.object(Config, "save", lambda self: None)):
+                     patch.object(P, "Perception", lambda: w), patch.object(agent, "Input", lambda: w), patch.object(Config, "save", lambda self: None),
+                     patch.object(system, "at_work", lambda on: None),
+                     patch.multiple(actions.person, last=0.0, pressed={}, works=True)):       # (who works at this machine is not in it)
             hook.start()
             self.addCleanup(hook.stop)
-        self.a = a = Agent(Config(**{**PROFILE, "review": "ask", "scene_seconds": 0, "action_speed": "fast", **cfg}), self.ev.append)
+        self.a = a = Agent(Config(**{**PROFILE, "review": "ask", "review_all": True, "ignore_chatter": True, "scene_seconds": 0, "action_speed": "fast", **cfg}), self.ev.append)
+        # there is no model here that could say whether it was ordered: what the rules make of it (see test_second for the rest)
+        a.executor.second = Mock(side_effect=lambda talk, what, files=None, *more, **kw: not limits.weighty(what, a.executor.words, a.executor.yeses, files))
         L = a.executor.launcher
         L.apps, L.load = [{"name": n, "id": n} for n in apps], lambda force=False: None
 
@@ -218,6 +222,16 @@ class FitsTogether(Scene):
         self.assertIn('a window came up that you had not reckoned with: "记事本"', self.model.last)
         self.assertIn("key alt+f4", self.model.last)
 
+    def test_a_window_without_a_name_and_with_nothing_in_it_holds_nothing_up(self):
+        for inside, rounds in ((), 0), (("继续",), 1):
+            with self.subTest(inside=inside):
+                w = self.w = Screen()
+                w.open(2, "设置", "关闭向导", process="setup.exe")
+                w.does["关闭向导"] = lambda w=w, inside=inside: w.open(3, "", *inside, process="setup.exe")
+                self.start(['click "关闭向导"', "done"], ["done"])
+                self.assertEqual(self.task("把向导关了"), "done")
+                self.assertEqual(sum("reckoned" in str(s) for s in self.model.sent), rounds, self.model.sent)
+
     def test_what_a_shortcut_was_for_is_no_surprise(self):
         w = self.w = Screen()
         w.put("设置")
@@ -349,6 +363,71 @@ class WhatTheModelIsTold(Scene):
                 self.assertEqual((bool(first.get("images")), bool(second.get("images"))), (pictured, pictured))
                 self.doCleanups()
 
+
+
+    def test_they_scroll_while_it_thinks_and_it_looks_again(self):
+        """The chats were two rows further by then, and what was meant for 张三 went to 王经理."""
+        for over, late, hits in ((1, 0, []), (1, 0.1, []), (7, 0, ["张三"])):       # (the page may be on its way yet, and over another window it is nothing to us)
+            with self.subTest(over, late=late):
+                w = self.w = Screen()
+                w.put("张三")
+                rect = left, top, right, bottom = w.st(w.holds[1][0]).rect
+                looks = ["x"]
+                w.screenshot = lambda *a, **k: {"w": 100, "h": 100, "b64": looks[-1], "mime": "image/jpeg", "left": left, "top": top,      # noqa: B023
+                                                "win_w": 100, "win_h": 100}
+
+                def there():
+                    looks.append("y")                          # noqa: B023
+                    w.st(w.holds[1][0]).rect = left, top + 300, right, bottom + 300      # noqa: B023
+                    w.put("王经理", rect=rect)                 # noqa: B023
+
+                def scroll():
+                    actions.person.turned[over] = time.monotonic() + 0.02          # noqa: B023
+                    if over == 1:                              # noqa: B023
+                        threading.Timer(late, there).start() if late else there()      # noqa: B023
+                with patch.object(actions.person, "turned", {}):
+                    self.start([scroll, "tap 50 10", "done"], ["done"], vision="always")
+                    self.task("给第一个人发消息")
+                self.assertEqual((w.hits, len(self.model.sent)), (hits, 2))
+                self.finish()
+
+    def test_they_scroll_elsewhere_in_that_window_and_it_goes_on(self):
+        """They read on in the messages while it was to press something above them: each reply was refused for that, and after three it gave up. Where
+        all of it does move no reply is a repeat, however often."""
+        import base64
+        import io
+
+        from PIL import Image
+        for all_of_it, plan, hits, asked in ((False, ["tap 50 10"] * 3, ["查看"], 1), (True, ["tap 50 10"] * 6, ["查看"], 5)):
+            with self.subTest(all_of_it):
+                w = self.w = Screen()
+                w.put("查看")
+                w.does["查看"] = lambda: w.events.note(0x8000, {1}, ("x",))      # noqa: B023
+                left, top = w.st(w.holds[1][0]).rect[:2]
+                w.window_at = lambda x, y: 1
+                pictures = []
+
+                def screenshot(*a, **k):
+                    pictures.append(1)                         # noqa: B023
+                    img = Image.new("L", (100, 100), 255)
+                    img.paste(40 * min(len(pictures), 9) % 200, (0, 0 if all_of_it else 50, 80, 100))      # noqa: B023 - (it is at its end then)
+                    img.save(buf := io.BytesIO(), "JPEG", quality=88)
+                    return {"w": 100, "h": 100, "b64": base64.b64encode(buf.getvalue()).decode(), "mime": "image/jpeg", "left": left, "top": top,
+                            "win_w": 100, "win_h": 100}        # noqa: B023
+                w.screenshot = screenshot
+                over = threading.Event()
+
+                def wheel():
+                    while not over.wait(0.05):                 # noqa: B023
+                        actions.person.turned[1] = time.monotonic()
+                with patch.object(actions.person, "turned", {}):
+                    threading.Thread(target=wheel, daemon=True).start()
+                    self.addCleanup(over.set)
+                    self.start(*[[0.15, line, "done"] for line in plan], vision="always")
+                    self.task("给第一个人发消息")
+                    over.set()
+                self.assertEqual((w.hits, len(self.model.sent), self.said()), (hits, asked, []))
+                self.finish()
 
 
 P_text = lambda text, rect: SimpleNamespace(text=text, rect=rect)      # noqa: E731 - a line the text recogniser has read
@@ -672,7 +751,7 @@ class SendingAndDeleting(Desk):
         self.chat("outlook.exe", "窗口")
         self.w.kb = self.w.put("合同", "item", ctype=50030)
         self.do("key delete")
-        self.assertEqual(self.asked, ["按 delete 执行「删掉」"])
+        self.assertEqual(self.asked, ["删掉"])
 
     def test_a_word_in_the_request_asks_only_where_enter_may_do_it(self):
         self.ex.begin(risk="付款")
@@ -1319,6 +1398,52 @@ class TakingBack(Scene):
                 self.assertFalse(w.st(b2).value == "65" and "已回退上一步" in self.said(), (w.st(b2).value, w.st(c3).value, self.said()))
                 self.finish()
 
+    def test_nothing_is_lost_on_a_plan_that_is_older_than_their_last_words(self):
+        """The uninstaller's button was pressed two seconds after "账户信息也不要保留", with the box for keeping it still ticked."""
+        w = self.w = Screen()
+        w.names[1] = "豆包 Uninstall"
+        w.put("保留账户信息", "checkbox")
+        w.put("卸载")
+        order = []
+        for n, what in (("保留账户信息", "不保留"), ("卸载", "卸载")):
+            w.does[n] = lambda what=what: (order.append(what), w.put(f"第 {len(order)} 步：{what}", "text"))
+        self.start([0.6, 'click "卸载"', "done"], ['click "保留账户信息"', 'click "卸载"', "done"], ["done"], review_all=False)
+        self.a.executor.second = Mock(return_value=True)       # (it was asked, and said "go")
+        self.say("在这个窗口里把豆包卸载了吧")
+        time.sleep(0.25)
+        self.a.submit("账户信息也不要保留", "typed")
+        self.settled()
+        self.assertEqual(order, ["不保留", "卸载"])
+        self.assertIn("The user said more while you were at it: 账户信息也不要保留", self.model.sent[1][-1]["content"])
+
+    def test_back_as_it_was_in_words_the_app_does_not_know(self):
+        """Three cells were to go back to what they had been, the planner had not heard of the three, and pressed Undo once. (It is
+        told what was changed last, and that this may be what they mean.) What it took back is not taken back a second time."""
+        for undo in ("key ctrl+z", 'click "Undo"'):
+            with self.subTest(undo):
+                w = self.w = Screen()
+                w.process = "excel.exe"
+                cells = [w.put(n, "edit", value=v) for n, v in (("C2", "38"), ("C3", "37"))]
+                w.put("Undo")
+                was = [(cells[0], "38"), (cells[1], "37")]
+                back = lambda: was and setattr(w.st(was[-1][0]), "value", was.pop()[1])  # noqa: E731
+                w.on["ctrl+z"] = w.does["Undo"] = back
+                self.start(['click "C2"', 'type "48"', 'click "C3"', 'type "61"', "done"], [undo, undo, "done"], ["done"])
+                self.task("把菜谱的数量改成48，图纸的改成61")
+                self.assertNotIn("The last thing you changed", self.model.last)
+                self.task("改回来")
+                self.assertIn('The last thing you changed was "把菜谱的数量改成48，图纸的改成61"', self.model.last)
+                self.assertIn("(about 2)", self.model.last)
+                self.assertEqual([w.st(c).value for c in cells], ["38", "37"])
+                self.task("回退")
+                self.assertEqual(self.said()[-1:], ["没有可以回退的了"])
+                self.finish()
+
+    def test_what_has_nothing_to_do_with_going_back_is_told_nothing_of_it(self):
+        w, box = self.wrote("今天很好")
+        self.task("给这段话配一张图")
+        self.assertNotIn("The last thing you changed", self.model.last)
+
     def test_who_did_not_want_the_undo_does_not_want_another_one(self):
         for text in ("撤错了，恢复原样", "刚才不该撤，退回去"):
             with self.subTest(text):
@@ -1680,6 +1805,38 @@ class TakingBack(Scene):
                 self.assertIn(word, self.said()[-1])           # the file still has it; the message is with the other person
                 self.finish()
 
+    def test_what_was_deleted_for_good_does_not_come_back(self):
+        """Undo knows nothing of it, and takes back what was done in that folder before: that was somebody's own."""
+        for text, by_us in (("刚才的操作撤销掉", True), ("把永久删除的那个文件恢复回来", False), ("撤销刚才删掉的旧稿", False)):
+            with self.subTest(text):
+                w = self.w = Screen()
+                w.classes[1], w.process = "CabinetWClass", "explorer.exe"
+                w.kb = file = w.put("旧稿.txt", "item")
+                file.state = "[selected]"
+                w.on["shift+delete"] = lambda w=w, file=file: w.holds[1].remove(file)
+                w.on["ctrl+z"] = lambda: self.fail("that was the person's own")
+                self.start(["key shift+delete", "done"], ['say "收不回来了"', "done"])
+                self.a.executor.control.ask = lambda *a: True
+                self.assertEqual(self.task("把旧稿永久删除"), "done")
+                self.assertIn("shift+delete", w.keys)
+                told = len(self.model.sent)
+                self.task(text)
+                self.assertNotIn("ctrl+z", w.keys)
+                self.assertNotIn("已回退上一步", self.said())
+                if by_us:
+                    self.assertEqual((self.said()[-1], len(self.model.sent)), ("那一步没法撤销，收不回来了", told))
+                else:
+                    self.assertIn("no Undo gets back", self.model.last)
+                self.finish()
+
+    def test_which_commands_are_lost(self):
+        from spacedive.rollback import lost
+        F, gone = "explorer.exe", ("key", "shift+delete", "explorer.exe")
+        for did, want in (([gone], "all"), ([("click", "旧稿.txt", F), gone, ("click", "是(Y)", F)], "all"), ([gone, ("key", "enter", F)], "all"),
+                          ([gone, ("click", "否(N)", F)], ""), ([gone, ("key", "esc", F)], ""), ([("key", "shift+delete", "winword.exe")], ""),
+                          ([("key", "f2", F), ("type", "合同", F), gone, ("key", "enter", F)], "some"), ([("key", "delete", F), gone], "some"), ([("key", "delete", F)], ""), ([], "")):
+            self.assertEqual(lost(did), want, did)
+
     def test_as_it_was_is_not_about_the_settings(self):
         for text in ("恢复成原来的", "还原成原来的"):
             with self.subTest(text):
@@ -1700,6 +1857,174 @@ class TakingBack(Scene):
         self.task("回退")
         self.assertEqual((w.keys, w.st(box).value), (["ctrl+z"], "甲\t乙\t"))
         self.assertNotIn('"回退" and it has been carried out', self.model.last)
+
+    def test_how_far_a_bare_undo_goes(self):
+        """One Ctrl+Z, except where the system knows smaller steps than a person does (`system.undo_reach`)."""
+        self.assertIsNone(system.undo_reach)
+        for far, keys, end in ((None, 1, "明天见"), (("", ""), 1, "明天见"), (("one", "只退了一步"), 1, "只退了一步"), (("none", "什么都没撤销"), 0, "什么都没撤销"),
+                               (("all", ""), 1, "已回退上一步")):
+            with self.subTest(far):
+                w, box = self.wrote("明天见")
+                w.on["ctrl+z"] = lambda: setattr(w.st(box), "value", "")
+                with patch.object(system, "undo_reach", far and (lambda *a: far)):
+                    self.task("撤销")
+                self.assertEqual(w.keys, ["ctrl+z"] * keys)
+                self.assertEqual((self.said() or ["明天见"])[-1], end)
+                self.assertEqual("rollback" in self.heard_as(), far == ("all", ""))
+                self.finish()
+
+    def two_cells(self, *plans):
+        """"甲" and "乙" were written, and Undo takes back what is newest, whoever made it."""
+        w, self.stack = Screen(), []
+        self.w = w
+        w.process = "excel.exe"
+        w.kb = box = w.put("A1", "edit", value="")
+        self.theirs = w.put("C9", "edit", value="")
+        self.start(['type "甲\\t乙"', "done"], *plans)
+        self.task("在第一行填上甲和乙")
+        self.stack += [lambda: setattr(w.st(box), "value", ""), lambda: setattr(w.st(box), "value", "甲\t")]
+        w.on["ctrl+z"] = lambda: (self.stack.pop()() if self.stack else None, w.events.note(0x800E, {1}, ("undo",)))
+        return w, box
+
+    def by_hand(self):
+        """They write in another cell, themselves."""
+        self.w.st(self.theirs).value = "补考"
+        self.stack.append(lambda: setattr(self.w.st(self.theirs), "value", ""))
+        time.sleep(0.02)
+        actions.person.last = time.monotonic()
+
+    def test_what_they_have_done_since_is_not_taken_back_with_it(self):
+        """"撤销刚才的操作" pressed Undo as often as the request had made changes, and the first to go was a name they had changed themselves."""
+        w, _ = self.two_cells(['fail "x"'])
+        actions.person.last = time.monotonic()                 # (the Return that sent the request is none)
+        self.a._last["began"] = time.monotonic()
+        self.assertEqual(self.task("撤销刚才的操作"), "done")
+        self.assertEqual(w.keys, ["ctrl+z"] * 2)
+        self.finish()
+        w, _ = self.two_cells(['fail "x"'], ['fail "x"'])
+        self.a._last["began"] -= 1
+        self.by_hand()
+        for _ in range(2):                                     # (and not at the second try either)
+            self.task("撤销刚才的操作")
+            self.assertEqual((w.keys, w.st(self.theirs).value), ([], "补考"))
+            self.assertIn("used mouse or keyboard themselves", self.model.last)
+            self.assertNotIn("in one reply", self.model.last)
+
+    def test_what_they_did_in_another_window_leaves_the_quick_way(self):
+        """They clicked into a chat, wrote two words there and came back: "撤销刚才的操作" went to the model, for seconds."""
+        for where, key, quick in ((2, False, True), (2, True, True), (3, False, True), (1, 0x1B, True),          # (Escape twice is how they stop us, and leaves nothing for Undo)
+                                  (1, True, False), (1, False, False), (4, True, False), (5, False, False), (0, True, False)):
+            with self.subTest(where=where, key=key):
+                w = self.w = Screen()
+                for hwnd, name, cls, program in ((1, "资料", "CabinetWClass", "explorer.exe"), (2, "张三", "Main", "weixin.exe"),
+                                                 (3, "", "Shell_TrayWnd", "explorer.exe"), (4, "照片", "CabinetWClass", "explorer.exe"),
+                                                 (5, "Program Manager", "Progman", "explorer.exe")):
+                    w.names[hwnd], w.classes[hwnd], w.procs[hwnd] = name, cls, program
+                w.kb = box = w.put("名称", "edit", value="")
+                w.on["ctrl+z"] = lambda: (setattr(w.st(box), "value", ""), w.events.note(0x800E, {1}, ("undo",)))  # noqa: B023
+                self.start(['type "合同"', "done"], ['fail "x"'])
+                self.task("把这个文件夹改成合同")
+                self.a._last["began"] -= 1
+                with patch.object(person, "_under_pointer", lambda: where), patch.object(person.user32, "GetForegroundWindow", lambda: where, create=True), \
+                        patch.object(person, "_ours", lambda h: False):
+                    actions.person.heard_key(0x1B if key == 0x1B else 0x41) if key else (actions.person.heard_mouse(0x1, 0), actions.person.heard_mouse(0x2, 0))
+                self.assertGreater(actions.person.last, 0)
+                self.task("撤销刚才的操作")
+                self.assertEqual((w.keys.count("ctrl+z"), len(self.model.sent)), (1, 1) if quick else (0, 2))
+                self.finish()
+
+    def test_a_name_they_are_just_writing_is_not_thrown_away(self):
+        """Escape is for a name box that a task of ours left open, not for theirs."""
+        for theirs in (False, True):
+            with self.subTest(theirs):
+                w = self.w = Screen()
+                w.process, w.names[1], w.classes[1] = "explorer.exe", "资料", "CabinetWClass"
+                w.kb = w.put("名称", "edit", value="")
+                self.start(['type "合同"', "done"], ['fail "x"'])
+                self.task("把这个文件夹改成合同")
+                self.a._last["began"] -= 1
+                if theirs:
+                    actions.person.last = time.monotonic()
+                self.task("撤销刚才的操作")
+                self.assertEqual("esc" in w.keys, not theirs)
+                self.finish()
+
+    def test_with_a_change_of_theirs_on_top_the_old_values_are_written_back_by_hand(self):
+        """It pressed Ctrl+Z, saw theirs go, put it back, tried again, and in the end asked them what the three numbers had been."""
+        for words in ("撤销刚才的操作", "你刚才改的那两个数量撤回去"):
+            for whole in (True, False):
+                with self.subTest((words, whole)):
+                    w, _ = self.two_cells(['fail "x"'])
+                    rec = self.a._last
+                    rec["began"] -= 1
+                    rec["was"] = {(1, "库存", "C2"): "38"} | ({(1, "库存", "D2"): ""} if whole else {})
+                    self.by_hand()
+                    self.typed = True
+                    self.task(words)
+                    self.typed = False
+                    self.assertIn("""What stood there before (sheet '库存'): C2="38\"""" + ("; nothing in D2." if whole else "."), self.model.last)
+                    self.assertEqual(("press no `key ctrl+z`" in self.model.last, "press it one at a time" in self.model.last), (whole, not whole))
+                    self.finish()
+
+    def test_what_they_do_in_the_middle_of_a_taking_back_stays(self):
+        """They clicked and renamed a file after the first of four. "继续", and Undo went on into that."""
+        for moment in (0.0, 0.4):                              # (so early that it is not taken for a takeover, or later: then it stands still)
+            with self.subTest(moment):
+                w, _ = self.two_cells(['fail "x"'], ['fail "x"'])
+                undo = w.on["ctrl+z"]
+                w.on["ctrl+z"] = lambda: (undo(), time.sleep(moment), self.by_hand(), w.on.update({"ctrl+z": undo}))
+                self.say("撤销刚才的操作")
+                if moment:
+                    wait_for(lambda: self.a.control.in_pause)
+                    self.say("继续")
+                self.settled()
+                self.assertEqual((w.keys, w.st(self.theirs).value), (["ctrl+z"], "补考"))
+                self.assertIn("`key ctrl+z` was pressed 1 time(s)", self.model.last)
+                self.assertIn("used mouse or keyboard themselves", self.model.last)
+                self.task("撤销刚才的操作")                      # what is left would walk into it as well
+                self.assertEqual((w.keys, w.st(self.theirs).value), (["ctrl+z"], "补考"))
+                self.finish()
+
+    def test_what_they_do_elsewhere_in_the_middle_of_a_taking_back_is_not_in_its_way(self):
+        """They answered in a chat after the first of two and said "继续": the rest went to the model, and so did every later try."""
+        for where, chat, keys in ((2, True, 2), (2, False, 2), (1, True, 1)):          # (the chat is in front then, or Excel is again; or they clicked in Excel too)
+            with self.subTest(where=where, chat=chat):
+                w, box = self.two_cells(['fail "x"'])
+                w.names[2], w.classes[2], w.procs[2] = "张三", "Main", "weixin.exe"
+                undo = w.on["ctrl+z"]
+
+                def first():
+                    undo()                                     # noqa: B023
+                    w.on["ctrl+z"] = undo                      # noqa: B023
+                    time.sleep(0.4)
+                    actions.person.heard_mouse(0x1, 0), actions.person.heard_mouse(0x2, 0)
+                    w.fg = 2 if chat else 1                    # noqa: B023
+                w.on["ctrl+z"] = first
+                with patch.object(person, "_under_pointer", lambda: where), patch.object(person, "_ours", lambda h: False):      # noqa: B023
+                    self.say("撤销刚才的操作")
+                    wait_for(lambda: self.a.control.in_pause)
+                    self.say("继续")
+                    self.settled()
+                self.assertEqual((w.keys, w.st(box).value, len(self.model.sent)), (["ctrl+z"] * keys, "" if keys == 2 else "甲\t", 3 - keys))
+                self.finish()
+
+    def test_how_far_it_goes_is_asked_from_where_the_request_began(self):
+        """It asked in the middle, they renamed a file by hand and answered. A bare "撤销" took back their name with all the rest."""
+        for between, plan in (("刘洋", ['type "刘洋"', "done"]), ("把书翻到第四十七页", ["pass"])):          # (the second is for somebody else)
+            with self.subTest(between):
+                w = self.w = Screen()
+                w.kb = w.put("正文", "edit")
+                self.start(['type "合同"', *(['ask "负责人是谁？"'] if between == "刘洋" else ["done"])], plan)
+                self.task("在最下面再加一行合同，写上负责人")
+                time.sleep(0.02)
+                theirs = time.monotonic()
+                self.task(between)
+                self.assertEqual(len(self.model.sent), 2)
+                asked = []
+                with patch.object(system, "undo_reach", lambda last, began, over, front: asked.append(began) or ("", "")):
+                    self.task("撤销")
+                self.assertEqual([began < theirs for began in asked], [True])
+                self.finish()
 
     def test_one_more_step_back(self):
         for text in ("再回退一步", "再撤回一次", "再退一步"):

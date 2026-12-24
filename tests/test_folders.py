@@ -16,7 +16,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from spacedive import folders  # noqa: E402
+from spacedive import executor, folders  # noqa: E402
 
 
 class New(unittest.TestCase):
@@ -43,6 +43,23 @@ class New(unittest.TestCase):
             self.assertIs(folders.new(7, ["清单", "草稿"]), True)
             self.assertEqual(folders.selected(7), (["草稿"], 1))
         self.assertEqual(tries, [0x1D] * 3)
+
+    def test_all_that_are_selected_are_told(self):
+        """A question names three. Whether they are the ones that were ordered to go is a matter of all."""
+        chosen = [SimpleNamespace(Name=f"{i}.txt") for i in range(5)]
+        with patch.object(folders, "_view", lambda hwnd: SimpleNamespace(SelectedItems=lambda: SimpleNamespace(Count=len(chosen), Item=lambda i: chosen[i]))):
+            self.assertEqual(folders.selected(7), (["0.txt", "1.txt", "2.txt"], 5))
+            self.assertEqual(folders.selected(7, most=200), (["0.txt", "1.txt", "2.txt", "3.txt", "4.txt"], 5))
+
+    def test_how_many_there_are_is_known_before_their_names(self):
+        """Two hundred names took a quarter of a second, each time that somebody asked, and when the computer was busy there was no number either."""
+        slow = lambda i: (time.sleep(0.05 if i < 2 else 1.0), SimpleNamespace(Name=f"{i}.txt"))[1]  # noqa: E731
+        with patch.object(folders, "_view", lambda hwnd: SimpleNamespace(SelectedItems=lambda: SimpleNamespace(Count=300, Item=slow))):
+            self.assertEqual(folders.selected(7, most=200, secs=0.4), (["0.txt", "1.txt"], 300))
+        self.assertEqual(executor._called([], 300), "选中的 300 个文件")
+        for names, count, said in ((["甲", "乙", "丙", "丁"], 300, "「甲」、「乙」、「丙」等 300 个"), (["甲", "乙", "丙"], 3, "「甲」、「乙」、「丙」"),
+                                   (["甲"], 3, "「甲」等 3 个"), (["甲"], 1, "「甲」"), ([], 0, "")):
+            self.assertEqual(executor._called(names, count), said)
 
     def test_all_of_them_at_once(self):
         names = ["清单", "报销", "课件 (2)", "a.b", "合同", "图纸", "会议", "草稿"]

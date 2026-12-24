@@ -1,0 +1,13 @@
+# Mac 版主程序。macOS 14 以上，Python 3.12。
+#   uv venv --python 3.12 .venv && uv pip install -p .venv -r requirements-mac.txt
+PySide6-Essentials==6.12.1
+numpy==2.5.5
+pillow==13.0.0
+mss==10.2.0
+
+# 系统接口：读界面、发输入、窗口和程序、认屏幕上的字
+pyobjc-core==13.1
+pyobjc-framework-Cocoa==13.1
+pyobjc-framework-Quartz==13.1
+pyobjc-framework-ApplicationServices==13.1
+pyobjc-framework-Vision==13.1

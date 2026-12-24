@@ -23,8 +23,8 @@ from dataclasses import dataclass
 from . import system
 from .targets import CELL, DATA_TYPE, Element, Snapshot, cell_at, diff, place, same_name, spot
 
-BUTTON, CHECKBOX, EDIT, LINK, RADIO, TAB, DOCUMENT = 50000, 50002, 50004, 50005, 50013, 50019, 50030
-PRESSED = {BUTTON, CHECKBOX, LINK, 50011, 50031}         # they take the keyboard when clicked, whether or not they do anything
+BUTTON, CHECKBOX, EDIT, LINK, MENU_ITEM, RADIO, TAB, DOCUMENT = 50000, 50002, 50004, 50005, 50011, 50013, 50019, 50030
+PRESSED = {BUTTON, CHECKBOX, LINK, MENU_ITEM, 50031}         # they take the keyboard when clicked, whether or not they do anything
 ENDS_CELL = {"enter", "shift+enter", "ctrl+enter", "tab", "shift+tab", "esc", "ctrl+s"}      # keys after which a cell is no longer being written in
 OPTIONS = {50007, 50011, 50024}                  # a list row, a menu item: of a dropdown on a page they are listed under the page, but drawn in a window of their own
 # Drawn by Windows' own toolkits: their buttons do the same whether they are clicked or invoked. A web page
@@ -33,6 +33,7 @@ NATIVE = {"Win32", "WinForm", "WPF", "XAML", "DirectUI", "AppKit"}
 MOUSE = {"click": (1, "left", 0), "dclick": (2, "left", 0), "rclick": (1, "right", 0),
          "cclick": (1, "left", 0x11), "sclick": (1, "left", 0x10)}
 BUDGET = {"dclick": 2.5}                         # seconds to look for a sign; 0.7 for the rest
+CHEAP = 0.04                                     # seconds: a window that is read so quickly is compared with what it was, whatever it reports
 LINGER = 0.08                                    # after a faint sign, how long to look for a clear one
 
 
@@ -46,8 +47,10 @@ class Effect:
     note: str = ""              # why not, for the planner
     at: tuple[int, int] | None = None
     clear: bool = True          # False: something changed right after it, but nothing that ties the change to it
-    why: str = ""               # what stood in the way: one of Aim.why, "unreadable", "stopped", "cut" (typed only in part)
+    why: str = ""               # what stood in the way: one of Aim.why, "unreadable", "stopped", "cut" (typed only in part), "theirs" (see _not_clicked)
     part: str = ""              # cut: as much of the text as was typed
+    again: int = 0              # so many cells were written over once more: Undo knows each as a step of its own
+    was: dict | None = None     # what stood in the cells before, by sheet and cell: as one would type it, "" in an empty one
 
 
 @dataclass
@@ -129,6 +132,8 @@ def way(op: str, p) -> str:
             return "toggle"
         if p.ctype in (RADIO, TAB) and "select" in p.can:
             return "select"
+        if p.ctype == MENU_ITEM and p.frame == "XAML" and "invoke" in p.can:
+            return "invoke"                      # while such a menu is still opening it takes no click: "Uninstall" in Settings did nothing
     elif op in ("toggle", "select", "expand", "collapse"):
         if ("expand" if op == "collapse" else op) in p.can:
             return op                            # what it did is checked, and the mouse is there when it did nothing
@@ -139,6 +144,11 @@ def way(op: str, p) -> str:
 
 # ---------------------------------------------------------------------------- did it do anything
 SILENT = "the program does not answer, so there is no telling whether it did anything"
+
+
+def drawn(per, hwnd: int) -> bool:
+    """A game, say: nothing in it can be asked for, and no sign of anything will come. (See Perception.draws_itself.)"""
+    return getattr(per, "draws_itself", lambda h: False)(hwnd) is True
 
 
 class _Watch:
@@ -162,9 +172,12 @@ class _Watch:
         self.restless = base is not None and base.title != self.title or new
         self.but: tuple | None = None             # what the pointer lights up when it comes: no sign of anything
         self.opens = False                        # it is to open something: that it got selected is no sign of that
+        self.then = None                          # to be done a moment after the click, and not when it was seen what came of it. It says no while it is too early
         self.picture = 0                          # what the window looks like, where nothing better is to be had
         silent = not per.reports(self.hwnd)
-        if lists and silent:
+        self.runs = not silent and bool(self.busy)      # it says when it changes, and has a clock or a counter
+        # A window may tell of some changes and not of others: the Calculator reports its row of history, and not the number on its display.
+        if lists and (silent or per.cost(self.hwnd) < CHEAP):
             self.before = per.snapshot(self.hwnd) if self.quick else base
             if self.quick and base is not None:
                 d = diff(base, self.before)
@@ -230,7 +243,11 @@ class _Watch:
         # what there was no time to read is not gone, and not new when the next look gets to it
         d.added = [e for e in d.added if spot(e) not in self.own and not self.before.partial]
         d.removed = [e for e in d.removed if spot(e) not in self.own and not now.partial]
-        d.changed = [(e, what) for e, what in d.changed if spot(e) not in self.own]
+        d.changed = [(e, what) for e, what in d.changed if spot(e) not in self.own
+                     and not (self.e is not None and e.key == self.e.key and what == "has the keyboard now" and e.ctype in PRESSED)]     # a button takes it from any click
+        if self.runs:                             # (its clock went on, which look() knows to be no sign)
+            d.changed = [(e, what) for e, what in d.changed if self.e is not None and e.key == self.e.key]
+            d.added, d.removed = ([e for e in x if e.kind != "text"] for x in (d.added, d.removed))
         return ("tree_changed", "; ".join(d.lines(3)), False) if d else ("none", "", False)
 
     def until(self, budget: float, stop=None, met=None, also=None) -> tuple[str, str, bool]:
@@ -240,6 +257,8 @@ class _Watch:
         faint: tuple[str, str, bool] | None = None
         since = 0.0
         while True:
+            if self.then is not None and time.monotonic() >= end - budget + 0.03 and self.then():
+                self.then = None
             seq = self.per.events.seq
             if met is not None:
                 p = self.per.probe(self.e)
@@ -292,21 +311,39 @@ def act(per, inp, op: str, e: Element | None = None, text: str = "", want: bool 
         return _key(per, inp, text, hwnd, stop, base, budget)
     if e is None:
         return Effect(False, note="There is nothing to act on.")
-    back = inp.cursor()
-    moved = []
+    back, began = [], time.monotonic()
+
+    def take(place) -> bool:
+        """Right before the pointer is moved. Have we had it already, for what only shows under it?"""
+        had = bool(back)
+        if not had:
+            back.append(place)
+            inp.their_place = place if restore else None        # (for whoever asks meanwhile what they point at)
+        return had
+
+    def give(*at) -> bool:
+        """`at`: where was clicked. Then not before that was seen there: a busy program would look for the pointer when it is gone."""
+        if restore and back:
+            if at and not system.saw_click(*at):
+                return False
+            inp.give_back(back.pop())
+        inp.their_place = None
+        return True
 
     def hover(x: int, y: int) -> None:
-        moved.append(1)
-        inp.move(x, y)
+        place = inp.borrow()                     # (and they may have pressed something while their hand was waited for)
+        if not system.pressed_since(began):
+            take(place)
+            inp.move(x, y)
 
     try:
-        return _use(per, inp, op, e, text, want, stop, hwnd, base, budget if budget is not None else BUDGET.get(op, 0.7), hover, moved, show)
+        return _use(per, inp, op, e, text, want, stop, hwnd, base, budget if budget is not None else BUDGET.get(op, 0.7), hover, take, give, show)
     finally:
-        if restore and moved:
-            inp.move(*back)                      # (only now: what shows under the pointer alone would be gone before it was seen)
+        give()
 
 
-def _use(per, inp, op, e, text, want, stop, hwnd, base, limit, hover, moved, show) -> Effect:
+def _use(per, inp, op, e, text, want, stop, hwnd, base, limit, hover, take, give, show) -> Effect:
+    began = time.monotonic()
     a = aim(per, e, hover, op)
     if a.why == "hidden" and "reveal" in a.now.can and per.do(e, "reveal"):
         per.settle(e.hwnd or None, 0.08, 0.6, stop)
@@ -328,6 +365,14 @@ def _use(per, inp, op, e, text, want, stop, hwnd, base, limit, hover, moved, sho
         a = aim(per, e, hover, op)               # and it may have come up somewhere else
         if not a.ok:
             return Effect(False, note=a.note, why=a.why)
+    if how == "mouse":
+        waits = time.monotonic()
+        inp.borrow()
+        if time.monotonic() - waits > 0.05:      # their hand was on its way, and what we aim at may have moved in that time
+            a = aim(per, e, hover, op)
+            if not a.ok:
+                return Effect(False, note=a.note, why=a.why)
+            p = a.now
     window = hwnd or (e.hwnd if not e.popup else base.hwnd if base is not None else per.front())     # (a menu is gone once it was used)
     watch = _Watch(per, e, window, p, base)
     if show is not None:
@@ -349,10 +394,14 @@ def _use(per, inp, op, e, text, want, stop, hwnd, base, limit, hover, moved, sho
     watch.opens = op == "dclick" and e.kind in ("item", "row", "tree")
     count, button, hold = MOUSE.get(op, MOUSE["click"])
     cell = per.cell_editor()
-    moved.append(1)
-    took = inp.click(a.x, a.y, button=button, count=count, restore=False, hold=hold)
-    if took is False:
-        return Effect(False, "mouse", note="Windows did not accept the click (a program that runs as administrator?).")
+    place = inp.borrow()
+    if system.pressed_since(began):              # (then nothing was moved, and there is nothing to give back)
+        return _not_clicked(began)
+    hovers = take(place)
+    if inp.click(a.x, a.y, button=button, count=count, restore=False, hold=hold) is False:
+        return _not_clicked(began)
+    if not hovers and button == "left":          # else it stays until that was looked at: what shows only under the pointer would be gone, and a menu comes up there
+        watch.then = lambda: give(a.x, a.y)
     if cell:
         _taken_in(per, cell, stop)
     out = _effect("mouse", watch.until(limit, stop, met), e)
@@ -370,8 +419,10 @@ def _use(per, inp, op, e, text, want, stop, hwnd, base, limit, hover, moved, sho
 def drag(per, inp, e: Element, onto: Element, *, stop=None, base: Snapshot | None = None, budget: float = 1.0,
          restore: bool = True, show=None) -> Effect:
     """Drag one control onto another, with the same checks before and after as `act`."""
+    began = time.monotonic()
     if e.hwnd and not e.popup and not e.zone and per.front() != e.hwnd:
         inp.focus_window(e.hwnd)
+    inp.borrow()                                 # (their hand may be on its way: what is aimed at after that still holds)
     a, b = aim(per, e), aim(per, onto)
     for end in (a, b):
         if not end.ok:
@@ -381,7 +432,8 @@ def drag(per, inp, e: Element, onto: Element, *, stop=None, base: Snapshot | Non
     watch = _Watch(per, e, e.hwnd or per.front(), a.now, base)
     if show is not None:
         show(a.x, a.y)
-    inp.drag(a.x, a.y, b.x, b.y, restore=restore)
+    if system.pressed_since(began) or inp.drag(a.x, a.y, b.x, b.y, restore=restore) is False:
+        return _not_clicked(began)
     out = _effect("mouse", watch.until(budget, stop), e)
     out.at = (a.x, a.y)
     return out
@@ -391,7 +443,8 @@ def press(per, inp, op: str, points: list[tuple[int, int]], hwnd: int, *, stop=N
           budget: float = 0.7, restore: bool = True, show=None) -> Effect:
     """tap, dtap, rtap at a point, or swipe from one to another: places in a picture, with no control there that could
     be asked. Where Windows reports nothing, that the window no longer looks as it did is the sign, a faint one."""
-    x, y = points[0]
+    (x, y), began = points[0], time.monotonic()
+    inp.borrow()
     top = per.window_at(x, y)
     if per.own(top):
         return Effect(False, note="The assistant's own panel is over that spot.", why="covered")
@@ -401,12 +454,14 @@ def press(per, inp, op: str, points: list[tuple[int, int]], hwnd: int, *, stop=N
     before, cell = per.glimpse(top or hwnd), per.cell_editor()
     if show is not None:
         show(x, y)
-    if op == "swipe":
+    if system.pressed_since(began):
+        took = False
+    elif op == "swipe":
         took = inp.drag(x, y, *points[1], restore=restore)
     else:
         took = inp.click(x, y, button="right" if op == "rtap" else "left", count=2 if op == "dtap" else 1, restore=restore, settle=True)
     if took is False:
-        return Effect(False, "mouse", note="Windows did not accept the click (a program that runs as administrator?).")
+        return _not_clicked(began)
     if cell:
         _taken_in(per, cell, stop)
     end = time.monotonic() + budget
@@ -420,6 +475,12 @@ def press(per, inp, op: str, points: list[tuple[int, int]], hwnd: int, *, stop=N
         per.events.wait(seq, 0.05, stop)
     return Effect(got[0] != "none", "mouse", got[0], got[1], True,
                   "" if got[0] != "none" else "That spot was clicked, but the window looks as it did before.", (x, y), got[2])
+
+
+def _not_clicked(began: float) -> Effect:
+    if system.pressed_since(began):
+        return Effect(False, note="The user was using mouse or keyboard themselves just then, so nothing was clicked. Look again.", why="theirs")
+    return Effect(False, "mouse", note="Windows did not accept the click (a program that runs as administrator?).")
 
 
 def _stopped() -> Effect:
@@ -471,6 +532,7 @@ def _key(per, inp, combo: str, hwnd: int, stop, base, budget) -> Effect:
     wrong = _in_front(per, inp, hwnd)
     if wrong:
         return Effect(False, note=wrong)
+    front = per.front()
     watch = _Watch(per, None, hwnd, None, base)
     f = per.focus()
     writing = f is not None and f.ctype in (EDIT, DOCUMENT)
@@ -487,11 +549,13 @@ def _key(per, inp, combo: str, hwnd: int, stop, base, budget) -> Effect:
             return "state_changed", "the text at the caret changed", True
         return None
 
+    if not inp.kept(front):
+        return Effect(False, note=_another(per), why="cut")
     if not inp.combo(combo):
         return Effect(False, note=f'"{combo}" could not be pressed.')
     if cell:
         _taken_in(per, cell, stop, combo in ENDS_CELL)
-    got = watch.until(budget if budget is not None else 0.7, stop, also=written if f is not None else None)
+    got = watch.until(0.05 if drawn(per, front) else budget if budget is not None else 0.7, stop, also=written if f is not None else None)
     return Effect(got[0] != "none", "keys", got[0], got[1], True, "" if got[0] != "none" else f"{combo} was pressed, but {got[1] or 'nothing on screen changed'}.",
                   None, got[2])
 
@@ -528,21 +592,39 @@ def arrived(text: str, before: str | None, after: str | None, near: str | None, 
     return "yes" if want in now else "differs"
 
 
+def _another(per) -> str:
+    return f'"{system.named(per.front(), per.title(per.front()))[:40]}" came to the front just then. Nothing of this command was typed or pressed; what the ones before it did stands.'
+
+
 def _type(per, inp, e: Element | None, text: str, replace: bool, stop, hwnd: int, budget: float | None,
           between=None) -> Effect:
     hwnd = hwnd or (e.hwnd if e is not None else 0)
     wrong = _in_front(per, inp, hwnd)
     if wrong:
         return Effect(False, note=wrong)
+    front = per.front()
+    asks, over = between or stop, [False]
+
+    def ended() -> bool:
+        """Once that has said so it is over: whoever took the mouse meanwhile may be in a document of their own by now, and what
+        begins to type after it would take that for its place. (A table went into their letter.)"""
+        over[0] = over[0] or asks is not None and bool(asks())
+        return over[0]
     if e is not None and e.raw is not None and not _has_keyboard(per, e):
         per.do(e, "focus", None, 0.5)
         if not _soon(lambda: _has_keyboard(per, e), per, 0.15):
             a = aim(per, e)
             if not a.ok:
                 return Effect(False, note=a.note, why=a.why)
-            inp.click(a.x, a.y)
+            began = time.monotonic()
+            if inp.click(a.x, a.y) is False:
+                return _not_clicked(began)
             if not _soon(lambda: _has_keyboard(per, e), per, 0.4):
                 return Effect(False, note=f'"{e.name}" does not take the keyboard. Nothing was typed.')
+    # Half a second may pass up to the first letter (an Excel that has just come up is waited for). A window that comes to the
+    # front in that time is not where the text belongs. (Three letters of a table went into their letter.)
+    if not inp.kept(front) and not per.together(front, per.front()):
+        return Effect(False, note=_another(per), why="cut")
     front = per.front()
     f = per.focus()
     before = f.value if f is not None else None
@@ -551,8 +633,11 @@ def _type(per, inp, e: Element | None, text: str, replace: bool, stop, hwnd: int
     cell = per.cell_editor()
     want_in = _written_cells(f, text) if tells is not None else {}
     held = (tells(list(want_in)) or {}) if want_in else {}
+    stood = _stood(tells, want_in, held)
     native = per.native_edit()
     how = typing_way(text, native)
+    if (replace or how == "insert") and not inp.kept(front):
+        return Effect(False, note=_another(per), why="cut")
     if replace:
         inp.combo("ctrl+a")
         time.sleep(0.03)
@@ -578,27 +663,47 @@ def _type(per, inp, e: Element | None, text: str, replace: bool, stop, hwnd: int
         # In a sheet the keys that end the last cell wait until it is being written in: a machine that is busy starts late,
         # and a sheet that has not begun with it looks just like one that is done
         head = text.rstrip("\t\n") if tells is not None else text
-        n = inp.text(head or text, stop=between or stop)     # (stops by itself when another window comes to the front)
-        if head and head != text and not inp.cut:
-            _soon(lambda: per.seat() != seat, per, 0.6)
-            n += inp.text(text[len(head):], stop=between or stop)
+        inp.pace = _Cells(per, seat, ended) if hasattr(tells, "calm") else None        # (Excel's own cells)
+        if len(want_in) > 1 and (calm := getattr(tells, "calm", None)):
+            calm(ended)
+        inp.into = front
+        try:
+            n = inp.text(head or text, stop=ended)     # (stops by itself when another window comes to the front)
+            if head and head != text and not inp.cut:
+                _soon(lambda: per.seat() != seat, per, 0.6)
+                n += inp.text(text[len(head):], stop=ended)
+        finally:
+            inp.pace, inp.into = None, 0
         if inp.cut:
             why = "it was stopped" if inp.cut == "stopped" else f'"{system.named(per.front(), per.title(per.front()))[:40]}" came to the front'
-            return Effect(False, how, "none", "", n > 0, f"After {n} of {len(text)} characters {why}; the rest was not typed.", why="cut", part=text[:n])
+            return Effect(False, how, "none", "", n > 0, f"After {n} of {len(text)} characters {why}; the rest was not typed.", why="cut", part=text[:n], was=stood)
     if f is not None and f.password:
         return Effect(False, how, sent=True, note="It was typed into a password box, which does not let itself be read.")
     pieces = re.split(r"[\t\n]", text)
     if tells is not None and len(pieces) > 1:
         if not _at_rest(per, seat, 1.0 + 0.02 * len(text), stop):
-            return Effect(True, how, "focus_moved", "the sheet is still busy with it", True, "What was typed cannot be read back in this program.", clear=False)
-        return _in_the_cells(per, tells, want_in, held, how, 0.7 if budget is None else budget, stop)
+            return Effect(True, how, "focus_moved", "the sheet is still busy with it", True, "What was typed cannot be read back in this program.", clear=False, was=stood)
+        budget = 0.7 if budget is None else budget
+        now, wrong = _look_in_the_cells(per, tells, want_in, held, budget, stop)
+        at, meant = tells.here() if wrong and hasattr(tells, "here") else "", _ends_in(f, text)
+        if at and at != meant:                    # Enter leads elsewhere here (a setting, a merged cell, a row that is selected), and so all of it went elsewhere
+            out = _in_the_cells(want_in, now, wrong, how)
+            out.was = None
+            out.note += f" The cursor stands in {at} now and not in {meant}: Tab and Enter lead elsewhere in this sheet. Look where the text went, and what stood there before."
+            return out
+        more = _retype(per, inp, tells, _written_cells(f, text, str), wrong, seat, hwnd or front, ended) if at else None
+        if more is not None:
+            now, wrong = _look_in_the_cells(per, tells, want_in, held, budget, stop)
+        out = _in_the_cells(want_in, now, wrong, how)
+        out.again, out.was = more or 0, stood
+        return out
     if cell and len(pieces) > 1:
         _taken_in(per, cell, stop, True)
     if tells is not None:
         if _soon(lambda: per.seat() != seat, per, 0.3):
             return Effect(True, how, "focus_moved", f"cell {f.name} is being written in; Enter or Tab ends that", True)
     # (Nothing else tells of it where only the picture does, and PowerPoint, busy with a pane of its own, drew the words after 1.3 s)
-    end = time.monotonic() + max(budget if budget is not None else 0.7, 2.2 if shot is not None else 0)
+    end = time.monotonic() + max(budget if budget is not None else 0.7, 0 if shot is None or drawn(per, front) else 2.2)
     entered = text.endswith("\n")                 # and the box may have been emptied for it: sent, added to a list, gone to
     last = next((s for s in reversed(pieces) if s), "") if entered else pieces[-1]
     sign = ("none", "", False)
@@ -612,7 +717,7 @@ def _type(per, inp, e: Element | None, text: str, replace: bool, stop, hwnd: int
                 got = "unknown"                   # it closed when it had all of it, or brought up a window of its own: that is an answer
                 break
             # What has the keyboard now is not the box, and says nothing about it. (Two seconds were spent on asking a reminder.)
-            return Effect(False, how, "none", "", True, f'"{per.title(per.front())[:40]}" came to the front just then. Whether this was still typed cannot be seen: look before you type it again.')
+            return Effect(False, how, "none", "", True, f'"{system.named(per.front(), per.title(per.front()))[:40]}" came to the front just then. Whether this was still typed cannot be seen: look before you type it again.')
         else:
             gone = gone or time.monotonic()
         now = per.focus()
@@ -651,6 +756,15 @@ def _type(per, inp, e: Element | None, text: str, replace: bool, stop, hwnd: int
                   "It was typed, but this program neither shows its text nor reports a change.")
 
 
+def _stood(tells, want: dict[str, str], held: dict[str, str]) -> dict | None:
+    """What was in the cells that are about to be written in, so that it can be put back by hand."""
+    if not want or len(want) > 60 or not hasattr(tells, "sheet") or any(n not in held for n in want):
+        return None
+    wrote = tells.formulas(full) or {} if (full := [n for n in want if held[n]]) else {}
+    name = tells.sheet()
+    return {(name, n): (wrote[n][-1] if n in wrote else held[n]) if held[n] else "" for n in want} if name else None
+
+
 def _taken_in(per, cell, stop, ends: bool = False, secs: float = 1.5) -> None:
     """A key or a click has just gone to a cell that was being written in, whose small window is `cell`. Most of them end
     that, and Excel must be asked nothing while it takes in what was typed: asked where the keyboard is in that moment, it
@@ -667,6 +781,53 @@ def _taken_in(per, cell, stop, ends: bool = False, secs: float = 1.5) -> None:
         time.sleep(0.005)
 
 
+class _Cells:
+    """Goes along with a table while it is typed. When a cell has been left the sheet has the keyboard again, then for a
+    millisecond or two the main window of Excel, then the sheet for good. A key that comes in between is lost: an Enter after a
+    sum was gone, and the next name stood in the cell of the sum. In an Excel that has just started it is a tenth of a second,
+    and every other table was spoilt. So the rest of a word waits until its first letter has opened the cell, and the next cell
+    until the sheet has the keyboard back for good. Windows says who has it, Excel is asked nothing."""
+    SURE = 24                                     # so many cells are waited for to the end; then it runs smoothly, and what follows is quicker
+
+    def __init__(self, per, seat, stop) -> None:
+        self.per, self.grid, self.stop = per, seat[0], stop
+        self.wrote = False                        # something in this cell
+        self.count = 0
+
+    def _wait(self, question, secs: float) -> bool:
+        end = time.perf_counter() + secs
+        while not question():
+            if time.perf_counter() >= end or self.stop is not None and self.stop():
+                return False
+            time.sleep(0.0005)
+        return True
+
+    def begun(self) -> bool:
+        """False: the first letter has not opened the cell (the first cell of all took half a second). When the keyboard has gone
+        anywhere else in Excel it has: people can have their cells written in the line above the sheet. And one that is slow to
+        answer Windows still has the letter before it."""
+        away = lambda: self.per.seat()[0] != self.grid  # noqa: E731
+        return self._wait(lambda: self.per.cell_editor() or away(), 1.2) or self.per.answers(self.grid, 3.0) and self._wait(away, 0.3) or away()
+
+    def left(self) -> bool:
+        """False: it is still being written in, the key did not get through."""
+        self.wrote, self.count = False, self.count + 1
+        sent = time.perf_counter()
+        if not self._wait(lambda: not self.per.cell_editor(), 0.8):
+            return False
+        if self.count > self.SURE:
+            return True
+        back, away = time.perf_counter(), [False]
+        long = max(0.02, 1.3 * (back - sent))     # (the moment in between can be too short to be seen. It comes sooner than this)
+
+        def for_good() -> bool:
+            here = self.per.seat()[0] == self.grid
+            away[0] |= not here
+            return here and (away[0] or time.perf_counter() - back > long)
+        self._wait(for_good, 0.6)
+        return True
+
+
 def _at_rest(per, seat, secs: float, stop) -> bool:
     """Has the sheet taken in all that was typed? A cell that is written in has a small window of its own; the keyboard
     is back in the sheet for good when that has been so for a moment. Excel must not be asked anything before: a question
@@ -681,28 +842,101 @@ def _at_rest(per, seat, secs: float, stop) -> bool:
     return False
 
 
-def _written_cells(cell, text: str) -> dict[str, str]:
+def _written_cells(cell, text: str, as_is=_flat) -> dict[str, str]:
     """Which cells a text fills that is typed from `cell` on: Tab goes to the right, Enter to the start of the next row."""
     row, column = place(cell.name)
     lines = text.split("\n")
-    want = {cell_at(row + i, column + j): _flat(piece) for i, line in enumerate(lines) for j, piece in enumerate(line.split("\t")) if _flat(piece)}
+    want = {cell_at(row + i, column + j): as_is(piece) for i, line in enumerate(lines) for j, piece in enumerate(line.split("\t")) if _flat(piece)}
     if lines[-1]:                                     # the last one is still being written in
         want.pop(cell_at(row + len(lines) - 1, column + lines[-1].count("\t")), None)
     return want
 
 
-def _in_the_cells(per, tells, want: dict[str, str], before: dict[str, str], how: str, budget: float, stop) -> Effect:
-    """A sheet says what stands in its cells, but only once Tab or Enter has left them. Every cell that was left is looked at."""
-    if not want:
-        return Effect(True, how, "focus_moved", "nothing was written into a cell", True)
+def _ends_in(cell, text: str) -> str:
+    """The cell in which the cursor stands after that text."""
+    row, column = place(cell.name)
+    lines = text.split("\n")
+    return cell_at(row + len(lines) - 1, column + lines[-1].count("\t"))
+
+
+def _look_in_the_cells(per, tells, want: dict[str, str], before: dict[str, str], budget: float, stop) -> tuple[dict[str, str], dict[str, str]]:
+    """A sheet says what stands in its cells, but only once Tab or Enter has left them. Every cell that was left is looked at.
+    Returns what they show, and of those that are not as typed what they have instead."""
     end = time.monotonic() + budget
-    while True:
+    sums = [n for n, w in want.items() if w.startswith("=")]
+    ask = getattr(tells, "formulas", None) if sums else None      # (a sum that lost a letter on the way shows a number as well)
+    while want:
         seq = per.events.seq
         now = tells(list(want)) or {}
         wrong = {n: now[n] for n, w in want.items() if n in now and not _took(w, now[n], before.get(n))}
+        written = ask(sums) or {} if ask and now else {}
+        for n, f in written.items():
+            if _formula(want[n]) not in map(_formula, f):
+                wrong[n] = f[-1]
+            elif not now.get(n):
+                wrong.pop(n, None)                                # (it may well show nothing: =IF(A2="","",B2))
         if now and not wrong or time.monotonic() >= end or stop is not None and stop():
-            break
+            return now, wrong
         per.events.wait(seq, 0.03, stop)
+    return {}, {}
+
+
+def _formula(s: str) -> str:
+    """For comparing: Excel writes names large, closes a bracket, leaves out blanks and noughts that say nothing, writes the one before
+    a point, and puts an @ before some names."""
+    s = re.sub(r"(?<![\d.])\.(?=\d)", "0.", s)
+    s = re.sub(r"(\d+\.\d*?)0+(?!\d)", r"\1", s.upper())
+    return re.sub(r"[^A-Z0-9一-鿿:.*/^<>=&+-]|\.(?!\d)", "", s)
+
+
+def _retype(per, inp, tells, want: dict[str, str], wrong: dict[str, str], seat, hwnd: int, stop) -> int | None:
+    """Writes the cells once more in which something of what was typed is missing. (An Excel that is busy with itself swallows
+    keys.) Goes there with the arrow keys and comes back. None: nothing was done, what is in them did not come about that way.
+    Else how many of them had held something."""
+    here, over = tells.here, 0
+
+    def rest_of_row(name: str) -> str:
+        """(where a Tab was lost the next cell stands in this one as well)"""
+        r, c = place(name)
+        return "".join(w for n, w in want.items() if place(n)[0] == r and place(n)[1] >= c)
+    if not wrong or not all(_missing(want[n], has) or _missing("'" + rest_of_row(n), has) for n, has in wrong.items()):
+        return None
+
+    def go(name: str) -> bool:
+        at = here()
+        if not at or stop is not None and stop() or not inp.kept(hwnd):
+            return False
+        (r, c), (to_r, to_c) = place(at), place(name)
+        for key, times in (("down" if to_r > r else "up", abs(to_r - r)), ("right" if to_c > c else "left", abs(to_c - c))):
+            for _ in range(min(times, 200)):
+                inp.combo(key)
+        return _soon(lambda: here() == name, per, 0.6)
+    start = here()
+    for name, has in wrong.items():
+        if not go(name):
+            return over
+        over += bool(has)
+        inp.pace, inp.into = _Cells(per, seat, stop), hwnd
+        try:
+            inp.text(want[name] + "\n", stop=stop)
+        finally:
+            inp.pace, inp.into = None, 0
+        if inp.cut or not _at_rest(per, seat, 1.0, stop):
+            return over
+    if start:
+        go(start)
+    return over
+
+
+def _missing(typed: str, has: str) -> bool:
+    """Is that what was typed, with letters left out?"""
+    rest = iter(_formula(typed) if typed.startswith("=") else typed.casefold())
+    return all(ch in rest for ch in (_formula(has) if typed.startswith("=") else _flat(has).casefold()))
+
+
+def _in_the_cells(want: dict[str, str], now: dict[str, str], wrong: dict[str, str], how: str) -> Effect:
+    if not want:
+        return Effect(True, how, "focus_moved", "nothing was written into a cell", True)
     if wrong:
         n, has = next(iter(wrong.items()))
         rest = f" and {len(wrong) - 1} more are not as typed" if len(wrong) > 1 else ""
@@ -720,6 +954,8 @@ def _took(typed: str, has: str, before: str | None) -> bool:
         return bool(has) and not re.match(r"#[A-Z]", has)            # #NAME?, #DIV/0!
     typed = typed.lstrip("'")
     if has.casefold() == typed.casefold() or re.fullmatch("#+", has):        # (too narrow to show it)
+        return True
+    if re.fullmatch(r"0(?:[.,]0*)?", typed) and re.fullmatch(r"[^\w]*[-–—][^\w]*", has):          # (how a column of money writes nothing)
         return True
     if typed.isdigit() and re.fullmatch(rf"[^\d.,-]*{typed}[^\d.,-]*", has):  # "95分"
         return True

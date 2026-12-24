@@ -11,10 +11,18 @@ from spacedive.config import Config  # noqa: E402
 from spacedive import dialogue as D  # noqa: E402
 from spacedive.dialogue import continues, repair  # noqa: E402
 from spacedive.limits import at_stake, draft_only, show_only  # noqa: E402
-from spacedive.routing import ABOUT_IT, Ctx, decide, on_partial  # noqa: E402
+from spacedive import routing  # noqa: E402
+from spacedive.routing import ABOUT_IT, decide, on_partial  # noqa: E402
+
+ROOM = Config(ignore_chatter=True)            # the filter for what people say to each other is on; without it: test_asking.py
+
+
+def Ctx(**moment):  # noqa: N802
+    return routing.Ctx(**{"settings": ROOM, **moment})
+
 
 WORKING = Ctx(state="working")
-IDLE = Ctx(settings=Config(ignore_chatter=True))
+IDLE = Ctx()
 ASKED = Ctx(state="confirm", question="发送给张三：明天开会", asked_s=2.0)
 
 

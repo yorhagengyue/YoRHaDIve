@@ -1,0 +1,17 @@
+{
+  "python-3.12.16-macos-arm64.tar.gz": {
+    "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-aarch64-apple-darwin-install_only_stripped.tar.gz",
+    "sha256": "608715a9847420a9928bdf8d2fb8138b85fdd688880a5f957c25513160597255"
+  },
+  "codex-0.179.0-darwin-arm64.tgz": {
+    "url": "https://registry.npmjs.org/@openai/codex/-/codex-0.179.0-darwin-arm64.tgz",
+    "sha256": "0877c27c872a62c2eddf45f7d55653fea678608c65bf58393450a11d54eaf93f",
+    "file": "package/vendor/aarch64-apple-darwin/bin/codex",
+    "file_sha256": "dff4bebb18d09865a49a8175b4872cbeebeef752e60cdce0d061fa94ad5ab7bf"
+  },
+  "python-licenses.rst": {
+    "url": "https://raw.githubusercontent.com/astral-sh/python-build-standalone/20261215/python-licenses.rst",
+    "sha256": "e43fb936c6655d7996dba480d7ebdea492d6040ec388eb8ed9d1000f72de8cab",
+    "dest": "licenses/Python-libraries.rst"
+  }
+}

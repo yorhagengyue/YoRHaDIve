@@ -45,6 +45,9 @@ def _runs(hint: str, process: str) -> bool:
 class Names:
     """The part of a Launcher that only thinks. `ALIASES`: what people call it -> what we call it; `HINTS`: that -> the program it
     runs as; `DIRECT`: that -> how it is started without looking it up."""
+    installed = staticmethod(lambda: [])           # programs.installed, once the real ones are loaded: a test never gets to see what is on this PC
+    uninstall = None
+
     ALIASES: dict[str, str] = {}
     HINTS: dict[str, str] = {}
     DIRECT: dict[str, str] = {}

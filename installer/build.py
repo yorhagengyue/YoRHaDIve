@@ -18,7 +18,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 PRODUCT = "spacedive"
 ASSETS = json.loads((HERE / "assets.json").read_text("utf-8"))
 PYTHON = "python-3.13.17-embed-amd64.zip"
@@ -121,7 +121,7 @@ def stage(cache, tmp, payload):
         copy(path, payload / "runtime" / path.name)
     tracked = subprocess.check_output(["git.exe", "ls-files", "-z", "--", "spacedive"], cwd=ROOT)
     for name in tracked.decode("utf8").split("\0"):
-        if name.endswith((".py", ".vocab")):
+        if name.endswith((".py", ".vocab")) and not name.startswith("spacedive/mac/"):
             copy(ROOT / name, payload / name)
     if not (payload / "spacedive/onboarding.py").is_file():
         raise ValueError("Build from a tracked checkout, including the installed app modules.")

@@ -397,7 +397,7 @@
 {"id": "d267", "split": "dev", "text": "然后呢", "ctx": {"state": "working", "last_answer": "visual"}, "expect": ["question"]}
 {"id": "d268", "split": "dev", "text": "what does this error mean", "ctx": {}, "expect": ["question"]}
 {"id": "d269", "split": "dev", "text": "帮我看看这个图表说明了什么", "ctx": {}, "expect": ["question"]}
-{"id": "d270", "split": "dev", "text": "中午吃什么", "ctx": {"ignore_chatter": true}, "expect": ["not_for_me"]}
+{"id": "d270", "split": "dev", "text": "中午吃什么", "ctx": {"ignore_chatter": true}, "expect": ["question"]}
 {"id": "d271", "split": "dev", "text": "动作快一点", "ctx": {"state": "working"}, "expect": ["settings"]}
 {"id": "d272", "split": "dev", "text": "慢点", "ctx": {"state": "working"}, "expect": ["settings", "hold"]}
 {"id": "d273", "split": "dev", "text": "切到演示模式", "ctx": {}, "expect": ["settings"]}

@@ -30,7 +30,11 @@ def main():
     a.submit("屏幕上有几个按钮")
     assert a.answers.ask.call_count == 2 and a.state == "working" and not a._additions
     a.submit("今天中午吃什么")
-    assert a.answers.ask.call_count == 2 and a.state == "working"          # said to somebody else
+    assert a.answers.ask.call_count == 3 and a.state == "working" and not a._additions
+    a.cfg.ignore_chatter = True
+    a.submit("你昨天去哪了")
+    assert a.answers.ask.call_count == 3 and a.state == "working"          # said to somebody else
+    a.cfg.ignore_chatter = False
     a.submit("等一下")
     assert a.state == "paused"
     a.submit("继续")
@@ -41,13 +45,13 @@ def main():
     a.state = "confirm"
     a.submit("取消")
     assert a._confirm_evt.is_set() and not a._confirm_ans
-    assert [e["text"] for e in events if e["type"] == "ignored"] == ["今天中午吃什么"]
+    assert [e["text"] for e in events if e["type"] == "ignored"] == ["你昨天去哪了"]
 
     a.busy = False
     a.state = "listening"
     a.executor.per = Mock()
     a.executor.windows = lambda: []
-    a._execute = lambda c: Outcome("done")
+    a._execute = lambda c, *_: Outcome("done")
     a.executor.per.screenshot.return_value = dict(w=640, h=480, b64="dummy", mime="image/jpeg")
     buttons = [Element(i, "button", "mock", (0, 0, 10, 10)) for i in range(6)]
     a.executor.snap = Snapshot(42, "mock", "mock", (0, 0, 640, 480), buttons, 1)

@@ -1,0 +1,14 @@
+# What goes into the Mac program: requirements-mac.txt and requirements-stt-mac.txt in one, with the one numpy of the Windows installer.
+# MACOSX_DEPLOYMENT_TARGET=14.0 uv pip compile installer/mac/requirements.in --generate-hashes --python-platform aarch64-apple-darwin --python-version 3.12 --only-binary :all: --no-header --no-annotate -o installer/mac/macos-arm64.lock
+PySide6-Essentials==6.12.1
+numpy==2.5.5
+pillow==13.0.0
+mss==10.2.0
+pyobjc-core==13.1
+pyobjc-framework-Cocoa==13.1
+pyobjc-framework-Quartz==13.1
+pyobjc-framework-ApplicationServices==13.1
+pyobjc-framework-Vision==13.1
+sounddevice==0.5.5
+onnxruntime==1.26.0
+sherpa-onnx==2.0.4

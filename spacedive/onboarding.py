@@ -135,6 +135,7 @@ class Welcome(QDialog):
                 w.ensurePolished()
             self.layout().invalidate()
             self.setFixedHeight(self.layout().totalHeightForWidth(self.width()))
+            desk.title_bar(self, "#111827")        # as in _STYLE
 
     def _fast_clicked(self, checked):
         self._prefer_fast = checked

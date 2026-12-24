@@ -140,7 +140,7 @@ def arithmetic(clause: str, front: Front) -> list[Command] | None:
 # ---------------------------------------------------------------------------- folders
 _PATH = system.PATH + r"[^\s,，。；;、]*"
 _NAME_OK = re.compile(r"^[\w\u4e00-\u9fff .()（）\-+&@#]{1,40}$")
-_NAME_BAD = re.compile(r"把|然后|窗口|文件夹|并且|之后|名字|结果|内容|刚才|上面|里面|显示")
+_NAME_BAD = re.compile(r"[一后]个叫|把|然后|窗口|文件夹|并且|之后|名字|结果|内容|刚才|上面|里面|显示")
 _NEWDIR = re.compile(
     _P + rf"(?:(?:到|在|去|进入?)\s*({_PATH})\s*(?:里面?|下面?|中|目录下?|文件夹里?)?\s*[,，]?\s*)?"
     r"(?:在这里|在这儿|在当前(?:文件夹|目录)里?)?\s*(?:新建|创建|建立|建)\s*(.+)$", re.I)
@@ -152,7 +152,7 @@ _BARE = re.compile(r"^(?:一个|个)?(?:新的?)?文件夹$")
 
 
 def _names(raw: str) -> list[str] | None:
-    parts = [p.strip(_TRIM + "\"'“”「」") for p in re.split(r"[、,，]|和|以及|及", raw)]
+    parts = [p.strip(_TRIM + "\"'“”「」") for p in re.split(r"[、,，]|以及|(?:还有|再加上?)(?:一?个)?(?:叫做?)?|和|及", raw)]
     parts = [p for p in parts if p]
     if not parts or any(not _NAME_OK.match(p) or _NAME_BAD.search(p) for p in parts):
         return None
@@ -235,6 +235,7 @@ def rename(clause: str, front: Front) -> list[Command] | None:
     return _retype(names[0])
 
 
+POINTED = {"这个", "那个", "这里", "那里", "这儿", "那儿", "这边", "那边", "这一个", "那一个", "鼠标指的", "鼠标指着的", "我指的", "我指着的", "this", "that", "this one", "here", "there"}        # not "它": that is the last one spoken of
 # one named file or folder in the File Explorer window in front
 _IT = r"\s*(.+?)\s*(?:这个|那个)?(?:文件夹|文件|目录)?\s*"
 _F_RENAME = re.compile(_P + r"把" + _IT + r"(?:重命名|改名字?|改个名字?)\s*(?:为|成|叫|做)\s*[:：]?\s*(.+)$")
@@ -244,9 +245,13 @@ _F_DELETE = re.compile(_P + r"(?:把" + _IT + r"(?:删掉|删除|删了|移到�
 _F_OPEN = re.compile(_P + r"(?:打开|点开|进入|进到|双击)" + _IT + r"$")
 
 
-def files(clause: str, front: Front, find_item) -> list[Command] | None:
+def files(clause: str, front: Front, find_item, item_name=lambda item: "") -> list[Command] | None:
     """Rename, move, copy, delete or open one item that is listed in the File Explorer window in front.
-    `find_item(name)` gives the number of that item in the current listing, or None."""
+    `find_item(name)` gives the number of that item in the current listing, or None; `item_name(number)` its name there, which
+    counts when it was only pointed at ("把这个删掉")."""
+    def called(said: str, item: int) -> str:
+        said = said.strip(_QUOTES)
+        return item_name(item) or said if said.casefold() in POINTED else said
     if not front.is_explorer:
         return None
     s = clause.strip(_TRIM)
@@ -262,6 +267,7 @@ def files(clause: str, front: Front, find_item) -> list[Command] | None:
         name, folder = m.group(1).strip(_QUOTES), m.group(2).strip(_QUOTES)
         if item is None or dest is None or item == dest or folder.casefold() in front.title.casefold():
             return None                      # (the title could not tell then that it is in the other folder)
+        name, folder = called(name, item), called(folder, dest)
         return [Command("click", target=item), Command("key", text="ctrl+x"), Command("dclick", target=dest),
                 Command("expect", mode="window", text=folder, amount=3000), Command("key", text="ctrl+v"), _listed(name, ms=4000),
                 Command("key", text="alt+left")]
@@ -269,13 +275,16 @@ def files(clause: str, front: Front, find_item) -> list[Command] | None:
     if m:
         item = find_item(m.group(1))
         return None if item is None else [Command("click", target=item), Command("key", text="ctrl+c"), Command("key", text="ctrl+v"),
-                                          _listed(m.group(1).strip(_QUOTES), system.COPY_NAME, 4000)]
+                                          _listed(called(m.group(1), item), system.COPY_NAME, 4000)]
     m = _F_DELETE.match(s)
     if m:
         name = (m.group(1) or m.group(2) or "").strip()
         item = find_item(name)
-        return None if item is None else [Command("confirm", text=f"把「{name}」删到回收站"), Command("click", target=item),
-                                          Command("key", text="delete")]
+        if item is None:
+            return None
+        # (one that is pointed at was not called by its name: the key itself is looked at, as ever)
+        ask = [] if name.casefold() in POINTED else [Command("confirm", text=f"把「{name}」删到回收站")]
+        return [*ask, Command("click", target=item), Command("key", text="delete")]
     m = _F_OPEN.match(s)
     if m:
         item = find_item(m.group(1))

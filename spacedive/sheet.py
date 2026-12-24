@@ -295,14 +295,41 @@ def _shown(v: float, form: str) -> str | None:
     return f"{d:{',' if commas else ''}f}" + ("%" if percent else "")
 
 
-def texts(top: int, names: list[str]) -> dict[str, str] | None:
-    """What these cells show now. None when Excel does not say."""
+def _of_each(top: int, names: list[str], *what: str) -> dict[str, tuple[str, ...]] | None:
+    """These properties of each cell. None when Excel does not say."""
+    out, lot = {}, (_CALLS - 20) // (1 + len(what))            # (so many questions at a time are allowed)
     try:
-        win = _window(top)
-        sheet = win.get("ActiveSheet", kind="Sheet") if win else None
-        return {n: str(sheet.get("Range", n).get("Text") or "") for n in names} if sheet else None
+        for i in range(0, len(names), lot):
+            win = _window(top)
+            sheet = win.get("ActiveSheet", kind="Sheet") if win else None
+            if sheet is None:
+                return None
+            for n in names[i:i + lot]:
+                cell = sheet.get("Range", n, kind="Range")
+                out[n] = tuple(str(cell.get(w) or "") for w in what)
+        return out
     except (comtypes.COMError, OSError, TooMuch, ValueError, TypeError, AttributeError):
         return None
+
+
+def texts(top: int, names: list[str]) -> dict[str, str] | None:
+    """What these cells show now."""
+    got = _of_each(top, names, "Text")
+    return got and {n: t for n, (t,) in got.items()}
+
+
+def formulas(top: int, names: list[str]) -> dict[str, tuple[str, str]] | None:
+    """What was written into these cells, not what comes of it: in English, and in the language of this Excel (=SUMME(B2;1,5))."""
+    return _of_each(top, names, "Formula", "FormulaLocal")
+
+
+def called(top: int) -> str:
+    """The name of the sheet in this window."""
+    try:
+        win = _window(top)
+        return str(win.get("ActiveSheet", kind="Sheet").get("Name") or "") if win else ""
+    except (comtypes.COMError, OSError, TooMuch, ValueError, TypeError, AttributeError):
+        return ""
 
 
 def active(top: int) -> tuple[int, Cell] | None:

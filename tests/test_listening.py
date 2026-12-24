@@ -32,19 +32,27 @@ from spacedive import stt_worker as W  # noqa: E402
 from spacedive.config import Config  # noqa: E402
 from spacedive.dialogue import (announces_more, continues, dictation, ending, fix_names, is_order, join, patience,  # noqa: E402
                                 repair, slip)
-from spacedive.routing import Ctx, decide, on_partial  # noqa: E402
+from spacedive import routing  # noqa: E402
+from spacedive.routing import decide, on_partial  # noqa: E402
 from spacedive.stt import Stt  # noqa: E402
 
 ROWS = [json.loads(line) for line in (Path(__file__).with_name("listening_corpus.jsonl")).read_text(encoding="utf-8").splitlines()]
 QUIET = {"backchannel", "not_for_me"}
+ROOM = Config(ignore_chatter=True)            # the filter for what people say to each other is on; without it: test_asking.py
+
+
+def Ctx(**moment):  # noqa: N802
+    return routing.Ctx(**{"settings": ROOM, **moment})
+
+
 WORKING = Ctx(state="working")
 ASKED = Ctx(state="confirm", question="发送给张三：明天开会", asked_s=2.0)
 
 
 def moment(fields: dict) -> Ctx:
     fields = dict(fields)
-    cfg = Config(ignore_chatter=fields.pop("ignore_chatter", False))
-    return Ctx(settings=cfg, **{k: tuple(v) if isinstance(v, list) else v for k, v in fields.items()})
+    fields.pop("ignore_chatter", None)
+    return Ctx(**{k: tuple(v) if isinstance(v, list) else v for k, v in fields.items()})
 
 
 def right(row: dict, got) -> bool:
@@ -196,11 +204,18 @@ class Words(unittest.TestCase):
         for a, b, whole in (("帮我把", "桌面上的图片放到一个文件夹", "帮我把桌面上的图片放到一个文件夹"),
                             ("帮我订一张明天去", "上海的机票", "帮我订一张明天去上海的机票"),
                             ("给张三发消息", "说我晚点到", "给张三发消息，说我晚点到"),
+                            ("把菜谱改名叫", "总结", "把菜谱改名叫总结"),
+                            ("把合同移到", "新建的文件夹里", "把合同移到新建的文件夹里"),
+                            ("把那个文件", "删了", "把那个文件删了"),
+                            ("把文件名改成", "删除清单", "把文件名改成删除清单"), ("把文件夹改名叫", "新建文件夹", "把文件夹改名叫新建文件夹"),       # names as good as any
+                            ("把标题改成", "红色加粗", "把标题改成红色加粗"), ("把这一项命名为", "打开方式", "把这一项命名为打开方式"),
+                            ("把这句翻译成", "英文", "把这句翻译成英文"),
                             ("新建三个文件夹", "一月、二月", "新建三个文件夹，一月、二月")):
             self.assertTrue(continues(a, b, 1.5), a)
             self.assertEqual(join(a, b), whole)
         for a, b in (("打开微信", "打开计算器"), ("打开记事本写上", "打开计算器"), ("发给", "他说晚点到"), ("搜索", "他是谁"),
-                     ("打开微信", "中午吃什么"), ("新建一个文件夹", "谢谢")):
+                     ("打开微信", "中午吃什么"), ("新建一个文件夹", "谢谢"),
+                     ("把菜谱改名叫", "新建一个文件夹叫春天"), ("把合同移到", "打开计算器"), ("把音量调到", "关掉记事本")):      # (it was called 新建一个文件夹叫春天)
             self.assertFalse(continues(a, b, 1.5), (a, b))
         self.assertFalse(announces_more("新建一个文件夹"))
 
@@ -308,16 +323,24 @@ class Ear(unittest.TestCase):
         self.assertLess(first - room.voice_end, 3.0)
 
     def test_every_silence_has_a_reason(self):
-        for script, kw, why, reads in (([QUIET_1S, (0.9, 0.064), END], {}, "too_short", 0),
+        for script, kw, why, reads in (([QUIET_1S, (0.9, 0.064), END], {}, "too_short", 1),
                                        ([QUIET_1S, (0.9, 0.5), END], {}, "empty", None),
                                        ([QUIET_1S, (0.9, 0.5, "谢谢观看"), END], {}, "unlikely", None)):
             room = Room(script, **kw)
             self.assertEqual([(ev["type"], ev["why"]) for ev in room.ends()], [("dropped", why)])
             if reads is not None:
-                self.assertEqual(room.reads, reads)          # no model time for a click
+                self.assertEqual(room.reads, reads)          # a click is read once, in case it is an order
         room = Room([QUIET_1S, (0.9, 0.6, "打开")])
         room.ears.mute()
         self.assertEqual(room.ends()[-1]["why"], "muted")
+
+    def test_the_shortest_sound_counts_only_as_an_order(self):
+        for said, ends in (("停", ("final", "停")), ("停下", ("final", "停下")), ("好", ("dropped", "")), ("算了", ("dropped", "")), ("Two", ("dropped", ""))):
+            for decode_ms in (40, 90, 400):
+                with self.subTest(said, decode_ms=decode_ms):
+                    room = Room([QUIET_1S, (0.9, 0.064, said), END], decode_ms=decode_ms)
+                    self.assertEqual([(ev["type"], ev["text"]) for ev in room.ends()], [ends])
+        self.assertEqual(Room([QUIET_1S, (0.9, 0.064, "停"), (0.02, 0.128), (0.9, 0.9, "车场在哪里"), END], decode_ms=200).finals(), ["停车场在哪里"])
 
     def test_a_click_inside_a_short_silence_cannot_leave_it_hanging(self):
         room = Room([QUIET_1S, (0.9, 0.064), (0.02, 0.128), (0.9, 0.032), END])
@@ -369,6 +392,24 @@ class Worker(unittest.TestCase):
                              ("字幕志愿者 杨栋梁", -0.2, False), ("停", -1.5, True), ("对", -1.5, False)):
             self.assertEqual(W.plausible(text, lp, 0.0), ok, text)
         self.assertTrue(W.plausible("谢谢观看", None, None))
+
+    def test_a_short_order_is_read_with_silence_around_it(self):
+        read = []
+
+        def transcribe(audio, plain="Team,", again="停。"):
+            read.append(len(audio))
+            return (again if len(audio) > 8000 else plain), None, None
+        short = np.ones(8000, "float32")
+        job = lambda **kw: W.Job(1, short, **{"pause": 1, "voice_s": 0.3, **kw})  # noqa: E731
+        self.assertEqual(W.Offline(transcribe).read(job())[0], "停。")
+        self.assertEqual(len(read), 1)                       # whoever says stop waits for one reading only
+        for plain, again in (("好。", "行。"), ("嗯。", "算了。"), ("Team,", "Teen."), ("部队", "等等")):
+            got = W.Offline(lambda a: transcribe(a, plain, again)).read(job())      # noqa: B023
+            self.assertEqual(got[0], plain)                  # nothing else is taken from it
+        for longer in ({"voice_s": 0.7}, {"pause": 0}):
+            read.clear()
+            self.assertEqual(W.Offline(transcribe).read(job(**longer))[0], "Team,")
+            self.assertEqual(read, [8000])
 
     def test_the_newest_question_wins_and_a_final_is_never_lost(self):
         decoder = W.Decoder(None, None)

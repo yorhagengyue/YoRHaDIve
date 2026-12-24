@@ -11,14 +11,14 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, Qt, QTimer, QVariantAnimation, Signal
-from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter,
+from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter,
                            QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import QLineEdit, QWidget
 
 from .. import desk, system
 from ..desk import FONT, POINTS, TEXT_FONT
-from . import glass
+from . import glass, placing
 from .glass import Blob, Drop, Pane
 
 TEXT_PT = 15        # what the agent is doing, answers, questions: read at a glance from a normal seat
@@ -38,6 +38,11 @@ def to_logical(px: float, py: float) -> QPointF:
             return QPointF(g.x() + (px - g.x()) / dpr, g.y() + (py - g.y()) / dpr)
     s = QGuiApplication.primaryScreen()
     return QPointF(px / desk.per_point(s), py / desk.per_point(s))
+
+
+def _logical_rect(px) -> tuple[float, float, float, float]:
+    a, b = to_logical(px[0], px[1]), to_logical(px[2] - 1, px[3] - 1)
+    return a.x(), a.y(), max(b.x(), a.x() + 1), max(b.y(), a.y() + 1)
 
 
 def flower(cx: float, cy: float, r: float, rot: float = 0.0, lobes: int = 8) -> QPainterPath:
@@ -109,9 +114,9 @@ def set_scale(v: float) -> None:
     SCALE = min(1.6, max(0.8, float(v)))
 
 
-def _font(pt: float) -> QFont:
+def _font(pt: float, size: float = 1.0) -> QFont:
     font = QFont(TEXT_FONT)
-    font.setPointSizeF(pt * SCALE * POINTS)
+    font.setPointSizeF(pt * SCALE * size * POINTS)
     return font
 
 
@@ -148,6 +153,7 @@ class Panel(QWidget):
     quit_clicked = Signal()
     chip_clicked = Signal(str)             # the small button on the line was pressed
     moved = Signal()
+    dropped = Signal(int, int)
 
     W, H = 640, 224
     ORB_Y, ORB_R = 36, 25
@@ -182,13 +188,17 @@ class Panel(QWidget):
         self._chip_rect: tuple[QRectF, str] | None = None
         self.activity = ""             # only "thinking": everything else is shown where it happens
         self.queue = 0                 # requests waiting behind the one being worked on
-        self.hover = False
+        self.hover = False             # the mouse is here, or was a moment ago: the two small buttons are out
+        self._near_at = 0.0
         self.typing_open = False
         self._press: QPoint | None = None
         self._dragged = False
         self._t = 0.0
+        self._drawn, self._was_line = 0.0, False
         self.anchor = "center"
+        self.spot: tuple[int, int] | None = None   # where they have dragged it
         self.pane = Pane()
+        self.line_tail = ""                        # said after it, smaller: why nothing is done about it
         self._shown: tuple[str, str, tuple[str, str] | None] | None = None   # the line on screen; lingers while it draws back
         self._lk = self._lv = 0.0      # how far the line has run out of the pill, and how fast it is moving
         self._lw = 0.0                 # its width now
@@ -202,12 +212,28 @@ class Panel(QWidget):
 
     # -- placement ------------------------------------------------------------
     def place(self, anchor: str | None = None) -> None:
+        """Where they put it, if that is on a screen that is there now; else, or with `anchor`, at the top."""
         self.anchor = anchor or self.anchor
+        if self.spot and not anchor:
+            at = QPoint(*self.spot)
+            if QGuiApplication.screenAt(at + QPoint(self.W // 2, self.ORB_Y)):
+                self.move(self._in_reach(at))
+                self.moved.emit()
+                return
         g = QGuiApplication.primaryScreen().availableGeometry()
         x = {"left": g.x() + 8 - (self.W - 420) // 2, "right": g.x() + g.width() - self.W - 8 + (self.W - 420) // 2}.get(
             self.anchor, g.x() + (g.width() - self.W) // 2)
         self.move(x, g.y() + 4)
         self.moved.emit()
+
+    def _in_reach(self, at: QPoint) -> QPoint:
+        """That place, or as near to it as the orb with its two buttons can all be seen."""
+        orb = at + QPoint(self.W // 2, self.ORB_Y)
+        scr = QGuiApplication.screenAt(orb) or min(QGuiApplication.screens(), key=lambda s: (s.geometry().center() - orb).manhattanLength())
+        g, r = scr.availableGeometry(), self.ORB_R + 12
+        x = min(max(orb.x(), g.left() + r), g.right() - r)
+        y = min(max(orb.y(), g.top() + r), g.bottom() - self.ORB_R - 10 - self.PILL_H)
+        return QPoint(x - self.W // 2, y - self.ORB_Y)
 
     def orb_center_global(self) -> QPointF:
         return QPointF(self.x() + self.W / 2, self.y() + self.ORB_Y)
@@ -222,7 +248,8 @@ class Panel(QWidget):
         self.update()
 
     def set_line(self, text: str, kind: str = "heard", chip: tuple[str, str] | None = None,
-                 seconds: float = 3.0) -> None:
+                 seconds: float = 3.0, tail: str = "") -> None:
+        self.line_tail = tail
         self.line, self.line_kind, self.line_chip = system.shown(text) if kind in ("hint", "error") else text, kind, chip
         self._line_until = time.monotonic() + seconds
         self.update()
@@ -240,15 +267,25 @@ class Panel(QWidget):
         self._t += 0.033
         self._level_s += (min(1.0, self.level * 14) - self._level_s) * 0.35
         now = time.monotonic()
+        if self.hover:
+            self._stay(now)
         if self.hover and self.line_chip:
             self._line_until = max(self._line_until, now + 1.0)     # about to be clicked: keep it
         if self.line and now > self._line_until:
             self.line, self.line_chip = "", None
         moving = self._flow()
         self._n += 1
-        if self.isVisible() and (moving or self._n % 2 == 0):
-            self.pane.refresh(self)
-        self.update()
+        if not self.isVisible():
+            return
+        # What is behind it is copied off the screen: each time while the glass itself moves, else a few times a second
+        new = (moving or self._dragged or self._n % (5 if self.line or self.state != "listening" else 12) == 0) and self.pane.refresh(self)
+        if new or moving or self.hover or self._was_line != bool(self.line):
+            self.update()
+        elif self.state == "working" or abs(self._level_s - self._drawn) > 0.02 or self._n % 6 == 0:
+            r = int(self.ORB_R * 1.2) + 4          # only the orb breathes
+            self.update(self.W // 2 - r, self.ORB_Y - r, 2 * r, 2 * r)
+            self._drawn = self._level_s
+        self._was_line = bool(self.line)
 
     def _flow(self, jump: bool = False) -> bool:
         """Move the glass one step towards where it should be. True while it is still moving."""
@@ -313,11 +350,32 @@ class Panel(QWidget):
         return QRectF(r.right() - 25, r.top() + (r.height() - 18) / 2, 18, 18)
 
     def _close_rect(self) -> QRectF:
-        return QRectF(self.W / 2 + self.ORB_R - 3, self.ORB_Y - self.ORB_R - 4, 20, 20)
+        return QRectF(self.W / 2 + self.ORB_R - 5, self.ORB_Y - self.ORB_R - 6, 24, 24)
 
     def _minimize_rect(self) -> QRectF:
         close = self._close_rect()
         return QRectF(self.W - close.right(), close.top(), close.width(), close.height())
+
+    def _reach(self) -> QRectF:
+        """The orb with the two buttons. Where nothing is painted Windows hands the mouse to whatever is
+        behind, so on the way from the orb to a button it had left us, and the button was gone before it could be clicked."""
+        return self._minimize_rect().united(self._close_rect()).united(
+            QRectF(self.W / 2 - self.ORB_R, self.ORB_Y - self.ORB_R, 2 * self.ORB_R, 2 * self.ORB_R)).adjusted(-10, -10, 10, 4)
+
+    def _way(self) -> QPainterPath:
+        """The part of it that takes the mouse: the orb, the buttons, and the way between them. Clicks beside them are for the window behind."""
+        path = QPainterPath()
+        path.setFillRule(Qt.FillRule.WindingFill)
+        path.addEllipse(QPointF(self.W / 2, self.ORB_Y), self.ORB_R + 2, self.ORB_R + 2)
+        for r in (self._minimize_rect(), self._close_rect()):
+            path.addEllipse(r.center(), 16, 16)
+        return path
+
+    def _stay(self, now: float) -> None:
+        if self.underMouse() or self._reach().contains(QPointF(self.mapFromGlobal(QCursor.pos()))):
+            self._near_at = now
+        elif now - self._near_at > 0.6:
+            self.hover = False
 
     def _orb_hit(self, pos: QPoint) -> bool:
         return math.hypot(pos.x() - self.W / 2, pos.y() - self.ORB_Y) <= self.ORB_R + 2
@@ -328,7 +386,7 @@ class Panel(QWidget):
             return None
         line, kind, chip = self._shown
         fm = QFontMetrics(_font(LINE_PT))
-        tail = "没当成对我说的" if kind == "faint" else ""
+        tail = self.line_tail
         tail_w = QFontMetrics(_font(LINE_PT - 2)).horizontalAdvance(tail) + 14 if tail else 0
         chip_w = QFontMetrics(_font(LINE_PT - 1)).horizontalAdvance(chip[0]) + 28 if chip else 0
         room = self.W - 2 * 34 - 40 - tail_w - (chip_w + 10 if chip_w else 0)
@@ -347,6 +405,10 @@ class Panel(QWidget):
         scale = 1.0 + (0.10 * self._level_s if listening else 0.0)
         if self.state == "working":
             scale = 1.0 + 0.035 * math.sin(self._t * 6.0)
+        if self.hover:                             # as good as nothing, and enough to be there for the mouse
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(0, 0, 0, 2))
+            p.drawPath(self._way())
         rot = 0.2 + (self._t * 0.9 if self.state == "working" else self._t * 0.08)
         idle_muted = self.muted and self.state == "listening"
         dim = 0.75 if (idle_muted or self.state in ("paused", "starting")) else 0.0
@@ -378,7 +440,7 @@ class Panel(QWidget):
             p.setBrush(QColor(190, 47, 55, 244))
             p.drawEllipse(c)
             p.setPen(QPen(QColor(255, 255, 255), 1.5))
-            m = 6.0
+            m = 7.5
             p.drawLine(QPointF(mini.left() + 5, mini.center().y()), QPointF(mini.right() - 5, mini.center().y()))
             p.drawLine(QPointF(c.left() + m, c.top() + m), QPointF(c.right() - m, c.bottom() - m))
             p.drawLine(QPointF(c.right() - m, c.top() + m), QPointF(c.left() + m, c.bottom() - m))
@@ -414,11 +476,7 @@ class Panel(QWidget):
 
     # -- mouse ----------------------------------------------------------------
     def enterEvent(self, _e) -> None:
-        self.hover = True
-        self.update()
-
-    def leaveEvent(self, _e) -> None:
-        self.hover = False
+        self.hover, self._near_at = True, time.monotonic()        # (it ends in _stay, not with the first step aside)
         self.update()
 
     def mousePressEvent(self, e) -> None:
@@ -429,8 +487,8 @@ class Panel(QWidget):
 
     def mouseMoveEvent(self, e) -> None:
         pos = e.position()
-        hint = ("退出 spacedive，释放麦克风和快捷键" if self._close_rect().contains(pos) else
-                system.shown("收起面板，保留托盘图标") if self._minimize_rect().contains(pos) else "")
+        hint = ("退出 spacedive，释放麦克风和快捷键" if self._on(self._close_rect(), pos) else
+                system.shown("收起面板，保留托盘图标") if self._on(self._minimize_rect(), pos) else "")
         if hint != self.toolTip():
             self.setToolTip(hint)
         if self._press is not None and e.buttons() & Qt.MouseButton.LeftButton:
@@ -440,22 +498,28 @@ class Panel(QWidget):
                 self.move(new)
                 self.moved.emit()
 
+    def _on(self, rect: QRectF, pos) -> bool:
+        """On the round button in this place. Where it covers the orb, what is painted there is the button up to its edge, and the orb beyond."""
+        d = QPointF(pos) - rect.center()
+        far = math.hypot(d.x(), d.y())
+        return far <= 12 or far <= 16 and not self._orb_hit(QPointF(pos))
+
     def mouseReleaseEvent(self, e) -> None:
         if e.button() != Qt.MouseButton.LeftButton or self._press is None:
             return
         pos = e.position().toPoint()
         if self._dragged:
-            g = QGuiApplication.primaryScreen().availableGeometry()
-            cx = self.x() + self.W / 2 - g.x()
-            third = g.width() / 3
-            self.place("left" if cx < third else "right" if cx > 2 * third else "center")
+            at = self._in_reach(self.pos())        # it stays where it was let go of
+            self.move(at)
+            self.moved.emit()
+            self.dropped.emit(at.x(), at.y())
         elif self._chip_rect and self._chip_rect[0].adjusted(-3, -3, 3, 3).contains(pos):
             self.chip_clicked.emit(self._chip_rect[1])
         elif self._stop_rect().adjusted(-4, -4, 4, 4).contains(pos):
             self.stop_clicked.emit()
-        elif self.hover and self._close_rect().contains(pos) and self._close_rect().contains(self._press):
+        elif self.hover and self._on(self._close_rect(), pos) and self._on(self._close_rect(), self._press):
             self.quit_clicked.emit()
-        elif self.hover and self._minimize_rect().contains(pos):
+        elif self.hover and self._on(self._minimize_rect(), pos) and self._on(self._minimize_rect(), self._press):
             self.minimize_clicked.emit()
         elif self._orb_hit(pos):
             self.orb_clicked.emit()
@@ -472,6 +536,7 @@ class Pointer(QWidget):
     """
     W, H = 1240, 200
     TIPX, TIPY = 620.0, 84.0        # the arrow's tip sits here in the window
+    STEP = 8                        # ms
 
     def __init__(self) -> None:
         super().__init__(None, _overlay_flags(click_through=True))
@@ -482,18 +547,18 @@ class Pointer(QWidget):
         self._tip = QPointF(0, 0)
         self._ripple = 0.0
         self._opacity = 0.0
-        self._last = 0.0
+        self._last = self._stepped = 0.0
         self.label = ""
         self.pane = Pane(tint=TINT_BLUE, k=8.0)
         self._tw = 0.0                 # the tag's width now
         self._tag: QRectF | None = None
         self._text = ""
-        self._n = 0
+        self._looked = 0.0             # when it last looked at what is behind it
+        self._way: tuple[float, float, QPointF, QPointF] | None = None         # began, seconds, from, to
         glass.hide_from_captures(self)
-        self.anim = QVariantAnimation(self)
-        self.anim.setEasingCurve(QEasingCurve.Type.InOutCubic)
-        self.anim.valueChanged.connect(self._moved)
+        self._ease = QEasingCurve(QEasingCurve.Type.InOutCubic)
         self._timer = QTimer(self)
+        self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._tick)
 
     def _moved(self, v) -> None:
@@ -510,7 +575,7 @@ class Pointer(QWidget):
             self._opacity = 1.0
             if not self.isVisible():
                 self.show()
-            if not self._timer.isActive():
+            if self._timer.interval() != self.STEP or not self._timer.isActive():
                 self._timer.start(16)
         self.update()
 
@@ -522,13 +587,19 @@ class Pointer(QWidget):
         self._last = time.monotonic()
         if not self.isVisible():
             self.show()
-        self.anim.stop()
-        self.anim.setDuration(max(1, ms))
-        self.anim.setStartValue(QPointF(self._tip))
-        self.anim.setEndValue(target)
-        self.anim.start()
-        if not self._timer.isActive():
-            self._timer.start(16)
+        self._way = (time.perf_counter(), max(1, ms) / 1000, QPointF(self._tip), target)
+        self._timer.start(self.STEP)
+
+    def _go(self) -> bool:
+        """One step further on its way. True while it is under way. (Only the window is moved, which costs next to nothing; nothing is drawn.)"""
+        if self._way is None:
+            return False
+        began, secs, a, b = self._way
+        k = min(1.0, (time.perf_counter() - began) / secs)
+        if k >= 1.0:
+            self._way = None
+        self._moved(a + (b - a) * self._ease.valueForProgress(k))
+        return self._way is not None
 
     def hold(self) -> None:
         """Stay visible (paused: it marks where the work stopped)."""
@@ -539,21 +610,24 @@ class Pointer(QWidget):
 
     def ripple(self) -> None:
         """The ring of a click. The click does not wait for the pointer; the ring waits until it is there."""
-        left = self.anim.duration() - self.anim.currentTime() if self.anim.state() == self.anim.State.Running else 0
-        QTimer.singleShot(left, self._ring)
+        left = self._way[0] + self._way[1] - time.perf_counter() if self._way else 0
+        QTimer.singleShot(max(0, round(left * 1000)), self._ring)
 
     def _ring(self) -> None:
         self._ripple = 1.0
         self._last = max(self._last, time.monotonic())
-        if not self._timer.isActive():
-            self._timer.start(16)
+        self._timer.start(16)
 
     def _tick(self) -> None:
-        if self._ripple > 0:
-            self._ripple = max(0.0, self._ripple - 0.055)
-        idle = time.monotonic() - self._last
-        if idle > 2.2:
-            self._opacity = max(0.0, self._opacity - 0.06)
+        going = self._go()
+        now = time.monotonic()
+        since, self._stepped = min(0.05, now - self._stepped), now
+        ring, was = self._ripple > 0, (self._opacity, self._tw, self._tag)
+        if ring:
+            self._ripple = max(0.0, self._ripple - 3.4 * since)
+        idle = now - self._last
+        if idle > 2.2 and not going:
+            self._opacity = max(0.0, self._opacity - 3.7 * since)
             if self._opacity <= 0:
                 self._timer.stop()
                 self.label = ""
@@ -561,13 +635,18 @@ class Pointer(QWidget):
                 self.pane.set()
                 self.hide()
                 return
-        self._flow()
-        self._n += 1
-        if self._n % 2 == 0 and self.isVisible():
-            self.pane.refresh(self)
-        self.update()
+        self._flow(rate=1 - 0.62 ** (since / 0.016))
+        shaped = was != (self._opacity, self._tw, self._tag)
+        # To look behind the glass and draw it takes longer than one step of the way: on the way it is done now and then, at rest a few times a second
+        look = self.isVisible() and self.label and now - self._looked > (0.03 if shaped and not going else 0.12)
+        if look:
+            self._looked = now
+        if look and self.pane.refresh(self) or shaped or ring:
+            self.update()
+        if not going and not ring and not shaped and self._timer.interval() == self.STEP:
+            self._timer.start(33)                  # it stands: no hurry
 
-    def _flow(self, jump: bool = False) -> None:
+    def _flow(self, jump: bool = False, rate: float = 0.38) -> None:
         """Stretch the tag one step towards the width of its words, and put it on the side of the
         pointer where there is room for it."""
         if not self.label:
@@ -579,9 +658,9 @@ class Pointer(QWidget):
         fm = QFontMetrics(font)
         self._text = fm.elidedText(self.label, Qt.TextElideMode.ElideRight, int(self.W / 2 - 80))
         w, h = fm.horizontalAdvance(self._text) + 34, fm.height() + 16
-        self._tw = w if jump or abs(w - self._tw) < 0.6 else max(h, self._tw) + (w - max(h, self._tw)) * 0.38
+        self._tw = w if jump or abs(w - self._tw) < 0.6 else max(h, self._tw) + (w - max(h, self._tw)) * rate
         scr = QGuiApplication.screenAt(self._tip.toPoint()) or QGuiApplication.primaryScreen()
-        g = scr.geometry()
+        g = scr.availableGeometry()                # (the taskbar, or the Dock, lies over it: at the bottom half of the words was cut off)
         right = self._tip.x() + 26 + w + 10 <= g.x() + g.width()
         below = self._tip.y() + 22 + h + 10 <= g.y() + g.height()
         x = self.TIPX + 26 if right else self.TIPX - 14 - self._tw
@@ -702,10 +781,14 @@ class Callout(QWidget):
     """
     chip_clicked = Signal(str)
     MAXW = 560
-    M, TAIL, RADIUS = 30, 15, 22      # room around the pane for its shadow; how far the drop reaches; the corners
+    M, TAIL, RADIUS = 30, placing.TAIL, 22      # room around the pane for its shadow; how far the drop reaches; the corners
 
-    def __init__(self, text: str, anchor_px: tuple[int, int, int, int], chips=(), hint: str = "",
-                 seconds: float | None = None, kind: str = "say") -> None:
+    def __init__(self, text: str, anchor_px: tuple[int, int, int, int] | None, chips=(), hint: str = "",
+                 seconds: float | None = None, kind: str = "say", clear_px: tuple[int, int, int, int] | None = None,
+                 home=None, window_px: tuple[int, int, int, int] | None = None, keep=(), look=None, size: float = 1.0, shape: str = "", at=None) -> None:
+        """`anchor_px`: what it is about, None when that is nothing on the screen. `home` and `keep` are in logical pixels.
+        How it finds its place is in placing.py. `size`: how much larger than usual; `shape`: wide or narrow, "" what fits;
+        `at`: the point of the screen that was asked for, in parts of its width and height."""
         super().__init__(None, _overlay_flags())
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
@@ -716,36 +799,47 @@ class Callout(QWidget):
         self._hover = False
         self._until = float("inf") if seconds is None and chips else time.monotonic() + (
             seconds if seconds is not None else min(22.0, 4.0 + 0.12 * len(text)))
-        font, cfont, hfont = _font(TEXT_PT), _font(TEXT_PT - 1), _font(TEXT_PT - 4)
+        self._k = size
+        font, cfont, hfont = (_font(pt, size) for pt in (TEXT_PT, TEXT_PT - 1, TEXT_PT - 4))
         fm = QFontMetrics(font)
-        br = fm.boundingRect(0, 0, self.MAXW - 48, 600, Qt.TextFlag.TextWordWrap, text)
         self._cw = [QFontMetrics(cfont).horizontalAdvance(lab) + 38 for lab, _ in self.chips]
         chips_w = sum(self._cw) + 10 * max(0, len(self._cw) - 1)
         hint_w = QFontMetrics(hfont).horizontalAdvance(hint) if hint else 0
-        self._text_h = br.height()
-        self._box_w = max(br.width(), chips_w, hint_w) + 48
-        self._chh, self._hh = round(36 * SCALE), round(22 * SCALE)     # a button's height, the hint's
-        self._box_h = self._text_h + 30 + (self._chh + 10 if self.chips else 0) + (self._hh if hint else 0)
+        self._chh, self._hh = round(36 * SCALE * size), round(22 * SCALE * size)     # a button's height, the hint's
+        # the shapes it can take: the usual one, narrower and higher for a margin, wider and lower for a strip
+        widths = {"wide": (820,), "narrow": (340,)}.get(shape, (self.MAXW,) if at else (self.MAXW, 420, 320, 760))
+        shapes: dict[tuple, tuple] = {}
+        for n, width in enumerate(widths):
+            br = fm.boundingRect(0, 0, int(width * max(1.0, size)) - 48, 4000, Qt.TextFlag.TextWordWrap, text)
+            w = max(br.width(), chips_w, hint_w) + 48
+            shapes.setdefault((w, br.height() + 30 + (self._chh + 10 if self.chips else 0) + (self._hh if hint else 0)), (br.height(), 0.05 * (n > 0) + 0.02 * n))
+        shapes = {k: v for k, v in shapes.items() if k[0] >= k[1] * 0.8} or dict([next(iter(shapes.items()))])        # (no towers)
         m = self.M
-        self.setFixedSize(int(self._box_w) + 2 * m, int(self._box_h) + self.TAIL + 2 * m)
-        # below its subject when there is room, otherwise above; the pane never leaves the screen it belongs to
-        tl, br2 = to_logical(anchor_px[0], anchor_px[1]), to_logical(anchor_px[2], anchor_px[3])
-        ax = (tl.x() + br2.x()) / 2
-        scr = QGuiApplication.screenAt(QPoint(int(ax), int((tl.y() + br2.y()) / 2))) or QGuiApplication.primaryScreen()
-        g = scr.availableGeometry()
-        self._below = br2.y() + 6 + self.TAIL + self._box_h + 8 <= g.y() + g.height()
-        x = min(max(ax - self.width() / 2, g.x() + 6 - m), g.x() + g.width() - self.width() - 6 + m)
-        y = br2.y() + 6 - m if self._below else tl.y() - 6 - self.TAIL - self._box_h - m
-        y = min(max(y, g.y() + 4 - m), g.y() + g.height() - self.height() - 4 + m)
-        self._tail_x = min(max(ax - x, m + 34), self.width() - m - 34)
-        self.move(int(x), int(y))
-        top = m + (self.TAIL if self._below else 0)
-        self._box = QRectF(m, top, self._box_w, self._box_h)
-        self._tip = QPointF(self._tail_x, m + 2 if self._below else self._box.bottom() + self.TAIL - 2)
-        root = QPointF(self._tail_x, self._box.top() + 9 if self._below else self._box.bottom() - 9)
+        thing, clear, window = (_logical_rect(r) if r else None for r in (anchor_px, clear_px, window_px))
+        about = thing or window or home
+        mid = QPoint(int((about[0] + about[2]) / 2), int((about[1] + about[3]) / 2)) if about else QPoint()
+        g = (QGuiApplication.screenAt(mid) or QGuiApplication.primaryScreen()).availableGeometry()
+        screen = (g.x(), g.y(), g.x() + g.width(), g.y() + g.height())
+        if home and not (screen[0] <= (home[0] + home[2]) / 2 < screen[2] and screen[1] <= home[1] < screen[3]):
+            home = None                 # our orb is on another screen than what they look at
+        spot = self.spot = placing.choose([(*k, less) for k, (_, less) in shapes.items()], screen, thing, home, window, clear, keep, look, at)
+        (self._box_w, self._box_h), (self._text_h, _) = list(shapes.items())[spot.size]
+        side = self._side = spot.side
+        self._below = side == "below"
+        left, top = m + (self.TAIL if side == "right" else 0), m + (self.TAIL if side == "below" else 0)
+        self.setFixedSize(int(self._box_w) + 2 * m + (self.TAIL if side in ("right", "left") else 0),
+                          int(self._box_h) + 2 * m + (self.TAIL if side in ("below", "above") else 0))
+        self.move(int(spot.x - left), int(spot.y - top))
+        self._box = box = QRectF(left, top, self._box_w, self._box_h)
+        self._tip = box.center()        # what it grows out of
+        drop = None
+        if spot.tip:
+            tx, ty = spot.tip[0] - spot.x + left, spot.tip[1] - spot.y + top
+            tip, root = {"below": ((tx, top - self.TAIL + 2), (tx, top + 9)), "above": ((tx, box.bottom() + self.TAIL - 2), (tx, box.bottom() - 9)),
+                         "right": ((left - self.TAIL + 2, ty), (left + 9, ty)), "left": ((box.right() + self.TAIL - 2, ty), (box.right() - 9, ty))}[side]
+            self._tip, drop = QPointF(*tip), Drop(*root, *tip, 11.0, 2.6)
         self.pane = Pane(tint=TINT_RED if kind == "error" else None, k=11.0)
-        self.pane.set(Blob(self._box.x(), self._box.y(), self._box_w, self._box_h, self.RADIUS),
-                      Drop(root.x(), root.y(), self._tip.x(), self._tip.y(), 11.0, 2.6))
+        self.pane.set(Blob(box.x(), box.y(), self._box_w, self._box_h, self.RADIUS), drop)
         self._born = time.monotonic()
         self._going = 0.0               # when it started to leave; 0 while it stays
         self._n = 0
@@ -762,6 +856,10 @@ class Callout(QWidget):
     def settle(self) -> None:
         self._born = time.monotonic() - 10
         self.pane.refresh(self)
+
+    def pin(self) -> None:
+        """Stay until it is clicked away."""
+        self._until, self._going = float("inf"), 0.0
 
     def dismiss(self) -> None:
         """Leave the way it came, then close."""
@@ -780,7 +878,7 @@ class Callout(QWidget):
             return
         self._n += 1
         arriving = now - self._born < 0.4
-        if (self._n % 2 == 0 and self.pane.refresh(self)) or arriving or self._going:
+        if (self._n % 6 == 0 and self.pane.refresh(self)) or arriving or self._going:
             self.update()
 
     def paintEvent(self, _e) -> None:
@@ -803,7 +901,7 @@ class Callout(QWidget):
         p.setOpacity(op)
         self.pane.paint(p)
         box, pane = self._box, self.pane
-        p.setFont(_font(TEXT_PT))
+        p.setFont(_font(TEXT_PT, self._k))
         p.setPen(pane.ink)
         p.drawText(QRectF(box.left() + 24, box.top() + 15, box.width() - 48, self._text_h),
                    Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, self.text)
@@ -811,7 +909,7 @@ class Callout(QWidget):
         self._chip_rects = []
         if self.chips:
             x = box.left() + 24
-            cfont = _font(TEXT_PT - 1)
+            cfont = _font(TEXT_PT - 1, self._k)
             for i, ((lab, what), w) in enumerate(zip(self.chips, self._cw)):
                 c = QRectF(x, y, w, self._chh)
                 glass.button(p, c, lab, cfont, pane, primary=i == 0)
@@ -819,7 +917,7 @@ class Callout(QWidget):
                 x += w + 10
             y += self._chh + 8
         if self.hint:
-            p.setFont(_font(TEXT_PT - 4))
+            p.setFont(_font(TEXT_PT - 4, self._k))
             p.setPen(pane.soft(0.78))
             p.drawText(QRectF(box.left() + 24, y - 2, box.width() - 48, self._hh - 2), Qt.AlignmentFlag.AlignVCenter, self.hint)
         p.end()
@@ -840,10 +938,24 @@ class Callout(QWidget):
             self.dismiss()                 # read it: a click puts it away
 
 
+class _Edit(QLineEdit):
+    """Knows whether there are letters in it that have not become words yet."""
+    writing = ""
+
+    def inputMethodEvent(self, e) -> None:
+        super().inputMethodEvent(e)
+        self.writing = e.preeditString()
+
+    def mousePressEvent(self, e) -> None:
+        super().mousePressEvent(e)
+        self.clicked()
+
+
 class InputBar(QWidget):
     """Typed requests. Unlike the panel this window takes keyboard focus while it is open."""
     submitted = Signal(str)
     closed = Signal()
+    clicked = Signal()                  # they have clicked into it
     W, H = 460, 50
     M = 30                              # room around the glass for its shadow
 
@@ -855,11 +967,12 @@ class InputBar(QWidget):
         self.pane.set(Blob(self.M, self.M, self.W, self.H))
         self._dark: bool | None = None
         self._scale = 0.0
-        self.edit = QLineEdit(self)
+        self.edit = _Edit(self)
         self.edit.setGeometry(self.M + 22, self.M + 6, self.W - 44, self.H - 12)
         self.edit.setPlaceholderText("打字告诉它，回车发送")
         self.edit.setFrame(False)
         self.edit.returnPressed.connect(self._send)
+        self.edit.clicked = self.clicked.emit
         self._ink()
         glass.hide_from_captures(self)
         self._timer = QTimer(self)
@@ -885,14 +998,35 @@ class InputBar(QWidget):
         if text:
             self.submitted.emit(text)
 
+    def takes_return(self) -> bool:
+        """While a question is open Return comes as a shortcut, and not to this window. With words in it they are sent, whatever they say."""
+        if self.isVisible() and self.edit.writing:           # (that it has ended, the input method says itself; until then this is no yes)
+            QGuiApplication.inputMethod().commit()
+            if self.edit.writing:                  # Windows knows only how to give it up, and leaves the letters there
+                QGuiApplication.inputMethod().reset()
+            return True
+        if self.isVisible() and self.edit.text().strip():
+            self._send()
+            return True
+        return False
+
+    def go_under(self, panel: Panel) -> None:
+        x, y = panel.x() + (panel.W - self.W) / 2, panel.y() + panel.ORB_Y + panel.ORB_R + 42
+        at = QGuiApplication.screenAt(QPoint(int(panel.x() + panel.W / 2), int(panel.y() + panel.ORB_Y))) or panel.screen()
+        if at:                                     # the panel can be pushed over the edge until only the orb is left; what is typed has to be readable
+            r = at.availableGeometry()
+            x = max(r.left() + 8, min(x, r.right() - self.W - 8))
+            y = max(r.top() + 8, min(y, r.bottom() - self.H - 8))
+        self.move(int(x - self.M), int(y - self.M))
+
     def open_under(self, panel: Panel) -> None:
-        self.move(int(panel.x() + (panel.W - self.W) / 2 - self.M), int(panel.y() + panel.ORB_Y + panel.ORB_R + 42 - self.M))
+        self.go_under(panel)
         self.show()
         self.raise_()
         self.activateWindow()
         self.edit.setFocus()
         self._tick()
-        self._timer.start(66)
+        self._timer.start(200)
 
     def hideEvent(self, e) -> None:
         self._timer.stop()

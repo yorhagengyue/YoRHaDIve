@@ -42,13 +42,15 @@ CTX = 64
 START_PROB, END_PROB = 0.5, 0.35
 PREROLL_FRAMES = 10            # ~320 ms kept from before speech was detected
 MIN_VOICED = 3                 # frames of clear voice (~100 ms) that make a word; a click or a bump has fewer
+AGAIN_S = 0.6                  # a sound no longer than this is first read with silence around it, in case it is an order (0: never)
+SCRAP_FRAMES = 2               # one this short is read too, and counts only if it is a word that acts at once (MIN_VOICED: none is)
 GRAY_FRAMES = 5                # how long a fading voice between the two thresholds still counts as voice
 SOFT_CAP_S, MAX_UTTER_S = 20.0, 28.0
 PARTIAL_EVERY_S = 0.7
 MAX_NAMES = 40                 # names from the screen given to the recogniser as hotwords, first ones first
 # Orders that are said every day and that a recogniser without them hears as other words (在家一行, 从命名, 中搞)
 COMMANDS = ("再加一行", "加一行", "重命名", "终稿", "初稿", "撤销", "撤回", "保存", "提交", "新建", "刚才建的", "先别发", "文件夹", "浏览器", "删掉", "加粗")
-if MAC:                        # (measured there with nine voices: 停 by itself was heard as Ting one time in three, and never with this)
+if MAC:                        # (measured there under nine names of `say`, which are one voice, Tingting: 停 by itself was heard as Ting one time in three)
     COMMANDS = ("停一下", "先停一下", *COMMANDS)
 # What folders and files are usually called. By ear 旅行 cannot be told from 履行. (Measured: sentences that do mean the other
 # word, 公司没有履行合同里的义务, come out as before)
@@ -228,6 +230,20 @@ if MAC:                        # (there 停一下 was heard as this every time; 
     _ALONE["听一下"] = "停一下"
 
 
+def padded(audio: np.ndarray) -> np.ndarray:
+    """With silence around it. The pause is noticed a tenth of a second after the voice, and a word that is cut off so close
+    behind is misheard when it is the only one: 停 as Team, Thing, Theme."""
+    return np.concatenate([np.zeros(SR // 5, "float32"), audio, np.zeros(SR * 3 // 10, "float32")])
+
+
+# Of the words that act at once, the ones a second reading may bring. Not 算了 and 等等: 嗯 comes out as those.
+_ORDER = re.compile(r"(?:停(?:下来?|一下|止|手|停)*|暂停(?:一下)?|等一下|别动|住手|stop)了?", re.I)
+
+
+def ordered(text: str, voice_s: float) -> bool:
+    return _ORDER.fullmatch(tidy(text, voice_s).strip(" 。，,.!！")) is not None
+
+
 def tidy(text: str, voice_s: float) -> str:
     """Undo what a recogniser is known to do to words it heard well enough."""
     text = _NAME_IS.sub(lambda m: m[1] + _SURNAMES.get(m[2], m[2]), text)
@@ -253,6 +269,7 @@ class Job:
     audio: np.ndarray
     pause: int = 0                                 # which silence it was taken in; 0 while the voice goes on
     at: float = 0.0                                # when it was asked for, on the audio clock
+    voice_s: float = inf                           # how much voice there is in it
     final: dict | None = None                      # set when the sentence was cut here: the event to send with the text
 
 
@@ -274,6 +291,12 @@ class Offline:
             # always comes from the whole of it.
             tail, lp, ns = self.transcribe(job.audio[self.upto:])
             return self.text + tail, lp, ns
+        scrap = job.voice_s < MIN_VOICED * FRAME / SR
+        if job.pause and (scrap or job.voice_s <= AGAIN_S):
+            # An order is taken from this reading and nothing else is, so it comes first: whoever says stop waits for one only.
+            got = self.transcribe(padded(job.audio))
+            if scrap or ordered(got[0], job.voice_s):
+                return got
         got = self.transcribe(job.audio)
         if job.pause and got[0]:
             self.text, self.upto = got[0].rstrip("。.") + "，", len(job.audio)
@@ -370,12 +393,12 @@ class Ears:
         self.t = t
         dur = len(self.buf) * FRAME / SR
         # A stop word is short: look at a short sound sooner.
-        if self.quiet >= (3 if self.voiced <= 25 else 5) and self.voiced >= MIN_VOICED and self.read_at != self.pause:
+        if self.quiet >= (3 if self.voiced <= 25 else 5) and self.voiced >= min(MIN_VOICED, SCRAP_FRAMES) and self.read_at != self.pause:
             self.read_at = self.pause
             self._ask(pause=True)
         elif self.quiet == 0 and not self.waiting and t - self.asked > self.every_s:
             self._ask()
-        if self.quiet >= 5 and self.voiced < MIN_VOICED:
+        if self.quiet >= 5 and self.voiced < MIN_VOICED and not (self.waiting and self.read_at == self.pause and self.quiet < 30):
             self._drop("too_short")
         elif dur >= MAX_UTTER_S:
             self._cut(t)
@@ -395,7 +418,7 @@ class Ears:
 
     def _ask(self, pause: bool = False) -> None:
         self.waiting, self.asked = True, self.t
-        self.ask(Job(self.utt, np.concatenate(self.buf), self.pause if pause else 0, self.t))
+        self.ask(Job(self.utt, np.concatenate(self.buf), self.pause if pause else 0, self.t, self.voiced * FRAME / SR))
 
     # ------------------------------------------------------------------ words
     def read(self, job: Job, text: str, lp=None, ns=None, ms: int = 0, p_done: float | None = None) -> None:
@@ -409,6 +432,10 @@ class Ears:
         self.waiting = False
         text = tidy(text, self.voiced * FRAME / SR)
         fresh = job.pause == self.pause and self.quiet > 0
+        if job.voice_s < MIN_VOICED * FRAME / SR and not ordered(text, job.voice_s):    # a click, as was to be expected
+            if fresh:
+                self._drop("too_short")
+            return
         if text != self.same[0]:
             self.same = (text, job.at)
         acts = ending(text) == "now"
@@ -528,10 +555,9 @@ def main() -> int:
             word, _, rest = line.strip().partition(" ")
             word = word.lower()
             try:
-                if word == "mute":
-                    muted.set()
-                elif word == "unmute":
-                    muted.clear()
+                if word in ("mute", "unmute"):
+                    muted.set() if word == "mute" else muted.clear()
+                    inbox.put(("ears",))
                 elif word == "silence":
                     ears.silence_ms = max(64, int(rest))
                 elif word == "names":              # what the person has on the screen: never logged
@@ -584,11 +610,23 @@ def main() -> int:
             out({"type": "error", "text": f"microphone unavailable: {e}"})
             return 2
 
+    inbox.put(("ears",))
     out({"type": "ready"})
     last_level = 0.0
     while (item := inbox.get()) is not None:
         if item[0] == "read":
             ears.read(*item[1:])
+            continue
+        if item[0] == "ears":                      # muted: the microphone is let go of, and Windows shows that nobody listens
+            if muted.is_set():
+                if ears.speaking:
+                    vad.reset()
+                ears.mute()
+            if stream is not None and stream.active == muted.is_set():
+                try:
+                    stream.stop() if muted.is_set() else stream.start()
+                except Exception as e:  # noqa: BLE001 - it has been unplugged meanwhile
+                    out({"type": "error", "text": f"microphone unavailable: {e}"})
             continue
         _, captured, f = item
         if len(f) != FRAME:

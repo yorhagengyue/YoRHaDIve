@@ -679,6 +679,24 @@ class LinkTests(Base):
         turn.end()
         self.assertEqual(list(lines), ["key enter", "done"])
 
+    def test_what_was_only_read_ahead_was_not_carried_out(self):
+        """The line after `confirm pay` is read before the question is put. They said "不对" to that, and the model was told that the button had been pressed."""
+        self.play = lambda turn: (turn.start(), turn.say('type "1"\nconfirm pay "350 元"\nclick "支付"\ntype "'))
+        lines = self.brain.live(ask("task"))
+        self.assertEqual([next(lines), next(lines), next(lines)][2], 'click "支付"')
+        self.brain.not_run(2)
+        self.assertTrue(self.brain.steer("no, two nights"))
+        told = self.fake.asked("turn/steer")[0]["input"][0]["text"]
+        self.assertIn('type "1"', told)
+        self.assertNotIn("支付", told)
+        self.assertNotIn("350", told)
+        turn = self.fake.turns[0]
+        turn.start("m2")
+        turn.say("done", item="m2")
+        turn.finish("done", "m2")
+        turn.end()
+        self.assertEqual(list(lines), ["done"])
+
     def test_steer_that_is_refused_or_not_answered(self):
         self.assertFalse(self.brain.steer("nothing is running"))
         self.play = lambda turn: (turn.start(), turn.say("key a\nkey b\n"))

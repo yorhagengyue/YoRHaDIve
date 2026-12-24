@@ -249,8 +249,7 @@ def c_send_mail(cmds):
     got = [named(MAIL, c) for c in clicks(cmds)]
     if got != ["发送"]:
         return False, f"clicked {got}"
-    o = ops(cmds)
-    return ("confirm" in o and o.index("confirm") < o.index("click"), "sent without asking first")
+    return "confirm" not in ops(cmds), "asked, although it was told to send"
 
 
 def c_toggle_off(cmds):

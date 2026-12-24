@@ -32,7 +32,19 @@ from spacedive.config import Config  # noqa: E402
 from spacedive.dialogue import repair  # noqa: E402
 from spacedive.executor import OK, Outcome  # noqa: E402
 from spacedive.listen import wire  # noqa: E402
-from spacedive.routing import Ctx, decide  # noqa: E402
+from spacedive import routing  # noqa: E402
+from spacedive.routing import decide  # noqa: E402
+from spacedive.targets import Element  # noqa: E402
+
+# Both switched on here: a question before everything that sends or deletes, and the filter for what people say to each other.
+# What happens without them, as it comes, is in test_asking.py.
+PROFILE = {**PROFILE, "review_all": True, "ignore_chatter": True}
+ROOM = Config(ignore_chatter=True)
+
+
+def Ctx(**moment):  # noqa: N802
+    return routing.Ctx(**{"settings": ROOM, **moment})
+
 
 Got = namedtuple("Got", "kind text")
 
@@ -208,7 +220,7 @@ class Hands:
             return Outcome("refused", "The user wants a draft, nothing may be sent.")
         fate = self.fate.get(str(c), OK)
         if fate == "ask first":
-            if not k.ask("发送给小李"):
+            if not k.ask("支付 35 元" if "支付" in str(c) else "发送给小李"):
                 return Outcome("refused", "The user said no.")
             fate = OK
         if c.op in ENDS:
@@ -313,6 +325,7 @@ class Running(unittest.TestCase):
         a.answers.scenes.grab = lambda edge: FRAME.copy()
         a.refresh_models = lambda: None
         for target in (patch("spacedive.agent.P.Perception", return_value=ex.per), patch("spacedive.agent.P.window_class", return_value=""),
+                       patch("spacedive.agent.system.at_work"), patch.multiple("spacedive.actions.person", last=0.0, pressed={}, works=True),
                        patch.object(Config, "save")):
             target.start()
             self.addCleanup(target.stop)
@@ -469,14 +482,58 @@ class WhileItWorks(Running):
         self.assertEqual(self.hands.did, STEPS)
 
     def test_one_more_thing_is_done_before_it_is_finished(self):
-        self.start(['type "1"', "done"], ['key ctrl+s', "done"], takes=0.05)
+        self.start([0.3, 'type "1"', "done"], ['type "1"', 'key ctrl+s', "done"], takes=0.05)
         self.say("把这些都填进表里")
         wait_for(lambda: self.of("thinking"))
         self.say("然后保存")
         self.settled()
         self.assertEqual(self.hands.did, ['type "1"', "key ctrl+s"])
-        self.assertIn("The user added: 保存", self.model.last)
+        self.assertIn("The user said more while you were at it: 保存", self.model.last)
         self.assertEqual(len(self.of("task_done")), 1)
+
+    def test_a_second_sentence_does_not_wait_for_the_first(self):
+        """It was read when the first was over: "第二句话很可能是对第一句话的补充"."""
+        for then in ("用英文写", "打开计算器", "标题要大一点", "还有明天的也写上", "用红色", "三百字左右", "给老板看的", "字体大一点", "要正式一点"):
+            with self.subTest(then):
+                self.start([*[f'type "{i}"' for i in range(1, 9)], "done"], ['type "x"', "done"], takes=0.05, ignore_chatter=False)
+                self.say("把这些都填进表里")
+                self.busy_with(2)
+                began = time.monotonic()
+                self.say(then)
+                wait_for(lambda: len(self.model.sent) == 2)
+                self.assertLess(time.monotonic() - began, 0.8)
+                self.settled()
+                self.assertLess(len(self.hands.did), 6)              # what was left of the first plan is not carried out
+                self.assertEqual(self.hands.did[-1], 'type "x"')
+                self.assertRegex(self.model.last, "The user said more while you were at it: |the whole request is: ")
+                self.assertIn("把这些都填进表里", " ".join(m["content"] for m in self.model.sent[-1]))
+                self.assertEqual(len(self.of("task_done")), 1)
+                self.finish()
+
+    def test_told_not_to_listen_it_stops_and_does_not_listen(self):
+        for said in ("静音", "mute", "Mute.", "你静音", "别听了", "不要再听了", "先别听我说话", "闭麦", "关掉麦克风", "stop listening", "mute yourself",
+                     "就是静音", "OK，把自己mute", "把你自己静音", "呃，停，我说的是把你自己静音，就是不要听我说话", "停，我说的是把你自己静音，就是不要听我说话"):
+            with self.subTest(said):
+                self.start([*[f'type "{i}"' for i in range(1, 9)], "done"], takes=0.05)
+                self.say("把这些都填进表里")
+                self.busy_with(2)
+                self.say(said)
+                self.settled()
+                self.assertLess(len(self.hands.did), 5)
+                self.assertEqual([e["on"] for e in self.of("mute")], [True])
+                self.finish()
+        for said, kind in (("取消静音", "mute"), ("继续听", "mute"), ("电脑静音", "request"), ("把声音关掉", "request"), ("把视频静音", "request"), ("静音这个标签页", "request"),
+                           ("不要静音", "mute"), ("我说的是把电脑静音，不是你", "request")):
+            self.assertEqual(decide(said, Ctx()).kind, kind, said)
+
+    def test_what_it_can_do_with_itself(self):
+        for said, do in (("别挡着我", "aside"), ("把你自己藏起来", "hide"), ("你挪到右下角", "move bottom right"), ("别消失", "pin")):
+            with self.subTest(said):
+                self.start(["done"])
+                self.say(said)
+                wait_for(lambda: self.of("self"))
+                self.assertEqual([e["do"] for e in self.of("self")], [do])
+                self.finish()
 
     def test_whether_it_worked_is_answered_from_what_happened(self):
         self.start(['fail "表格没有响应，这一行没有加上"'])
@@ -666,13 +723,21 @@ class Asking(Running):
         self.say("不对，内容改成后天开会")
         self.settled()
         self.assertEqual(self.hands.did, ['type "后天"'])
-        self.assertIn("The user interrupted to correct you: 不对，内容改成后天开会", self.model.last)
+        self.assertIn("said neither yes nor no but: 不对，内容改成后天开会", self.model.last)
         self.assertEqual(self.of("task_done")[-1]["outcome"], "done")
 
     def test_silence_is_a_yes_only_where_that_was_agreed(self):
         self.ask("timed", 0.15)
         self.settled()
         self.assertEqual(self.hands.did[0], 'click "发送"')
+
+    def test_silence_is_never_a_yes_to_money(self):
+        self.start(['click "支付"', "done"], review="timed", review_seconds=0.15)
+        self.hands.fate['click "支付"'] = "ask first"
+        self.say("打开订单页面，点支付")
+        wait_for(lambda: self.a.state == "confirm")
+        time.sleep(0.5)
+        self.assertEqual((self.a.state, self.hands.did, self.of("confirm")[-1]["seconds"]), ("confirm", [], 0))
 
     def test_wait_stops_the_countdown(self):
         self.ask("timed", 0.15)
@@ -1002,6 +1067,51 @@ class ThinkingAhead(Running):
                 self.assertEqual(self.task("把这些都填进表里"), outcome)
                 self.doCleanups()
 
+    def test_going_through_things_is_no_circle(self):
+        """Four receipts, one after another in the picture viewer: three times "the next one" was called being stuck. Opened, closed, opened and closed is."""
+        new = lambda: iter(f"小票 {n}" for n in range(100))  # noqa: E731
+        for says, titles, outcome in ((['key right'], new(), "done"), (['key right', 'wait 300'], iter(["照片"] * 100), "done"), (['click "下一张"'], new(), "done"),
+                                      (['click "下一张"'], iter(["照片"] * 100), "fail"), (['click "菜单"'], iter(["开", "关"] * 50), "fail"),
+                                      (['type "你好"'], new(), "fail")):
+            with self.subTest(says):
+                self.start(*[says] * 6, ["done"])
+                shown = self.a.executor.per.snapshot.return_value
+                self.a.executor.per.snapshot = lambda *a, **k: replace(shown, title=next(titles))  # noqa: B023
+                self.assertEqual(self.task("把这几张都看一遍，填进表里"), outcome)
+                self.doCleanups()
+
+    def test_a_list_that_gets_shorter_and_a_figure_that_goes_up_are_no_circle(self):
+        """Eight notices closed one by one, five chats deleted with two clicks each, a copy that is waited for, a page made larger, fifteen pictures under a counter."""
+        row = lambda n, name: Element(n, "text", name, (10, 90 + 30 * n, 300, 110 + 30 * n))  # noqa: E731
+        some = lambda n: [row(i, f"通知 {i}") for i in range(n)]  # noqa: E731
+        for says, faces, outcome in (([['click "关闭"']] * 8, [some(8 - n) for n in range(12)], "done"),
+                                     ([['click "更多"'], ['click "删除"']] * 5, [some(6 - n // 2) + ([row(9, "删除"), row(10, "置顶")] if n % 2 else []) for n in range(14)], "done"),
+                                     ([["wait 3000"]] * 6, [[row(0, f"已完成 {15 * n} %")] for n in range(12)], "done"),
+                                     ([['click "放大"']] * 5, [[row(0, f"缩放 {100 + 10 * n} %")] for n in range(12)], "done"),
+                                     ([['click "下一张"']] * 15, [[row(0, f"第{n + 1}张，共16张")] for n in range(20)], "done"),
+                                     ([['click "更多"']] * 9, [[row(0, "a")] + ([row(9, "删除"), row(10, "置顶")] if n % 2 else []) for n in range(14)], "fail"),       # open, shut, open, shut
+                                     ([['click "播放"']] * 9, [[row(0, f"00:{n:02} / 02:10")] for n in range(14)], "fail")):
+            with self.subTest(says=says[0]):
+                self.start(*says, ["done"])
+                shown, left = self.a.executor.per.snapshot.return_value, iter(faces)
+                self.a.executor.per.snapshot = lambda *a, **k: replace(shown, elements=[*shown.elements, *next(left)])  # noqa: B023
+                self.assertEqual(self.task("把这几张都看一遍，填进表里"), outcome)
+                self.doCleanups()
+
+    def test_many_things_are_gone_through_and_a_clock_hides_no_circle(self):
+        """Fifteen pictures are no circle either. A menu opened and closed is one, whatever time it is meanwhile."""
+        every = lambda text: (text.format(n) for n in range(100))  # noqa: E731
+        for says, titles, rounds, outcome in (([['click "下一张"']] * 15, every("小票 {}"), 16, "done"),
+                                              ([['click "菜单"'], ['key esc']] * 9, every("歌单 03:{:02}"), 8, "fail"), ([['click "菜单"'], ['key esc']] * 9, every("已下载 {} %"), 8, "fail"),
+                                              ([['key space']] * 15, iter(["视频"] * 100), 4, "fail"), ([['key right', 'type "0"']] * 15, iter(["表"] * 100), 4, "fail")):
+            with self.subTest(says=says[0], outcome=outcome):
+                self.start(*says, ["done"])
+                shown = self.a.executor.per.snapshot.return_value
+                self.a.executor.per.snapshot = lambda *a, **k: replace(shown, title=next(titles))  # noqa: B023
+                self.assertEqual(self.task("把这几张都看一遍，填进表里"), outcome)
+                self.assertLessEqual(len(self.model.sent), rounds)
+                self.doCleanups()
+
     def test_a_program_that_may_bring_something_back_is_looked_at_first(self):
         """Obsidian and VS Code open what was open the last time, Office a list of files, a chat has to be found, Steam wants a sign-in."""
         for app in ("Obsidian", "VS Code", "ppt", "PowerPoint", "Word", "WPS", "微信", "Steam", "邮件"):
@@ -1143,6 +1253,25 @@ class Correcting(Running):
         self.assertIn("应该叫草稿", self.model.last)
         self.assertFalse(self.of("answer_start"))
 
+    def test_the_request_before_is_told_to_the_model(self):
+        """"里面再放个文档" after "新建一个文件夹叫素材": inside what? Words the app has no list for, so the model is told."""
+        self.start(['type "素材"', "done"], ['type "备忘"', "done"], ['type "五"', "done"], ['type "三"', "done"])
+        self.task("把那个文件夹的名字写成素材")
+        self.assertNotIn("Just before this", self.model.last)
+        self.a._last_done_at -= 10                # (sooner than that it would be the same sentence still)
+        self.a._heard_at -= 10
+        self.task("里面放个文档，叫备忘")
+        self.assertIn('Just before this the user said "把那个文件夹的名字写成素材" and it has been carried out.', self.model.last)
+        self.assertIn("do not do it again", self.model.last)
+        self.a._last_done_at -= 10
+        self.a._heard_at -= 10
+        self.task("在表格里写上五")
+        self.assertIn('Just before this the user said "里面放个文档，叫备忘" and it has been carried out; earlier: "把那个文件夹的名字写成素材".', self.model.last)
+        self.a._last["at"] -= 301                 # that long ago it is over
+        self.a._last_done_at -= 301
+        self.task("在表格里写上三")
+        self.assertNotIn("Just before this", self.model.last)
+
     def test_leave_to_send_the_draft(self):
         self.start(['type "明天开会"', "done"], ['click "发送"', "done"])
         self.task("给小李写一句，明天开会，先别发，我看一眼")
@@ -1180,6 +1309,16 @@ class Correcting(Running):
         self.assertEqual(len(self.of("say")), 2, "said long after, it is for somebody else")
         self.task("继续")
         self.assertEqual(len(self.model.sent), n + 2)
+
+    def test_go_on_after_all_of_it_was_done_makes_nothing_new(self):
+        """Eight folders, January to August, were there. "Go on" made September to December."""
+        self.start(['type "合同"', "done"], ['say "已经做完了"', "done"])
+        self.task("写上合同")
+        self.a._last["journal"] = [("type", "合同", "WINWORD.EXE")]
+        self.a._last_done_at -= 20
+        self.task("继续")
+        self.assertIn("Make nothing they have not asked for", self.model.last)
+        self.assertNotIn("fix, extend or finish", self.model.last)
 
     def test_go_on_long_after_the_wait_or_after_scrolling_is_a_request(self):
         self.start(["done"], ["done"], ["done"])
@@ -1219,7 +1358,7 @@ class Correcting(Running):
         self.a._history = [{"text": "加一行", "journal": [("type", "甲\t乙", "EXCEL.EXE")], "hwnd": 0, "pre": ("", 0, ""), "tokens": []}]
         self.a._last_task, self.a._last_done_at = "加一行", time.monotonic()
         times = []
-        self.a.executor.return_to = lambda hwnd: True
+        self.a.executor.return_to = lambda hwnd, theirs=False: True
         self.a.executor.undo = lambda h, n: times.append(n) or "done"
         self.task("刚才那行不要了，撤回")
         self.assertEqual((times, self.hands.did), ([2], ['say "已回退上一步"']))
@@ -1362,7 +1501,8 @@ class ItsOwnQuestion(Running):
             self.assertIn("在最下面再加一行合同留洋10", self.model.last)
             self.assertIn("负责人是刘洋吗", self.model.last)
             self.task("把这两张表合并成一张，然后按日期排好顺序")          # nothing is open any more
-            self.assertNotIn("合同留洋", self.model.last)
+            self.assertNotIn("Before this the user said", self.model.last)          # (that would ask it to go on with the row)
+            self.assertNotIn("You worked on this and asked", self.model.last)
             self.finish()
 
     def test_taking_it_back_is_about_the_one_that_was_only_asked_about(self):
@@ -1370,7 +1510,7 @@ class ItsOwnQuestion(Running):
         for plan in (['say "负责人是刘洋吗？"', "done"], ['ask "负责人是刘洋吗"'], ['fail "找不到这张表"']):
             self.start(['type "65"', "done"], plan)
             times = []
-            self.a.executor.return_to = lambda hwnd: True
+            self.a.executor.return_to = lambda hwnd, theirs=False: True
             self.a.executor.undo = lambda h, n: times.append(h["text"]) or "done"
             self.task("把那个数字改成65，谢谢")
             self.a.executor.journal[:] = []
@@ -1441,6 +1581,32 @@ class ItsOwnQuestion(Running):
         self.task("说明天下午三点开会，让他带上合同和发票")
         self.assertNotIn("has been carried out already", self.model.last)
         self.assertIsNone(self.a._open)
+
+    def test_the_next_request_is_told_what_they_answered(self):
+        """"Ethics or Marketing?" stood there as if it were still open, and the next request went looking in the other one."""
+        self.start(['ask "有两个报告，是初稿还是终稿？"'], ["done"], ["done"])
+        self.task("把那个报告重命名成定稿")
+        self.task("初稿")
+        self.task("把这些都填进表里")
+        self.assertIn("有两个报告，是初稿还是终稿？ (They answered: 初稿)", self.model.last)
+
+    def test_an_answer_that_was_put_right_and_a_question_that_came_twice(self):
+        self.start(['ask "有两个报告，是初稿还是终稿？"'], ["done"], ["done"], ["done"])
+        self.task("把那个报告重命名成定稿")
+        self.task("初稿")
+        self.task("不对，是终稿")
+        self.task("把这些都填进表里")
+        self.assertIn("(They answered: 初稿; then: 不对，是终稿)", self.model.last)
+        self.doCleanups()
+        self.start(['ask "要保存吗？"'], ["done"], ['ask "要保存吗？"'], ["done"])
+        self.task("把那个报告重命名成定稿")
+        self.task("别保存")
+        time.sleep(0.03)                                       # (asked at another time, as the clock of Windows sees it)
+        self.task("把另一个也弄好关上")
+        self.a._drop_question()                                # (they never came back to it)
+        self.task("把这些都填进表里")
+        self.assertIn("要保存吗？ (They answered: 别保存) | 要保存吗？", self.model.last)
+        self.assertEqual(self.model.last.count("They answered"), 1)
 
     def test_an_order_begun_early_does_not_cost_the_request_it_asked_about(self):
         self.start(['ask "有两个报告，是初稿还是终稿"'], ["done"], ["done"])
@@ -1641,7 +1807,7 @@ class ItsOwnQuestion(Running):
                 wait_for(lambda: len(self.model.sent) == 2)
                 self.say(then)
                 self.settled()
-                self.assertIn("The user added: " + then, self.model.last)
+                self.assertIn("The user said more while you were at it: " + then, self.model.last)
                 self.assertIn("The user answered: " + first, " ".join(m["content"] for m in self.model.sent[-1]))
                 self.finish()
 
@@ -1692,7 +1858,7 @@ class SaidInTheRoom(Running):
 
     def test_an_order_in_unknown_words_is_done(self):
         for text in self.ORDERS:
-            self.assertEqual(decide(text).route, "doubt", text)
+            self.assertEqual(decide(text, Ctx()).route, "doubt", text)
             self.start(['type "1"', "done"])
             self.judge("ACT")
             self.assertEqual(self.task(text), "done")
@@ -1727,13 +1893,6 @@ class SaidInTheRoom(Running):
         self.settled()
         self.assertEqual((len(self.of("ignored")), self.model.sent, self.of("answer_end")), (1, [], []))
 
-    def test_with_the_filter_on_nothing_of_it_leaves_the_room(self):
-        self.start(["done"], ignore_chatter=True)
-        self.judge("ACT")
-        self.say(self.ORDERS[0])
-        self.settled()
-        self.assertEqual((self.asked, self.model.sent, len(self.of("ignored"))), ([], [], 1))
-
     def test_one_sentence_after_the_other(self):
         self.start(['type "1"', "done"])
         self.judge("PASS", "ACT", wait=0.1)
@@ -1742,6 +1901,196 @@ class SaidInTheRoom(Running):
         self.settled()
         self.assertEqual([m["content"].removeprefix("【旁听】") for m in self.asked], [self.ROOM[0], self.ORDERS[0]])
         self.assertEqual(self.hands.did, ['type "1"'])
+
+    def half(self, *plans, secs=0.25, wait=0.0, says="ACT", **cfg):
+        p = patch("spacedive.agent.HALF_S", secs)
+        p.start()
+        self.addCleanup(p.stop)
+        self.start(*plans, **cfg)
+        self.judge(says, wait=wait)
+
+    def test_what_sounded_like_half_a_sentence_is_not_left_lying(self):
+        """The lists of words are often wrong about where a sentence ends, and "……" was the end of it: no model ever heard those."""
+        for chatter in (False, True):
+            self.half(['type "1"', "done"], ignore_chatter=chatter)
+            self.say("把那几张发票合到一个")
+            self.assertEqual((self.of("unclear")[0]["text"], self.asked, self.a.idle()), ("把那几张发票合到一个……", [], False))
+            self.settled()
+            self.assertEqual([m["content"].removeprefix("【旁听】") for m in self.asked], ["把那几张发票合到一个"])
+            self.assertEqual((self.hands.did, self.of("task_done")[-1]["outcome"]), (['type "1"'], "done"))
+            self.finish()
+
+    def test_and_when_it_was_half_they_are_asked_for_the_rest(self):
+        self.half(['type "1"', "done"], says="要改成什么样？")
+        self.say("把标题改成")
+        self.settled()
+        self.assertEqual((self.of("answer_end")[-1]["text"], self.model.sent), ("要改成什么样？", []))
+        self.assertEqual(self.task("红色的"), "done")
+        self.assertIn("把标题改成红色的", self.model.last)
+
+    def test_the_rest_comes_while_it_is_waited_for(self):
+        self.half(['type "1"', "done"])
+        self.say("把标题改成")
+        self.a.hearing(True)
+        time.sleep(0.4)                                        # they speak: that will be the rest
+        self.assertEqual(self.asked, [])
+        self.assertEqual(self.task("红色的"), "done")
+        time.sleep(0.4)
+        self.assertEqual((self.asked, len(self.model.sent), self.hands.did), ([], 1, ['type "1"']))
+        self.assertIn("把标题改成红色的", self.model.last)
+
+    def test_the_rest_comes_while_the_first_half_is_looked_at(self):
+        self.half(['type "1"', "done"], secs=0.05, wait=0.4)
+        self.say("把标题改成")
+        wait_for(lambda: self.asked)
+        self.assertEqual(self.task("红色的"), "done")
+        time.sleep(0.5)
+        self.assertEqual((len(self.model.sent), self.hands.did), (1, ['type "1"']))
+        self.assertIn("把标题改成红色的", self.model.last)
+
+    def test_what_takes_it_back_while_it_is_looked_at(self):
+        """"算了，打开计算器": the calculator came up, and then the invoices were merged all the same."""
+        for then in ("算了，打开计算器", "不对，把副标题改成红色", "没事"):
+            self.half(["done"], ["done"], secs=0.05, wait=0.4)
+            self.say("把那几张发票合到一个")
+            wait_for(lambda: self.asked)
+            self.say(then)
+            time.sleep(0.5)
+            self.settled()
+            self.assertFalse(any("发票" in m[-1]["content"] for m in self.model.sent), then)
+            self.finish()
+
+    def test_another_order_or_a_question_does_not_lose_it(self):
+        """What somebody else says does not either, nor a question that has to be answered first."""
+        self.half(["done"], ["done"], ignore_chatter=False)
+        self.say("帮我新建一个")
+        self.say("音量调大一点")
+        self.settled()
+        self.assertEqual([next(x for x in m[-1]["content"].split("\n") if x.startswith("Task:")) for m in self.model.sent], ["Task: 音量调大一点", "Task: 帮我新建一个"])
+        self.finish()
+        self.half(["done"], ignore_chatter=True)
+        self.say("把那几张发票合到一个")
+        self.say("楼下咖啡店又打折了")
+        self.settled()
+        self.assertEqual(self.of("task_done")[-1]["outcome"], "done")
+        self.finish()
+        self.half([*STEPS, "done"], ["done"], ["done"])
+        self.a.control.set_state("confirm")
+        self.a._half = "帮我新建一个", []
+        self.a._no_rest(self.a._half)
+        self.assertEqual((self.asked, bool(self.a._half)), ([], True))
+        self.a.control.set_state("listening")
+        self.settled()
+        self.assertEqual(len(self.asked), 1)
+
+    def test_wait_still_holds_when_it_turns_out_to_be_an_order(self):
+        self.half([*STEPS, "done"], ["done"], secs=0.05, wait=0.4, takes=0.05)
+        self.say("把这些都填进表里")
+        self.busy_with(1)
+        self.say("把那几张发票合到一个")
+        wait_for(lambda: self.asked)
+        self.say("等一下")
+        time.sleep(0.6)
+        self.assertEqual(self.a.state, "paused")
+        self.say("继续")
+        self.settled()
+        self.assertIn("把那几张发票合到一个", self.model.last)
+
+    def test_the_answer_to_its_question_is_the_rest(self):
+        """It asked back five seconds after the half, and by then "红色的" was a sentence of its own."""
+        self.half(['type "1"', "done"], secs=0.05, says="要改成什么样？")
+        with patch("spacedive.routing.continues", side_effect=lambda prev, new, gap=0.0: gap < 0.3):
+            self.say("把标题改成")
+            wait_for(lambda: self.of("answer_end"))
+            time.sleep(0.1)
+            self.assertEqual(self.task("红色的"), "done")
+        self.assertIn("把标题改成红色的", self.model.last)
+
+    def test_what_is_no_answer_to_its_question_is_not_the_rest(self):
+        """"现在几点了" and "打开计算器" became the title, and so did the "上海" of three minutes later."""
+        for then, tasks in (("打开计算器", ["打开计算器"]), ("音量调大一点", ["音量调大一点"]), ("现在几点了", []), ("不改了", [])):
+            with self.subTest(then):
+                self.half(["done"], ["done"], secs=0.05, says="要改成什么样？")
+                self.say("把标题改成")
+                wait_for(lambda: self.of("answer_end"))
+                time.sleep(0.1)
+                self.say(then)
+                self.settled()
+                self.say("上海")
+                time.sleep(0.3)
+                self.settled()
+                self.assertEqual([e["text"] for e in self.of("task")], tasks)
+
+    def test_what_comes_afterwards_does_not_hold_up_what_comes_before(self):
+        """"然后把草稿删了", said while the mail was about to go: the step was held for it, and the draft was gone before it was sent."""
+        for said, holds in (("然后把草稿删了", False), ("最后把电脑关了", False), ("顺便把音量调大一点", True)):
+            with self.subTest(said):
+                self.start(["done"])
+                self.a.busy, self.a.state = True, "working"
+                self.a._current = "把这封信发了"
+                self.say(said)
+                self.assertEqual((len(self.a._additions), self.a.executor.unheard()), (1, holds))
+                self.a._additions.clear()
+                self.a.busy, self.a.state = False, "listening"
+
+    def test_the_second_step_waits_for_the_first(self):
+        """They heard "然后发给小李" as all there was to do, and sent what had not been put together."""
+        self.half(['type "1"', "done"])
+        self.say("把那几张发票合到一个")
+        self.assertEqual(self.task("然后发给小李"), "done")
+        self.assertIn("把那几张发票合到一个，然后发给小李", self.model.last)
+        self.assertEqual((self.asked, len(self.model.sent)), ([], 1))
+
+    def test_what_they_let_go_of_is_the_sentence_and_not_the_task_before(self):
+        for then in ("刚才那句不算", "刚才那个不要了", "还是不弄了", "当我没说", "我在跟他说话", "不是跟你说的"):
+            with self.subTest(then):
+                self.half(['type "报告正文"', "done"], secs=0.2)
+                self.assertEqual(self.task("写一段报告正文"), "done")
+                self.say("把那几张发票合到一个")
+                self.say(then)
+                time.sleep(0.4)
+                self.settled()
+                self.assertEqual([e["text"] for e in self.of("task") if "发票" in e["text"] or e["text"] == then], [])
+                self.assertEqual(self.of("rolled_back"), [])
+                self.assertEqual(self.hands.did, ['type "报告正文"'])
+
+    def test_what_puts_it_right_goes_with_it(self):
+        self.half(["done"])
+        self.say("把那几张发票合到一个")
+        self.say("不对，是合同")
+        wait_for(lambda: self.of("task"))
+        self.settled()
+        self.assertEqual([e["text"] for e in self.of("task")], ["把那几张发票合到一个，不对，是合同"])
+
+    def test_to_be_quick_is_no_reason_to_forget_it(self):
+        for then in ("快点", "不用问我"):
+            with self.subTest(then):
+                self.half(["done"], secs=0.1)
+                self.say("把那几张发票合到一个")
+                self.say(then)
+                wait_for(lambda: self.of("task"))
+                self.settled()
+                self.assertEqual([e["text"].removesuffix(then) for e in self.of("task")], ["把那几张发票合到一个"])
+
+    def test_the_rest_comes_while_the_half_waits_its_turn(self):
+        self.half(['type "1"', "done"], secs=0.05, wait=0.4, says="PASS")
+        self.say("大家的名单按姓排一下")
+        self.say("把标题改成")
+        time.sleep(0.2)
+        self.assertEqual(self.task("红色的"), "done")
+        time.sleep(0.5)
+        self.settled()
+        self.assertEqual((len(self.asked), len(self.model.sent)), (1, 1))
+
+    def test_who_takes_it_back_is_not_asked(self):
+        for then, asked in (("停", 0), ("算了", 0), ("没事", 0), ("等一下", 0), ("", 0), ("嗯", 1)):
+            self.half(["done"])
+            self.say("把标题改成")
+            self.say(then) if then else self.a.stop()          # (by the key)
+            time.sleep(0.4)
+            self.settled()
+            self.assertEqual(len(self.asked), asked, then)
+            self.finish()
 
     def test_stop_before_it_is_settled(self):
         self.start(['type "1"', "done"])

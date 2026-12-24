@@ -16,19 +16,20 @@ from math import inf
 from typing import Callable
 
 from . import perception as P
-from . import ahead, limits, selfset
-from .rollback import changed, describe as journal_text, names_another, saved, undo_count, written
+from . import ahead, limits, pointing, programs, second, selfset
+from .rollback import JUST_UNDO, changed, describe as journal_text, lost, may_take_back, names_another, only_undid, saved, undo_count, written
 from .actions import Input, Launcher, parse_combo
 from .ahead import Ahead
-from .answers import Answers, guide_target, visual_action
+from .answers import Answers, guide_target, question_kind, visual_action
 from .brain import failed, system_prompt, unproved
 from .codex import CodexBrain, CodexError, CodexRuntime, model_name
 from .commands import CLICKS, Command, malformed, parse, whole_commands
-from .config import DATA, Config
+from .config import CAREFUL, DATA, Config
 from .dialogue import RESUME, ending, is_order, people_talk, repair, slip
+from .effects import drawn
 from .executor import OK, UNNAMED, Control, Executor, Outcome, shut, thin, unnamed
 from .fastpath import SIMPLE, FastPath, first_clause
-from .routing import ABOUT_IT, AS_SAID, WAITING_S, Ctx, Decision, decide, on_partial, only_looks, to_us, touches
+from .routing import ABOUT_IT, AFTERWARDS, AS_SAID, UNPLACED, WAITING_S, Ctx, Decision, decide, on_partial, drops, fills, not_to_you, only_looks, only_puts_right, takes_back, to_us, touches
 from .skills import Front, fix_name
 from . import system
 
@@ -41,8 +42,22 @@ _STARTS_APP = re.compile(r"打开|启动|运行|切[到换回]|\b(?:open|launch|
 # something it said that wants an answer
 _ASKS = re.compile(r"[?？]\W*$|(?:吗|呢|什么|哪[个一]?[个份]?|(?:是|要|用|选|想)[^，,。]{1,16}还是[^，,。]{1,12})[。.]?$")
 _QUIET = ("backchannel", "not_for_me")
+# a request for good words: the model is given more time to think about it
+_COMPOSES = re.compile(r"润色|改写|重写|翻译|译[成为]|总结|概括|归纳|摘要|缩写|精简|扩写|续写|[接往]着?[下]?写|语气|通顺|措辞|病句|错别?字|校对|正式|口语|委婉|礼貌|客气|写(?:一|几)?[段封篇份首句]|[写改]得|改(?:短|长|通|好)|"
+                       r"(?:这|那|上|下|第.{1,3}|最后|开头|结尾)[一两]?[段句行](?!.{0,8}(?:加粗|居中|标红|下划线|斜体|字号|颜色|字体))|回复(?:他|她|它|一下|这)|"
+                       r"\b(?:rewrite|rephrase|reword|polish|proofread|translat|summar|shorten|tone|grammar|draft|paragraph|sentence|formal|wording)", re.I)
 _ABOUT_LAST = ("add", "correct", "answer")     # words about a task that may be over by now
-_URGENT = ("correct", "grown")                 # words that make the commands in flight wrong
+HALF_S = 2.0                                   # so long what sounds like half a sentence waits for the rest, after the long pause it was given
+_URGENT = ("correct", "grown", "more")         # words that the plan being carried out knows nothing of: it is made anew at once
+CUT_S = 0.6                                    # so long the command that is running just then gets to finish, when they have only said more
+# Going through something says the same thing many times and is no circle
+_PAGING = re.compile(r"scroll|key (?:pagedown|pageup|down|tab|ctrl\+[zy])\b")
+_STEPS = re.compile(r"key (?:(?:shift|ctrl)\+)?(?:pagedown|pageup|down|up|left|right|tab)\b")          # one further, for as long as something new comes of it
+_TICKS = re.compile(r"\d+:\d\d(?::\d\d)?|\d+(?:\.\d+)? ?%")                # a clock, how far a song is
+_CLOCK = re.compile(r"\d+:\d\d(?::\d\d)?")
+_WAITS = re.compile(r"(?:(?:look|see|wait \d+)\n?)+")
+_NEXT = re.compile(r"click .*(?:下一|后一|next)", re.I)
+_PUTS_IN = re.compile(r"^(?:type|folders|saveas|drag)\b|^key ctrl\+(?:shift\+)?v\b", re.M)
 # "撤错了", "刚才不该撤": it is the taking back that was wrong
 _FURTHER = re.compile(r"再|继续|接着|往前")       # one step more
 _UNDID_WRONG = re.compile(r"[撤退回]\w?(?:错|多|过头)|(?:不该|不要(?!了)|不用(?!了)|别|没让你|没叫你)\w{0,2}[撤退回]")
@@ -52,19 +67,24 @@ _UNDID_WRONG = re.compile(r"[撤退回]\w?(?:错|多|过头)|(?:不该|不要(?!
 class Job:
     """Something to do, or something said about what is being done."""
     text: str
-    how: str = ""              # "" a request of its own | add | correct | answer | grown | rollback
+    how: str = ""              # "" a request of its own | add | correct | answer | grown | more | rollback
     prior: str = ""            # grown: the part of the sentence that was taken for all of it
     asked: str = ""            # answer: the question
     of: dict | None = None     # the record of the request that question was about, when it is not the last one
     careful: bool = False      # the model has to read the whole sentence: no shortcuts
-    heard: bool = False        # by the microphone, which hears everybody in the room
+    heard: bool = False        # by the microphone, which hears everybody in the room, while the chatter filter is on
+    over: str = ""             # what they were asked to say yes or no to, when they said this instead
+    after: bool = False        # to be done when the rest is: "然后把草稿删了"
+    pointed: list[pointing.Pointed] = field(default_factory=list)      # what the mouse was on at each "this" in it
 
     def line(self) -> str:
         """For the model, which takes orders from `Task:` and `The user ...:` only."""
-        return {"correct": "The user interrupted to correct you: ", "answer": "The user answered: ",
-                "grown": "The user went on speaking, the whole request is: "}.get(self.how, "The user added: ") + self.text + (
-                "  (the commands you had not finished were dropped; undo what was wrong if needed and do what they meant)"
-                if self.how == "correct" else "")
+        return {"correct": f'The user was asked "{self.over}" and said neither yes nor no but: ' if self.over else "The user interrupted to correct you: ", "answer": "The user answered: ",
+                "grown": "The user went on speaking, the whole request is: ", "more": "The user said more while you were at it: "}.get(self.how, "The user added: ") + self.text + {
+                "correct": "  (the commands you had not finished were dropped; undo what was wrong if needed and do what they meant)",
+                "more": "  (Take it together with what they said before, as one request in several sentences: mostly it says more closely what they want, or changes it, "
+                        "and sometimes it is one more thing to do. The commands you had not finished were dropped. What was done stays, unless this makes it wrong: "
+                        "then put it right. Do all that is still to be done, of the first part too.)"}.get(self.how, "")
 
 
 @dataclass
@@ -85,13 +105,19 @@ def record(text: str, **what) -> dict:
             "asked": "",               # it asked this, and has no answer yet
             "read": False,             # it was to tell what is there, and to change nothing
             "said": "",                # what it told the person last
-            "journal": [], "hwnd": 0, "places": [], "pre": ("", 0, ""), "caret": (0, None), "tokens": [],      # for Executor.undo
+            "journal": [], "again": 0, "hwnd": 0, "places": [], "pre": ("", 0, ""), "caret": (0, None), "tokens": [],      # for Executor.undo
+            "was": {},                 # what stood before in the cells it wrote in
             "sent": False, "talk": None, "undone": None,       # undone: the record it took back
+            "spoken": [],              # what was said and what they were asked, see second.py
+            "began": time.monotonic(),         # the first part of it, however often it was asked about or gone on with
             "draft_only": False, "guide_only": False, "risk": "", "at": time.monotonic(), **what}
 
 
 def _whole(rec: dict) -> str:
     return "；".join(t for t in (rec["prior"], rec["text"]) if t)
+
+
+_OFFICE = {r"excel": "excel", r"\bword\b|word\s*(?=[\u4e00-\u9fff])": "word", r"ppt|powerpoint": "powerpoint"}
 
 
 def _hands_on(text: str) -> bool:
@@ -105,6 +131,29 @@ def _undone(rec: dict | None) -> dict | None:
 
 
 _DONE = "it has been carried out"
+_LOST = (" What was deleted for good, or run as a command, no Undo gets back: `key ctrl+z` pressed for that takes back something older, which has to stay. "
+         "Say that it cannot be brought back, and press nothing for it.")
+_THEIRS = (" The user has used mouse or keyboard themselves since that request began. What they changed has to stay, and `key ctrl+z` takes back the newest "
+           "change first, whoever made it: press it one at a time, with a `look` after each. When something of theirs went, `key ctrl+y` at once, and put the "
+           "rest right by hand.")
+
+
+_BY_HAND = (" The user has changed something there themselves since, and that has to stay. So press no `key ctrl+z`: go to those cells, write into them what stood "
+            "there, and `key delete` where there was nothing. A cell that does not read what you wrote is theirs by now: leave it, and all the rest.")
+
+
+def _stood(rec: dict) -> tuple[str, bool]:
+    """What was in the cells before that request wrote in them, for the model, and whether that is all it changed."""
+    was = rec["was"]
+    if not was or len({h for h, _, _ in was}) > 1:
+        return "", False
+    many = len({s for _, s, _ in was}) > 1
+    cell = lambda s, n: f"{s}!{n}" if many else n  # noqa: E731
+    had, none = [f'{cell(s, n)}="{v}"' for (_, s, n), v in was.items() if v], [cell(s, n) for (_, s, n), v in was.items() if not v]
+    text = "; ".join(t for t in ("  ".join(had), f"nothing in {', '.join(none)}" if none else "") if t)
+    # (a cell that was written in twice counts twice)
+    whole = undo_count(rec["journal"]) == len(was) and not lost(rec["journal"])
+    return f" What stood there before{'' if many else f' (sheet {next(iter(was))[1]!r})'}: {text}.", whole
 
 
 def _ended(rec: dict) -> str:
@@ -115,6 +164,12 @@ def _ended(rec: dict) -> str:
            _DONE if rec["proved"] else "there was nothing that Undo takes back" if rec["proved"] is None else
            "it was done, but nothing on the screen showed that it worked")
     return how if how == _DONE else how + _after(rec)
+
+
+def _wrote(rec: dict) -> str:
+    """The words that request put down, for "再短一点" said about them."""
+    words = "\n".join(what for op, what, _ in rec["journal"] if op == "type").strip() if _ended(rec) == _DONE else ""
+    return f' (for it this was written: "{words if len(words) <= 1200 else words[:800] + " … " + words[-300:]}")' if len(words) > 12 else ""
 
 
 def _after(rec: dict) -> str:
@@ -172,7 +227,9 @@ class Agent(threading.Thread):
         self._codex = runtime or CodexRuntime(cfg)
         self._refresh_lock = threading.Lock()
         self.brain = CodexBrain(self._codex, system_prompt(cfg.vision != "off", cfg.ignore_chatter))
-        self.answers = Answers(cfg, self._answer_event, self._codex, act=self._to_do, ignore=self._not_us)
+        self.executor.second = second.SecondLook(self._codex)
+        self.executor.unheard = lambda: bool(self._grown or any(not j.after for j in list(self._additions)))
+        self.answers = Answers(cfg, self._answer_event, self._codex, act=self._to_do, ignore=self._not_us, words=self._written_there)
         self.fast: FastPath | None = None
         self._talk = threading.RLock()     # one sentence is dealt with at a time; never held while waiting for anything
         self._lock = threading.Lock()      # the inbox and what is said about the running task. Taken last, let go at once
@@ -194,11 +251,18 @@ class Agent(threading.Thread):
         self._waited = False               # "wait" was the last thing they said about the open confirmation
         self._too_late = 0.0               # or about a task that was done by then
         self._wrong = False                # "that is wrong" was the last thing they said, and not what
+        self._half: tuple[str, list] | None = None     # what sounded like half a sentence and still waits for the rest, and what they pointed at
+        self._asked_half = ""              # the one that the listening model was given
+        self._asks_rest = False            # and it has asked for what is missing
+        self._held_at = 0.0                # when they last said "wait"
         self._held: tuple[Job, threading.Timer] | None = None      # a request held back because more is clearly coming
 
         # the task
         self._current = ""                 # the request being worked on
         self._prior = ""                   # the one it refers to
+        self._trail = pointing.Trail(lambda: getattr(self.executor.input, "their_place", None) or self.executor.input.cursor())        # (not where we are just clicking)
+        self._points: list[pointing.Pointed] = []      # what the mouse was on at each "this" of the last sentence
+        self._before = self._doubted = self._points     # the same for the last order, and for what was taken for a question or for nothing
         self._additions: list[Job] = []    # said about it, and not yet passed on
         self._added: list[str] = []        # everything that has been said about it
         self._grown: Job | None = None     # its sentence went on while the app's own commands were running
@@ -212,9 +276,12 @@ class Agent(threading.Thread):
         self._history: list[dict] = []     # the records of the last few that can be taken back
         self._on: dict | None = None       # the running task goes on with this one, and takes its place
         self._undoing: dict | None = None  # and this one is being taken back
+        self._may_undo: dict | None = None # or it may be: the planner was told of it, and decides
+        self._undo_note = ""               # why a bare "撤销" did not take back all of it
         self._outcome, self._proved = "", True     # what came of it, as in its record
         self._began = 0.0
         self._told: list[tuple[float, str]] = []    # what it reported to the person lately ("128 × 36 = 4608")
+        self._answers_to: dict[float, str] = {}     # and what they said to it, by when it was asked: without that the next request reads as if it were still open
         self._pre: tuple[str, int, str] = ("", 0, "")     # what the window in front listed before the running task
         self._taskbar_task = False
         self._reading = False              # the request is a question: the answer has to be read off the window
@@ -223,6 +290,8 @@ class Agent(threading.Thread):
         self._open: Asked | None = None    # one it said, and the reply has not come yet
         self._lately: Asked | None = None  # the one before, answered or passed over
         self._parked: Talk | None = None   # the task that waits for that reply
+        self._eyes: P.Perception | None = None     # (see _written_there)
+        self._looking = threading.Lock()
         self._ahead: Ahead | None = None   # what the planner is writing while the app still opens the program
         self._confirming: Asked | None = None
         self._about_it = False             # an answer is being given to what they asked about it
@@ -317,6 +386,9 @@ class Agent(threading.Thread):
         """`set`, `preset`, `record`: the agent changing itself. `literal` says the person's own words
         asked for exactly this; otherwise a model came up with it."""
         cfg = self.cfg
+        if c.op == "self":
+            self.emit({"type": "mute", "on": True} if c.text == "mute" else {"type": "self", "do": c.text})
+            return OK
         if c.op == "record":
             self.emit({"type": "record", "on": c.text.strip().lower() not in ("off", "stop", "false", "0")})
             return OK
@@ -354,7 +426,7 @@ class Agent(threading.Thread):
         cfg = self.cfg
         changes = {k: v for k, v in changes.items()
                    if (k in selfset.KNOBS or k == "scene_seconds") and getattr(cfg, k) != v}
-        widen = {"review": lambda v: v == "timed", "review_seconds": lambda v: True,
+        widen = {"review": lambda v: v == "timed", "review_all": lambda v: not v, "review_seconds": lambda v: True,
                  "vision": lambda v: v != "off", "stt_python": lambda v: True,
                  "codex_paused": lambda v: not v}
         risky = [k for k in changes if k in selfset.SENSITIVE and widen[k](changes[k])]
@@ -390,6 +462,7 @@ class Agent(threading.Thread):
             t = text.strip(_TRIM)
             if t:
                 with self._talk:
+                    self._points = pointing.note(self._trail.places(t), self.executor.per, self._occupied(), self.executor.lay, self._trail.stirred())
                     self._take(t, source, heard or {})
         finally:
             if source == "voice":
@@ -402,6 +475,7 @@ class Agent(threading.Thread):
         if not text or self._acted:
             return
         with self._talk:
+            self._trail.heard(text)
             ctx = self._ctx("voice", {})
             now = on_partial(text, stable, ctx)
             if now:
@@ -446,7 +520,7 @@ class Agent(threading.Thread):
         """Nothing is being done, answered or held back. Also true while it waits for the reply to a
         question of its own."""
         with self._lock:
-            return not (self._occupied() or self.answers.active) and self.state == "listening"
+            return not (self._occupied() or self._half or self.answers.active) and self.state == "listening"
 
     def names(self) -> list[str]:
         """What the window in front calls its controls: these words are likely to be said next."""
@@ -454,21 +528,46 @@ class Agent(threading.Thread):
         return [e.name for e in list(snap.elements) if e.kind != "text" and not e.zone and 2 <= len(e.name) <= 24] if snap else []
 
     def _take(self, t: str, source: str, heard: dict) -> None:
+        if self._asks_rest and not fills(self._previous, t):
+            self._previous = ""                    # neither is it an answer to that question, nor will what comes later be one
         ctx = self._ctx(source, heard)
         early, self._early, self._early_seen, self._acted = self._early, "", "", False
         if early and source == "voice":
             ctx = replace(ctx, state="listening")      # what is running is the first step of this very sentence
-        d = decide(t, ctx)                         # (a stop or wait that was acted on already changes nothing the second time)
+        half, now = self._half and self._half[0], t
+        if half and AFTERWARDS.match(t) and source == "voice" and ctx.state != "confirm":
+            self._points = [*self._half[1], *self._points]
+            ctx = replace(ctx, previous="")
+            self._half, now = None, f"{half}，{t}"  # "把那几张发票合到一个", "然后发给小李": the first of two, and not half of one
+        d = self._how_far(decide(now, ctx), ctx)     # (a stop or wait that was acted on already changes nothing the second time)
+        about = self.answers.about if self.answers.active and self.answers.open else ""
+        last = self._half[0] if self._half else "" if question_kind(about) else about      # what they said last, if nothing has come of it yet
+        gone = d.kind == "rollback" or d.kind in ("continue_previous", "question", "request", "unclear", "not_for_me", "correct", "add") and (drops(last, t) or d.kind == "continue_previous" and not_to_you(t))
+        settled = bool(last) and (gone or only_puts_right(t)) and ctx.state != "confirm"
+        if settled and gone:
+            self._previous = ""
+            d = Decision("unclear", t, "好，刚才那句不算")           # (it is about that one, and what was done before stays)
+        elif settled:
+            d = Decision("question", f"{last}，{t}", UNPLACED, route="chat")
+        if d.text:
+            self._points = pointing.kept(self._points, t, d.text)
         self.emit({"type": "log", "text": f"heard as {d.kind}" + (f" ({ctx.state})" if ctx.busy else "") + (f": {d.why}" if d.why else "")})
         if d.kind not in _QUIET or source == "typed":
             self.emit({"type": "heard", "text": d.text if d.kind == "continue_previous" else t,
                        "source": "joined" if d.kind == "continue_previous" else source})
         if d.kind != "backchannel":
             self._heard_at = time.monotonic() - heard.get("endpoint_ms", 0) / 1000
+            self._asks_rest = False
+        if self._half and (settled or self._over_half(d, t)):
+            self._half = None
+        if settled and self.answers.active or (self.answers.unsure or self.answers.weighing) and (not_to_you(t) or d.kind != "not_for_me" and takes_back(t)):
+            self.answers.cancel()                  # ("算了，打开计算器" while it is being found out what the sentence before was)
+        if early and d.route == "half" and re.fullmatch(r"\W*(?:(?:然后|接着|之后|再|and|then)\W*)*", t.replace(early, "", 1), re.I):
+            d = replace(d, route="")               # "打开计算器，然后……": that has been done, and there is nothing else to find out about
         if early and d.kind == "request":
-            self._go_on(early, d)
+            self._go_on(early, d, whole=True)
         else:
-            self._act(d, t, ctx)
+            self._act(d, now, ctx)
         if d.route == "done" or d.kind not in _QUIET:
             self._too_late = time.monotonic() if d.route == "done" and d.why == "nothing to pause" else 0.0      # (it is said once)
         if d.kind != "backchannel":
@@ -476,14 +575,27 @@ class Agent(threading.Thread):
         if d.kind == "rollback":
             self._previous = ""                    # nothing is added to what was taken back
         if d.kind in ("request", "replace", "continue_previous") or d.kind == "add" and not d.route or d.kind == "unclear" and ending(t) == "open":
-            self._previous = d.text
+            self._previous, self._before = d.text, self._points
+
+    def _how_far(self, d: Decision, ctx: Ctx) -> Decision:
+        """A bare "撤销" is one Ctrl+Z. Where a person sees one thing done and Undo knows several, it is about all of what was just done."""
+        self._undo_note = ""
+        if not system.undo_reach or d.kind != "request" or ctx.busy or not self._last or not JUST_UNDO.match(d.text):
+            return d
+        far, self._undo_note = system.undo_reach(self._last, self._last["began"], self._last_done_at, self.executor._front_window())
+        return replace(d, kind={"all": "rollback", "none": "refused"}.get(far, d.kind))
 
     def _act(self, d: Decision, t: str, ctx: Ctx) -> None:
         kind = d.kind
         aside = kind == "not_for_me" and people_talk(t, things=False) and not t.startswith("我")
         if ctx.state == "confirm" and kind in ("question", "add", "unclear", "not_for_me") and not aside:
             self.hold()                            # it has made them think: silence is no yes any more
-        if kind == "stop":
+        if kind == "mute":
+            if d.route != "off":                   # whoever does not want to be heard does not want anything done with what was heard either
+                self.stop()
+                self.answers.cancel(clear=True)
+            self.emit({"type": "mute", "on": d.route != "off"})
+        elif kind == "stop":
             self.answers.cancel() if d.route == "answer" else self.stop()
             self.emit({"type": "stopped", "why": "said"})
         elif kind == "hold":
@@ -492,7 +604,7 @@ class Agent(threading.Thread):
             self.resume()
         elif kind == "confirm_yes":
             if d.text:
-                self._tell(Job(d.text, "add"))
+                self._tell(self._job(d.text, "add", after=True))
             self.answer(True)
         elif kind == "confirm_no":
             self._previous = ""
@@ -502,24 +614,31 @@ class Agent(threading.Thread):
                 self.emit({"type": "unclear", "text": "要继续就说“确认”"})
             elif d.route == "done":
                 self.emit({"type": "say", "text": "已经做完了"})
+        elif kind == "refused":
+            self.emit({"type": "say", "text": self._undo_note})
         elif kind == "settings":
             self._own_setting(d)
         elif kind == "question":
+            self._doubted = self._points
             known = self.answers.recall(t)
             self._about_it = d.why == ABOUT_IT
             if known:
                 self.emit({"type": "say", "text": known})
                 self._asked_again()
             else:
-                self.answers.ask(d.text, d.route, self._work(), heard=ctx.source == "voice" and not to_us(t))
+                self.answers.ask(d.text, d.route, self._work(), heard=ctx.source == "voice" and self.cfg.ignore_chatter and not to_us(t),
+                                 unsure=d.why == UNPLACED)
         elif kind == "add":
             if d.route == "go":
                 self.executor.draft_only = False   # "先别发" held until now
                 for rec in filter(None, (self._last, self._open and self._open.of)):
                     rec["draft_only"] = False
-            self._tell(Job(d.text, "answer" if d.route == "reply" or d.route == "go" and self._open else "add", careful=d.careful))
+            how = "answer" if d.route == "reply" or d.route == "go" and self._open else "add" if d.route == "go" or not ctx.busy or ctx.state == "confirm" else "more"
+            self._tell(self._job(d.text, how, careful=d.careful, after=bool(AFTERWARDS.match(t))))
         elif kind == "correct":
-            self._tell(Job(d.text, "correct"))
+            self._tell(self._job(d.text, "correct"))
+        elif kind == "request" and ctx.busy:       # what is said while the last thing is still being done mostly belongs to it: the two are one request
+            self._tell(self._job(d.text, "correct" if ctx.state == "confirm" else "more", careful=d.careful))
         elif kind in ("request", "replace", "rollback"):
             if ctx.busy and kind == "rollback" and self._undoing and _FURTHER.search(d.text):
                 pass                               # "再回退一步": first this one, then the one before it
@@ -532,37 +651,74 @@ class Agent(threading.Thread):
                 self.emit({"type": "stopped", "why": "replaced", "next": d.text})
             elif kind == "replace":
                 self._let_go()
-            self._begin(Job(d.text, "rollback" if kind == "rollback" else "", careful=d.careful, heard=ctx.source == "voice" and d.why != "照做"), d.wait)
+            self._begin(self._job(d.text, "rollback" if kind == "rollback" else "", careful=d.careful, heard=ctx.source == "voice" and self.cfg.ignore_chatter and d.why != "照做"), d.wait)
         elif kind == "continue_previous":
             self._go_on(self._previous, d)
         elif kind == "unclear":
             self.emit({"type": "unclear", "text": d.why})
+            if d.route == "half" and ctx.state in ("listening", "working", "paused") and not self.cfg.codex_paused:
+                self._half = t, self._points
+                self._wait_for_rest(self._half, HALF_S)
         elif kind == "not_for_me" and d.route == "doubt" and not self.cfg.codex_paused:
+            self._doubted = self._points
             self.answers.ask(t, "chat", self._work(), weigh=True)
         elif kind == "not_for_me":
             self._ignored = (t, time.monotonic())
             self._away |= ctx.state == "paused" and aside
-            self.emit({"type": "ignored", "text": t})
+            self.emit({"type": "ignored", "text": t, "aside": int(self.cfg.ignore_chatter or aside)})
+
+    def _over_half(self, d: Decision, t: str) -> bool:
+        """Does what they say now settle the half sentence before it? A nod does not, nor what somebody else says, nor an order about something else."""
+        if not_to_you(t):
+            return True
+        if d.kind == "backchannel":
+            return d.why in ("nothing to stop", "nothing to pause", "taken back") or takes_back(t)
+        if d.kind in ("request", "question", "add"):
+            return takes_back(t) or touches(t, self._half[0])
+        return d.kind not in ("not_for_me", "confirm_yes", "answer", "unclear", "settings", "resume")
+
+    def _wait_for_rest(self, half: tuple[str, list], secs: float) -> None:
+        timer = threading.Timer(secs, self._no_rest, args=(half,))
+        timer.daemon = True
+        timer.start()
+
+    def _no_rest(self, half: tuple[str, list]) -> None:
+        """Nothing came after it: the model is asked what to make of it, for the lists of words are often wrong about where a sentence ends.
+        (It was left at "帮我把话费交了……", and nobody ever did anything about it.)"""
+        with self._talk:
+            if half is not self._half or self.control.quit.is_set():
+                return
+            answering = self.answers.active and not (self.answers.unsure or self.answers.weighing)
+            if self._speaking or answering or self.state not in ("listening", "working"):      # what they are saying may be the rest of it
+                self._wait_for_rest(half, 0.3)
+                return
+            t, self._points = half
+            self._half, self._asked_half = None, t
+            self._act(Decision("question", t, UNPLACED, route="chat"), t, self._ctx("voice", {}))
 
     def _to_do(self, text: str, heard: bool, still: Callable[[], bool]) -> None:
         """What was taken for a question, or for nothing, is something to do."""
         with self._talk:
             if self.control.quit.is_set() or not still():
                 return
-            self._previous = text
-            if self.busy:
-                self._tell(Job(text, "add"))
+            self._previous, self._before = text, self._doubted
+            if self.busy:                          # ("等一下" that came after it still holds)
+                self._tell(Job(text, "add", pointed=self._doubted), goes_on=self._held_at < self.answers.since)
             else:
-                self._begin(Job(text, heard=heard))
+                self._begin(Job(text, heard=heard, pointed=self._doubted))
 
     def _not_us(self, text: str) -> None:
         self._ignored = (text, time.monotonic())
-        self.emit({"type": "ignored", "text": text})
+        self.emit({"type": "ignored", "text": text, "aside": int(self.cfg.ignore_chatter)})
         self._asked_again()
 
     def _answer_event(self, ev: dict) -> None:
         self.emit(ev)
         if ev["type"] == "answer_end":
+            half, self._asked_half = self._asked_half, ""
+            self._asks_rest = bool(half) and half == self._previous == self.answers.answered and bool(_ASKS.search(ev["text"]))
+            if self._asks_rest:
+                self._heard_at = time.monotonic()  # "要改成什么样？": what they say now is the rest of it
             self._asked_again()
 
     def _work(self) -> str:
@@ -605,6 +761,9 @@ class Agent(threading.Thread):
             self.emit({"type": "task_done", "path": "settings", "outcome": "done", "steps": 0, "ms": 0, "first_action_ms": 0})
 
     # ------------------------------------------------------------------ what was heard becomes work
+    def _job(self, text: str, how: str = "", **more) -> Job:
+        return Job(text, how, pointed=self._points, **more)
+
     def _begin(self, job: Job, wait: float = 0.0) -> None:
         """A request of its own. `wait`: it announced something that has not been said yet ("新建8个文件夹")."""
         self._drop_held()
@@ -662,16 +821,29 @@ class Agent(threading.Thread):
         if held:
             held[1].cancel()
 
-    def _tell(self, job: Job) -> None:
+    def _note_answer(self, question: str, said: str) -> None:
+        at = next((t for t, s in reversed(self._told) if s == question), None)       # (the same question may have been asked before)
+        if at is not None:
+            kept = {t: a for t, a in self._answers_to.items() if any(t == asked for asked, _ in self._told)}
+            self._answers_to = {**kept, at: "; then: ".join(filter(None, [kept.get(at), said[:120]]))}
+
+    def _tell(self, job: Job, goes_on: bool = True) -> None:
         """One more thing about the task: the one that is running, else the last one."""
-        self._heed(job)
+        if self.state == "confirm" and self._confirming and job.how == "correct":
+            job.over = self.control.told or self._confirming.text
         if job.how == "answer" or job.how == "correct":
             asked = self._open or (self._lately if job.how == "answer" else None)      # "不对，是66" is about what was done since
             if asked and asked.settled != "answered":
                 job.asked, job.of = asked.text, asked.of
+                self._note_answer(asked.text, job.text)
                 self._lately = Asked(asked.text, time.monotonic(), asked.of, "answered")
+            elif job.how == "correct" and self._lately and self._lately.settled == "answered":       # "初稿", and then "不对，是终稿"
+                self._note_answer(self._lately.text, job.text)
+        # (what it answers has to be known: "不用保存" is for that document, and not for the next)
+        self._heed(replace(job, text=limits.without_answer(job.asked, job.text)) if job.how == "answer" else job, whole=job.text)
+        if job.how in ("answer", "correct"):
             self._open = None
-        if job.how == "correct" and self._put_right(job):
+        if job.how in ("correct", "more") and self._put_right(job):
             return
         if self._held:                             # the request it is about has waited long enough
             first = self._held[0]
@@ -685,9 +857,10 @@ class Agent(threading.Thread):
                 self._added.append(job.text)
             elif job.prior in self._added:
                 self._added[self._added.index(job.prior)] = job.text
-            urgent = job.how in _URGENT
+            # (what the app does by itself is a matter of a moment: then it is one more thing, and the two are put together after that)
+            urgent = job.how in _URGENT and not (job.how == "more" and not self._planning)
             into_plan = urgent and self._streaming and self._steering is None
-            if urgent:
+            if urgent and not (into_plan and job.how == "more"):       # (for that _steer sees to it)
                 self.control.preempt = True        # the commands still in flight are for the wrong thing
             if into_plan:
                 self._steering = self._undecided = job
@@ -702,17 +875,26 @@ class Agent(threading.Thread):
             self.emit({"type": "queued", "n": waiting})
         if self.state == "confirm" and urgent:
             self.answer(False)
-        elif self.state == "paused":
+        elif self.state == "paused" and goes_on:
             self.resume()
 
+    def _cut_short(self, job: Job, running: str) -> None:
+        """What was running when they said more had its time: now it ends, whatever it waits for."""
+        with self._lock:
+            if self._steering is job and self._running == running:
+                self.control.preempt = True
+
     def _put_right(self, job: Job) -> bool:
-        """A slip put right before anything was done about it ("新建8个文件夹" "不对，是6个") makes one request of the two."""
+        """A slip put right before anything was done about it ("新建8个文件夹" "不对，是6个") makes one request of the two, and so does more of the same."""
         with self._lock:
             first = self._held[0] if self._held else self.inbox.queue[-1] if self.inbox.queue else None
             if first is None or first.how:
                 return False
             both = f"{first.text}，{job.text}"
-            first.text = repair(both) or both
+            had = len(pointing.THIS.findall(first.text))
+            first.text = both if job.how == "more" else repair(both) or both
+            first.pointed = pointing.kept(first.pointed + [replace(p, nth=p.nth + had) for p in job.pointed], both, first.text)
+            self._before = first.pointed
             first.careful = slip(first.text)
         self._previous = first.text
         if self._held:
@@ -720,19 +902,32 @@ class Agent(threading.Thread):
             self.inbox.put(first)
         return True
 
-    def _heed(self, job: Job) -> None:
-        """What is said about a task can rule something out or put something at stake as well as the request itself."""
+    def _heed(self, job: Job, whole: str = "") -> None:
+        """What is said about a task can rule something out or put something at stake as well as the request itself. `whole`: all of it, where
+        `job` has only what holds for the rest of the task."""
         ex = self.executor
         ex.draft_only |= limits.draft_only(job.text)
         ex.guide_only |= job.how == "correct" and limits.show_only(job.text)
         ex.risk = ex.risk or limits.at_stake(job.text)
+        if job.text and not ex.words.endswith("；" + job.text):      # (an answer comes by here twice: when it is heard, and when the task goes on)
+            ex.words += "；" + job.text
+        put = self._confirming if self.state == "confirm" else self._open if job.how == "answer" else None      # what it is said to
+        now = second.said(whole or job.text, job.asked if job.how == "answer" and job.asked else put.text if put else "")
+        if ex.talk[-len(now):] != now:
+            ex.talk += now
+        ex.second.expect(whole or job.text)
 
     def _steer(self, job: Job, running: str) -> None:
         """Work a correction into the plan while it is being written. That can take a second, so it has a
         thread of its own. When there is no plan any more the correction goes along with the next look."""
-        cut = f" (`{running}` was cut off and may be half done.)" if running else ""
+        cut = f" (`{running}` {'got no yes' if running.startswith('confirm') else 'is being carried out just now' if job.how == 'more' else 'was cut off and may be half done'}.)" if running else ""
+        if running and job.how == "more":
+            late = threading.Timer(CUT_S, self._cut_short, args=(job, running))
+            late.daemon = True
+            late.start()
         try:
-            done = self.brain.steer(job.line() + cut)
+            on = pointing.told(job.pointed, self.executor.snap, self.executor.per, self.executor.ours, job.text) if job.pointed and self.executor.snap else ""
+            done = self.brain.steer("\n".join(filter(None, [job.line() + cut, on])))
         except Exception:  # noqa: BLE001 - then the old way
             done = False
         with self._lock:
@@ -743,20 +938,27 @@ class Agent(threading.Thread):
                 return
             self._steering = None
             self._additions.append(job)
+            self.control.preempt = True
         self.brain.cancel()
 
-    def _go_on(self, before: str, d: Decision) -> None:
-        """The sentence went on after its first part `before` had been taken for the whole."""
-        job = Job(d.text, "grown", prior=before, careful=d.careful)
+    def _go_on(self, before: str, d: Decision, whole: bool = False) -> None:
+        """The sentence went on after its first part `before` had been taken for the whole. `whole`: what they pointed at in that
+        is among the points of this one."""
+        self.answers.drop(before)                  # what is being made of the first half is of no use now
+        if not whole:
+            self._points = self._before + self._points
+        job = self._job(d.text, "grown", prior=before, careful=d.careful)
         if self._held and self._held[0].text == before:
-            self._begin(Job(d.text, careful=d.careful), d.wait)            # nothing had started yet
+            self._begin(self._job(d.text, careful=d.careful), d.wait)            # nothing had started yet
             return
         with self._lock:
             waiting = next((j for j in [*self.inbox.queue, *self._additions] if j.text == before), None)
             running = self.busy and self._current == before
             added = before in self._added
             if waiting:
-                waiting.text = d.text
+                waiting.text, waiting.pointed = d.text, self._points
+                if waiting in self._additions:     # its first half was heeded when it came
+                    self._heed(job)
                 return
             if running:
                 self._current = d.text
@@ -771,7 +973,7 @@ class Agent(threading.Thread):
         elif self._last_task == before or added:
             self.inbox.put(job)
         else:
-            self._begin(Job(d.text, careful=d.careful), d.wait)
+            self._begin(self._job(d.text, careful=d.careful), d.wait)
 
     def _start_early(self, text: str, ctx: Ctx) -> None:
         """Open or switch to a program that was named in the first half of a sentence, before the second is over."""
@@ -811,6 +1013,7 @@ class Agent(threading.Thread):
             self._acted = False
             self._others = 0
             self._onset = True
+            self._trail.begin()
             self.inbox.ready.set()                 # an idle worker has a look at the screen meanwhile
             self.prepare()
         self._speaking = on
@@ -818,6 +1021,7 @@ class Agent(threading.Thread):
             self._speech_gate.set()
         else:
             self._speech_gate.clear()
+            self._trail.end()
 
     def prepare(self) -> None:
         """A request is likely to come soon: have a model thread ready. Cheap, any thread."""
@@ -827,14 +1031,19 @@ class Agent(threading.Thread):
 
     def _speaking_since(self) -> float | None:
         """For the executor: when the sentence began whose words are not known yet. Nothing is held back
-        for one whose first step has already been started."""
-        return self._speech_at if self._speech_gate.is_set() and not self._early else None
+        for one whose first step has already been started. Of one that may be an order the model says within a second or two
+        whether it is; it may be about the very step that is due."""
+        if self._speech_gate.is_set():
+            return None if self._early else self._speech_at
+        a = self.answers
+        return a.since if a.unsure and time.monotonic() - a.since < 2.5 else None
 
     # ------------------------------------------------------------------ halting (any thread, never waits)
     def stop(self) -> None:
         self.answers.cancel()
         self._drop_held()
         self._let_go()
+        self._half = None
         self._previous, self._away = "", False
         with self._lock:
             self.control.stop.set()
@@ -862,6 +1071,7 @@ class Agent(threading.Thread):
             if not self._occupied():
                 return
             self.control.hold.set()
+            self._held_at = time.monotonic()
             self._away, self._asked = away, why == "asked" and not away
         if self.state != "paused":
             # say so at once: it may be waiting for a model or for a window, with no command due for seconds
@@ -913,13 +1123,14 @@ class Agent(threading.Thread):
     def run(self) -> None:
         ex = self.executor
         ex.per = P.Perception()
+        self._trail.watch()
         ex.launcher.load()
         self.fast = FastPath(ex.find_element, ex.is_app, ex.is_window,
                              lambda: ex.snap.process if ex.snap else "",
                              lambda c: parse_combo(c) is not None,
                              front=lambda: (Front(ex.snap.process, ex.snap.title, P.window_class(ex.snap.hwnd))
                                             if ex.snap and ex.snap.hwnd else Front()),
-                             find_item=ex.find_item, settings=lambda: self.cfg, closing=ex.closing)
+                             find_item=ex.find_item, settings=lambda: self.cfg, closing=ex.closing, program=ex.program, item_name=ex.item_name, torn=ex.torn)
         if self._codex.verified:
             self.prepare()                         # it was connected before there were prompts to prepare
         else:
@@ -931,6 +1142,7 @@ class Agent(threading.Thread):
         try:
             self._serve()
         finally:
+            self._trail.close()
             ex.per.close()                         # on the thread it was made on, while COM is still there
 
     def _serve(self) -> None:
@@ -960,10 +1172,12 @@ class Agent(threading.Thread):
                     self.inbox.ready.wait(0.15)
                 continue
             try:
+                system.at_work(True)
                 self._run_task(job)
             except Exception as e:  # noqa: BLE001 - one bad task must not kill the loop
                 self.emit({"type": "error", "text": f"{type(e).__name__}: {e}"})
             finally:
+                system.at_work(False)
                 with self._lock:
                     self.busy = self._planning = False
                     late = [*self._additions, *([self._grown] if self._grown else [])]
@@ -987,13 +1201,16 @@ class Agent(threading.Thread):
     def _put_down(self, job: Job, late: list[str]) -> None:
         """The record of the task that has just ended. What was said too `late` to be worked in is not a part of it."""
         ex, on, back = self.executor, self._on, self._undoing
+        if back is None and self._may_undo and only_undid(ex.journal):
+            back = self._may_undo                  # that is what they meant
         said = "；".join([self._current, *(t for t in self._added if t not in late)])
         if on:
             said = on["text"].replace(job.prior, said) if job.prior and job.prior in on["text"] else f"{on['text']}；{said}"
-        rec = record(said, prior=on["prior"] if on else self._prior, outcome=self._outcome, proved=self._proved, journal=list(ex.journal),
-                     hwnd=ex.places[-1] if ex.places else ex.fg_mark, places=list(ex.places), pre=self._pre, caret=ex.caret, tokens=written(ex.journal),
-                     read=self._reading and self._outcome == "done" and only_looks(said),
-                     said=self._told[-1][1] if self._told and self._told[-1][0] >= self._began else "", sent=ex.sent, talk=self._parked, draft_only=ex.draft_only, guide_only=ex.guide_only, risk=ex.risk)
+        rec = record(said, prior=on["prior"] if on else self._prior, outcome=self._outcome, proved=self._proved, journal=list(ex.journal), again=ex.again,
+                     hwnd=ex.places[-1] if ex.places else ex.fg_mark, places=list(ex.places), pre=self._pre, caret=ex.caret, was=dict(ex.was), tokens=written(ex.journal),
+                     read=self._reading and self._outcome == "done" and only_looks(said), began=on["began"] if on else self._began,
+                     said=self._told[-1][1] if self._told and self._told[-1][0] >= self._began else "", sent=ex.sent, talk=self._parked, draft_only=ex.draft_only, guide_only=ex.guide_only, risk=ex.risk,
+                     spoken=list(ex.talk))
         asked = self._open
         if asked and (asked.of is None or asked.of is on):         # (still open after "顺便把标题加粗")
             asked.of, rec["asked"] = rec, asked.text
@@ -1054,8 +1271,38 @@ class Agent(threading.Thread):
         if not snap.strange:
             system.showing(snap.hwnd)
         parts.append(f'Window in front: "{snap.title[:60]}" ({snap.process})')
+        if snap.process.lower() == "excel.exe" and self.executor.per.cell_editor() and not any(op == "type" for op, _, _ in self.executor.journal):
+            parts.append("The user has begun to write into the selected cell and has not finished: `key enter` first, which keeps it. Esc would throw it away.")
+        if snap.hwnd and programs.beyond_us(P.window_pid(snap.hwnd)):
+            parts.append("It runs as administrator: Windows lets you see it, but neither click nor type in it. Only the user can: `ask` them to press what is needed there.")
+        on = pointing.told([*(self.executor.pointing if task else []), *(p for j in extra or [] for p in j.pointed)], snap, self.executor.per, self.executor.ours,
+                           "；".join([task or "", *(j.text for j in extra or [])]))
+        if on:
+            parts.append(on)
         parts.append("Elements:\n" + (snap.listing(taskbar=self._taskbar_wanted(snap)) or "(none readable)"))
         return "\n".join(parts)
+
+    def _written_there(self) -> dict | None:
+        """What is written in the window in front, for a question about it, and which window that is and where. On the thread that answers,
+        with eyes of its own: the others may be busy."""
+        per = self.executor.per
+        hwnd = per.target_window() if per is not None else 0
+        if not hwnd or self.cfg.vision == "off" or not self._looking.acquire(blocking=False):      # (it still reads for the question before)
+            return None
+        try:
+            P.enter_thread()
+            if self._eyes is None:
+                self._eyes = type(per)()
+                self._eyes.for_answers = True
+                if hasattr(per, "_warm"):          # which browsers list their pages by now
+                    self._eyes._warm = per._warm
+            if hasattr(per, "_slow_classes"):      # what is not worth waiting for. (Not the other way round: one slow moment here would hide it from every order)
+                self._eyes._slow_classes = set(per._slow_classes)
+            snap = self._eyes.snapshot(hwnd, taskbar=False)
+            words = snap.words()
+            return {"text": words, "title": snap.title, "program": system.app_name(snap.process), "rect": snap.rect, "things": snap.elements} if words else None
+        finally:
+            self._looking.release()
 
     def _around(self, task: str | None) -> list[str]:
         """The task, and what there is to know without looking at a window."""
@@ -1071,7 +1318,10 @@ class Agent(threading.Thread):
         parts.append("Open apps: " + ", ".join(apps[:14]))
         if any(a.lower() in ("excel", "winword", "powerpnt") for a in apps) and (words := ahead.office_language()):
             parts.append(f"The menus of Office are in {words}.")          # they are known only once it is in front, and it need not be
-        told = [s for t, s in self._told if time.monotonic() - t < 300]
+        for said, name in _OFFICE.items() if task else ():      # with other sheets and writers installed the model took one of those
+            if re.search(said, task, re.I) and self.executor.is_app(name):
+                parts.append(f'{name.capitalize()} is installed: `open "{name}"`.')
+        told = [s + (f" (They answered: {self._answers_to[t]})" if t in self._answers_to else "") for t, s in self._told if time.monotonic() - t < 300]
         if told and task:
             parts.append("You told the user a moment ago: " + " | ".join(told[-3:]))
         return parts
@@ -1091,7 +1341,7 @@ class Agent(threading.Thread):
         see = self.executor.want_see and not snap.strange
         pictured = self.cfg.vision != "off" and not snap.strange and (self.cfg.vision == "always" or thin(snap) or see or shut(snap))
         if (thin(snap) or see) and not pictured and not snap.strange:
-            self.executor.per.add_screen_text(snap, region=None if see or not snap.hwnd else snap.rect)
+            self.executor.per.add_screen_text(snap, region=None if see and not drawn(self.executor.per, snap.hwnd) or not snap.hwnd else snap.rect)
         text = (note + "\n" if note else "") + self._context(task, snap, extra, before)
         if self._reading and snap.hwnd and not snap.strange:
             more = self.executor.per.below_the_fold(snap.hwnd)
@@ -1099,13 +1349,17 @@ class Agent(threading.Thread):
                 text += ("\nFurther down in this window, out of view (readable; scroll there before clicking any of it):\n"
                          + "\n".join(more))
         msg: dict = {"role": "user", "content": text}
+        if _COMPOSES.search(task or self._current):
+            msg["effort"] = CAREFUL                # words to be found, and not buttons
         self.executor.view = None
         if pictured:
             # the window in front by default; the whole screen when the model asked to `see`,
             # or when there is no usable window at all
-            whole = system.WHOLE_SCREEN and (self.executor.want_see or not snap.hwnd)
+            whole = system.WHOLE_SCREEN and (self.executor.want_see and not drawn(self.executor.per, snap.hwnd) or not snap.hwnd)       # (a game in a small window would be tiny in it)
+            at = time.monotonic()
             shot = self.executor.per.screenshot(0 if whole else snap.hwnd, self.cfg.vision_max_edge, jpeg=True) if whole or snap.hwnd else None
             if shot:
+                shot["at"], shot["of"] = at, 0 if whole else snap.hwnd       # (what they have scrolled since is not where it shows it: Executor._scrolled)
                 self.executor.view = shot
                 self.executor.pictured = (snap.hwnd, P.window_rect(snap.hwnd), shot) if snap.hwnd else None
                 mx, my = shot["w"], shot["h"]
@@ -1136,18 +1390,17 @@ class Agent(threading.Thread):
             i += 1
 
     def _ask(self, what: str, rect: tuple | None = None) -> bool:
-        """The person's yes or no, from the executor's thread. Timed: silence is a yes, but not while they
-        are speaking, and not after "wait"."""
+        """The person's yes or no, from the executor's thread. Timed: silence is a yes, but not while they are speaking, not after
+        "wait", and never to a secret, to money, to what is gone for good, or to what they do not seem to have ordered."""
         if self._halted():
             return False
         self._confirm_evt.clear()
         self._no_hurry.clear()
         self._confirm_ans = False
-        timed = self.cfg.review == "timed"
+        timed = self.cfg.review == "timed" and what != self.executor.doubted and not limits.weighty(what, self.executor.words, files=self.executor.files_of(what))
+        where = self.executor.place(what) | ({"rect": list(rect)} if rect else {})
         self._confirming = Asked(what, time.monotonic())
         self.control.set_state("confirm")
-        top = None if rect else self.executor.window_top()
-        where = {"rect": list(rect)} if rect else {"at": top} if top else {}
         self.emit({"type": "confirm", "text": what, "seconds": self.cfg.review_seconds if timed else 0, **where})
         left, then = self.cfg.review_seconds, time.monotonic()
         while not self._confirm_evt.wait(0.02) and not self._halted():
@@ -1214,19 +1467,27 @@ class Agent(threading.Thread):
         still = last if last and job.how else record("")           # what was ruled out for that task holds for this too
         guide = not undo and (limits.show_only(text) or still["guide_only"] and not _hands_on(text))
         ex.begin(guide_only=guide, draft_only=not undo and (limits.draft_only(text) or still["draft_only"]),
-                 risk=limits.at_stake(text) or still["risk"])
+                 risk=limits.at_stake(text) or still["risk"], words="；".join(filter(None, (prior, limits.without_answer(job.asked, text) if job.how == "answer" else text))))
+        spoken = last["spoken"] if last and job.how in _ABOUT_LAST and not job.prior else []
+        ex.talk = (spoken or (second.said(prior) if prior else [])) + second.said(text, job.asked if job.how == "answer" else "")
+        ex.second.expect(ex.words)
+        self._settles(job)
         ex.want_see = self.cfg.vision != "off" and (guide or visual_action(text))
         self._reading = bool(_READING.search(text))
         self._taskbar_task = bool(_TASKBAR.search(text))
         # Only exact, self-contained shortcuts bypass the accessibility scan.
+        ex.pointing = job.pointed
         quick = job.how in ("", "add") and any(p.match(text) and all(c.op in {"key", "maximize", "minimize"} for c in cmds) for p, cmds in SIMPLE)
         if quick or undo:                          # (taking back looks for itself, at the window it was done in)
             ex.snap = ex.per.foreground()
         else:
             ex.look()
+            for p in ex.pointing:
+                p.settle(ex.snap, ex.per)
         self._pre = ex.listed()
         if on and on["journal"]:                   # one request, however often it was stopped or asked about: taken back, all of it goes
-            ex.journal, ex.places, ex.caret, ex.sent = list(on["journal"]), list(on["places"]), on["caret"], on["sent"]
+            ex.journal, ex.again, ex.places, ex.caret, ex.sent = list(on["journal"]), on["again"], list(on["places"]), on["caret"], on["sent"]
+            ex.was = dict(on["was"])
             self._pre = on["pre"]
         # another window has come to the front since: "然后保存一下" is not about that one
         elsewhere = ""
@@ -1258,13 +1519,20 @@ class Agent(threading.Thread):
                 cmds, rest = fix, ""
             elif job.how == "add" and not job.careful:
                 cmds, _, rest = self.fast.plan(text)
-                if rest or elsewhere and any(c.op not in ("open", "switch", "say", "set", "preset") for c in cmds):
+                if rest or elsewhere and any(c.op not in ("open", "switch", "say", "set", "preset", "self") for c in cmds):
                     cmds, rest = [], text          # the model has to see all of what refers to something
         elif not job.careful:
             cmds, done, rest = self.fast.plan(text)
+            if self._undo_note and cmds and not rest:
+                cmds.append(Command("say", text=self._undo_note))
+        self._may_undo = None
+        if rest and job.how not in ("rollback", "answer", "grown") and may_take_back(text) and not _undone(self._last):
+            note += self._as_it_was()
         if last and job.asked and not job.how:
             note += (f' Before this the user said "{_whole(last)}" and {_ended(last)}. If they now tell you '
                      "to go on with it, do it, with what you took it to mean; if this is something else, leave that alone.")
+        elif rest and not note and not job.how:
+            note = self._just_before()
 
         ran: list[Command] = []
         while True:
@@ -1277,6 +1545,10 @@ class Agent(threading.Thread):
             if not grown:
                 break
             text = grown.text                      # the sentence went on while its first part was being done
+            if grown.pointed:
+                ex.pointing = grown.pointed
+                for p in ex.pointing:
+                    p.settle(ex.snap, ex.per)
             if not res.ok:
                 self._drop_ahead()
                 break                              # the model takes over, and all of it
@@ -1326,7 +1598,7 @@ class Agent(threading.Thread):
 
     def _think_on(self, job: Job) -> None:
         """The same for a sentence that went on while its first step, starting a program, was being done already."""
-        doing = self._doing
+        doing = None if job.pointed else self._doing
         cmds, done, rest = self.fast.plan(job.text)
         got = self._for_ahead(job.text, cmds, done, rest, "") if doing and [str(c) for c in cmds] == [str(c) for c in doing] else None
         if got is None:
@@ -1349,8 +1621,8 @@ class Agent(threading.Thread):
         ex, cfg = self.executor, self.cfg
         if (not (cmds and rest) or cmds[-1].op not in ("open", "blank") or ex.guide_only or ex.want_see or cfg.vision == "always" or cfg.codex_paused
                 or _READING.search(text) or _TASKBAR.search(text) or visual_action(text) or limits.show_only(text)
-                or any(c.op not in ("open", "switch", "blank") and (c.op, c.text) != ("key", "ctrl+n") for c in cmds)):
-            return None
+                or ex.pointing or any(c.op not in ("open", "switch", "blank") and (c.op, c.text) != ("key", "ctrl+n") for c in cmds)):
+            return None                            # (what they pointed at has to be looked at with the rest)
         name = Launcher.canonical(next((c.text for c in reversed(cmds) if c.text and c.op != "key"), ""))
         if cmds[-1].op == "blank" and name in ahead.EMPTY:
             there, fits = ahead.EMPTY[name], unnamed
@@ -1432,14 +1704,52 @@ class Agent(threading.Thread):
             return self._put_back(back, job.text)
         what = f', to take back "{back["text"]}" ({journal_text(back["journal"])}),' if back else ""
         older = [f'"{h["text"]}"' for h in self._history if h is not last and h is not back and time.monotonic() - h.get("at", 0) < 300][-2:]
-        return (f'The request before this one was "{prior}"{what} and {_ended(last)}. What the user says now refers to it'
+        if RESUME.match(job.text) and _ended(last) == _DONE and not back:
+            return (f'The request before this one was "{prior}" and {_ended(last)}. Now the user says "go on", perhaps without having seen that it is finished. '
+                    'Go on only if a piece of it is missing, or if it is of the kind that has a next piece (the next page, more of a text). '
+                    'Make nothing they have not asked for: if nothing is missing reply only `say "已经做完了"`, in their language.')
+        return (f'The request before this one was "{prior}"{what} and {_ended(last)}{_wrote(last)}. What the user says now refers to it'
                 + (f" (or to an earlier one: {', '.join(older)})" if older else "") + ": fix, extend or finish what was done.")
+
+    def _just_before(self) -> str:
+        """For a request that stands by itself as far as the app can tell: the one before it. "新建一个文件夹叫素材", and then "里面再放个文档": without this
+        the model saw a folder that is selected, and put it beside that one or asked which was meant. (Without the word about the window in front
+        it asked at every second request that had nothing to do with the one before: "是当前的 Excel，还是刚才的记事本？")"""
+        was = self._last
+        if was is None or time.monotonic() - was["at"] > 300 or was["outcome"] != "done" or was["asked"] or _undone(was):
+            return ""                              # (one that was stopped is not to come to life again by being spoken of)
+        older = [f'"{h["text"]}"' for h in self._history if h is not was and h["outcome"] == "done" and not _undone(h) and time.monotonic() - h.get("at", 0) < 300][-2:]
+        return (f' Just before this the user said "{_whole(was)}" and {_ended(was)}{_wrote(was)}' + (f"; earlier: {', '.join(older)}" if older else "")
+                + '. Where the words of the new task point back to that ("in it", "that one", "the same"), they mean that. All others are about the window in front '
+                  '("save it as X", "close it"): do not ask which of the two is meant. It is over all the same: do not do it again and do not finish it.')
+
+    def _as_it_was(self) -> str:
+        """For a sentence that may want the last change taken back, in words the app does not know: what that change was."""
+        was = self._may_undo = next((h for h in reversed(self._history) if changed(h) and time.monotonic() - h["at"] < 600), None)
+        if was is None:
+            return ""
+        if lost(was["journal"]) == "all":
+            return f' The last thing you changed was "{was["text"]}", with these commands: {journal_text(was["journal"])}.{_LOST}'
+        n = undo_count(was["journal"], guess=True)
+        away = f" It was done in {P.window_title(was['hwnd'])!r}: `switch` there first." if was["hwnd"] and was["hwnd"] != self.executor.snap.hwnd and P.window_title(was["hwnd"]) else ""
+        stood, whole = _stood(was)
+        if whole and self._theirs(was):
+            return (f' The last thing you changed was "{was["text"]}", with these commands: {journal_text(was["journal"])}.{stood} If the user wants that taken back:{away}{_BY_HAND} '
+                    "If they mean something else, leave that alone.")
+        return (f' The last thing you changed was "{was["text"]}", with these commands: {journal_text(was["journal"])}.{stood} If the user wants that taken back: `key ctrl+z` once '
+                f"for each change it made{f' (about {n})' if n else ''}, then `look` and check that all of it is as it was before and nothing else went; `key ctrl+y` if you went "
+                f"too far.{away}{_LOST if lost(was["journal"]) else ''}{_THEIRS if self._theirs(was) else ''} If they mean something else, leave that alone.")
 
     def _put_back(self, back: dict, text: str) -> str:
         return (f'The last thing you did was to take back "{back["text"]}" ({journal_text(back["journal"]) or "nothing was done"}). ' + (
                 "The user says that this was too much: put back what should have stayed, with `key ctrl+y`, one at a time and with a `look` after each."
                 if re.search(r"多|过头", text) else
                 "The user did not want that: put it back, with `key ctrl+y` once for each change that was undone, then `look` and check that it is there again."))
+
+    @staticmethod
+    def _theirs(rec: dict) -> bool:
+        """Has the person changed something there themselves since that request began?"""
+        return bool(rec.get("mixed") or system.pressed_since(rec.get("began", inf) + system.STILL_ASKING, rec.get("places") or [0]))
 
     def _take_back(self, text: str) -> tuple[str, list[Command], str, str]:
         """Undo the last request: ("done", "unclear", "stopped", "fail", "nothing", or "" for the model to do it; commands; what is left
@@ -1460,17 +1770,24 @@ class Agent(threading.Thread):
         if others and names_another(text, " ".join([undo["text"], journal_text(undo["journal"])])):
             return "", [], text, ("The user wants something taken back, and these words say what. The last requests, the newest at the end: "
                                   + "; ".join(map(ran, [*others, undo])) + ". `key ctrl+z` takes back the newest change first: if an older one is meant, put it "
-                                  "right by hand and leave the others as they are. Then say what you took back.")
+                                  "right by hand and leave the others as they are. Then say what you took back." + (_LOST if any(lost(h["journal"]) for h in self._history) else ""))
         self._undoing = undo
         several = len(set(undo.get("places") or ())) > 1       # Undo only works on the window in front: each has to be gone to
         if undo.get("sent") and not several:
             undo["told"] = True
             return say("fail", "已经发出去了，撤销收不回来")
+        gone = lost(undo["journal"])
+        if gone == "all" and not several:
+            undo["told"] = True
+            return say("fail", "那一步没法撤销，收不回来了")
         if not changed(undo) and not undo.get("sent"):
             return say("nothing", "刚才那句没有改动什么，没有要回退的" if undo.get("outcome") == "done" and not undo["asked"] else "刚才那句还没有动手，没有要回退的")
-        if not ex.return_to(undo.get("hwnd") or 0):
+        # (what they did in other programs since is none of what Undo finds there)
+        theirs = lambda: self._theirs(undo)  # noqa: E731
+        if not ex.return_to(undo.get("hwnd") or 0, theirs()):
             return say("fail", "那一步所在的窗口已经不在了，没有撤销任何东西")
-        got = "" if several else ex.undo(undo, undo_count(undo["journal"]))
+        n = undo_count(undo["journal"])
+        got = "" if several or gone or theirs() else ex.undo(undo, n and n + undo.get("again", 0))
         if got == "stopped":
             return got, [], "", ""
         if got == "done":
@@ -1478,14 +1795,20 @@ class Agent(threading.Thread):
         if got:
             return say(got, "按了撤销，但看不出是不是都退回去了，请看一眼")
         about, pressed = undo_count(undo["journal"], guess=True), undo.get("pressed", 0)
+        stood, whole = _stood(undo)
+        if whole and theirs() and not several:
+            return "", [], text, (f'The request before this one was "{undo["text"]}". The user wants that request taken back. For it these commands were run: '
+                                  f"{journal_text(undo['journal'])}.{stood}{_BY_HAND} Then say 已回退上一步 with the `say` command, and `done`.")
         return "", [], text, (
             f'The request before this one was "{undo["text"]}". '
-            f"The user wants that request taken back. For it these commands were run: {journal_text(undo['journal'])}. "
+            f"The user wants that request taken back. For it these commands were run: {journal_text(undo['journal'])}.{stood} "
             + ("What was sent stays sent: say so. " if undo.get("sent") else "")
+            + (_LOST.lstrip() + " " if gone else "")
             + ("They were made in more than one window: `switch` to each and undo there only what was done there. " if several else
                f"That was about {about} change(s), and `key ctrl+z` was pressed {pressed} time(s) for it before the user stopped that: look first how much is left. "
-               if about and pressed else f"That was about {about} change(s): start with {about} × `key ctrl+z` in one reply. " if about else
+               if about and pressed else f"That was about {about} change(s)" + (". " if theirs() else f": start with {about} × `key ctrl+z` in one reply. ") if about else
                "The app cannot tell whether any of them is a change that Undo takes back. ") +
+            (_THEIRS.lstrip() + " " if theirs() else "") +
             "Undo exactly that and nothing else: `key ctrl+z` once for each change it made, then `look` and check "
             "that what it added is gone and the rest is as before; press `key ctrl+z` again if some of it is still "
             "there, `key ctrl+y` if you went too far. Then say 已回退上一步 with the `say` command, and `done`.")
@@ -1514,11 +1837,18 @@ class Agent(threading.Thread):
         talk.messages.append(self._user_msg(text, ex.snap, [*(said or []), *self._news()], note.strip()))
         return self._plan(talk)
 
+    def _settles(self, job: Job) -> None:
+        """Asked whether to save they have said what they want: not to save this one is not asked about once more."""
+        if job.how == "answer" and limits.gives_up(job.asked, job.text):
+            self.executor.yeses += [f"不保存「{name}」" for name in self.executor.unsaved(job.asked)]
+
     def _answered(self, talk: Talk, job: Job) -> str:
         """The reply to its question: the same task goes on, in the same conversation."""
         ex = self.executor
         ex.grace()
         ex.guide_only &= not _hands_on(job.text)
+        self._heed(replace(job, text=limits.without_answer(job.asked, job.text)), whole=job.text)
+        self._settles(job)
         was = next((h for h in [*self._history, self._last] if h and h.get("talk") is talk), None)
         self._on, self._undoing = was, was and was["undone"]       # its journal goes on, and is kept again when it ends
         if not self.brain.task:
@@ -1559,6 +1889,10 @@ class Agent(threading.Thread):
         recent: list[str] = []
         repeats = blanks = 0
         face: tuple = ()                           # what the window showed before its last reply
+        known: set[str] = set()                    # and all that it showed before any of them
+        spared = 0
+        shown: set[tuple] = set()
+        fewest: dict[str, int] = {}                # how little there was when it said this
         while self._steps < budget:
             if self.control.stop.is_set():
                 return "stopped"
@@ -1580,7 +1914,8 @@ class Agent(threading.Thread):
                 self._not_us(talk.task)
                 return "pass"
             if r.status in ("fail", "ask") and not more:
-                self._execute(Command("say", text=r.note))
+                there = parse(r.cmd)
+                self._execute(replace(there, op="say", text=r.note) if there and there.op == r.status else Command("say", text=r.note))
                 if r.status == "ask":
                     self._open = Asked(r.note, time.monotonic())
                     # (should the thread be lost before the answer comes, the next one is told from here)
@@ -1602,12 +1937,26 @@ class Agent(threading.Thread):
             # the same reply again, or two replies taking turns (open, close, open, close): going in circles
             # (paging through something says the same thing many times and is no circle)
             batch = "\n".join([*r.ran, *([r.cmd] if r.cmd else [])])
-            paging = batch.startswith(("scroll", "key pagedown", "key pageup", "key down", "key tab", "key ctrl+z", "key ctrl+y"))
             before, face = face, (talk.seen.title, *((e.name, e.value) for e in talk.seen.elements if e.zone != "taskbar"))
+            title, *rest = (_TICKS.sub("", str(x)) for x in face)
+            new = {title, *rest} - known
+            paging = _PAGING.match(batch) or _STEPS.match(batch) and (new or not _PUTS_IN.search(batch))
             loading = batch == "look" and face != before and recent.count(batch) < 4       # (to look again at what is still coming is none either)
             circling = not paging and not more and not loading and (batch in recent[-1:] or recent.count(batch) >= 2)
-            repeats = repeats + 1 if circling else 0
-            recent = (recent + [batch])[-12:] if not talk.blind else []        # (a first look at what it has not been shown yet is no step in a circle)
+            # ("the next one", said for each of twenty pictures: every time there was something it had not seen before. What puts something in is
+            # there twice all the same, and where next to nothing is new, a number that counts, a circle is hidden only for so long)
+            fewer = len(face) < fewest.setdefault(batch, len(face))        # one by one they are closed, deleted: that comes to an end by itself
+            fewest[batch] = min(fewest[batch], len(face))
+            still = face if _WAITS.fullmatch(batch) else tuple(_CLOCK.sub("", str(x)) for x in face)
+            goes_on = batch in recent[-1:] and still not in shown         # a figure goes up: it waits for a copy, makes the page larger
+            shown |= {face, still}
+            much = title in new or len(new) > 2 or fewer or bool(new and _NEXT.match(batch))
+            if circling and (new or fewer or goes_on) and not _PUTS_IN.search(batch) and (much or spared < 8):
+                circling, spared = False, spared + (not much)
+            known |= new
+            if not ex.scrolled:                    # (else it is their scrolling that it has to say so again for)
+                repeats = repeats + 1 if circling else 0
+                recent = (recent + [batch])[-12:] if not talk.blind else []        # (a first look at what it has not been shown yet is no step in a circle)
             if repeats >= 2 or repeats and batch in ("see", "look"):
                 self.emit({"type": "say", "text": "卡住了，先停在这里"})
                 return "fail"
@@ -1665,12 +2014,14 @@ class Agent(threading.Thread):
         lines = whole_commands(gen)
         with self._lock:
             self._streaming = True
+        ahead: list[str] = []                      # lines that were read before their turn
         try:
             while not r.status:
-                line = self._next_line(lines)
+                line = ahead.pop(0) if ahead else self._next_line(lines)
                 if line is None:
                     break
                 r.read += 1
+                self.brain.not_run(len(ahead))
                 if self.brain.last_stats.get("steered", 0) != plan:
                     plan += 1
                     self._new_plan(talk, r)
@@ -1685,8 +2036,10 @@ class Agent(threading.Thread):
                     elif line.strip():
                         r.prose.append(line.strip()[:50])
                     continue
+                if c.op == "confirm" and c.mode == "pay" and not self._see_ahead(ahead, lines, plan):
+                    continue                       # they have put it right meanwhile
                 self._running = str(c)
-                out = self._execute(c)
+                out = self._execute(c, [x for x in (parse(system.heard(line)) for line in ahead) if x])
                 self._running = ""
                 if out.ok:
                     r.ran.append(str(c))
@@ -1703,6 +2056,20 @@ class Agent(threading.Thread):
             with self._lock:
                 self._streaming = False
             gen.close()
+
+    def _see_ahead(self, ahead: list[str], lines, plan: int) -> bool:
+        """Read on to the button that a payment is about: the price on it belongs into the question. False: the plan is another one by now."""
+        while len(ahead) < 4 and not any(x and x.op in (*CLICKS, "turn", "key", "drag") and not x.maybe for x in (parse(system.heard(line)) for line in ahead)):
+            self.brain.not_run(1 + len(ahead))     # (a correction that comes now has to know that nobody has been asked)
+            line = self._next_line(lines)
+            if self.brain.last_stats.get("steered", 0) != plan:
+                ahead[:] = [line] if line is not None else []
+                return False
+            if line is None:
+                break
+            ahead.append(line)
+        self.brain.not_run(1 + len(ahead))
+        return True
 
     def _next_line(self, lines) -> str | None:
         waited = time.perf_counter()

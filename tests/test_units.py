@@ -23,6 +23,14 @@ def eq(label, got, want):
 
 # --- command parser
 c = parse('click "保存" #12')
+for line, text in (('confirm pay "抢 2 张票"', "抢 2 张票"), ("confirm pay抢 2 张票", "抢 2 张票"), ("confirm pay 抢 2 张票", "抢 2 张票"), ('confirm pay: "抢 2 张票"', "抢 2 张票"),
+                   ('confirm pay"抢 2 张票"', "抢 2 张票"), ("confirm pay：“抢 2 张票”", "抢 2 张票"), ('confirm "pay" "抢 2 张票"', "抢 2 张票"), ('confirm Pay "Subscribe"', "Subscribe")):
+    eq(line, (parse(line).mode, parse(line).text), ("pay", text))
+for line in ("confirm pay", "confirm pay:", 'confirm "pay"'):
+    eq(line, parse(line), None)
+for line in ('confirm "Pay 35 to Bob"', "confirm paypal login", 'confirm "付款 35 元"'):
+    eq(line, parse(line).mode, "")
+
 eq("click name", (c.op, c.name, c.target), ("click", "保存", 12))
 c = parse("click 7")
 eq("click bare", (c.op, c.name, c.target), ("click", "", 7))
@@ -171,10 +179,11 @@ eq("plan nothing known", fp2.plan("帮我把这封邮件转发给老王"), ([], 
 # --- what to make of something that was said
 from spacedive.dialogue import repair  # noqa: E402
 from spacedive.routing import Ctx, decide  # noqa: E402
+from spacedive.config import Config as _Config  # noqa: E402
 
 
 def _heard(text, state="working", **moment):
-    got = decide(text, Ctx(state=state, **moment))
+    got = decide(text, Ctx(state=state, settings=_Config(ignore_chatter=True), **moment))
     return got.kind, got.text
 
 

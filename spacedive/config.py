@@ -21,6 +21,7 @@ INSTALLED = (Path(sys.executable).resolve().parent == ROOT / "runtime"
              and (ROOT / "runtime" / "python313._pth").is_file())
 # On a Mac: opened as the program that installer/mac/build.py makes, whose launcher says where it is.
 APP = Path(os.environ["SPACEDIVE_APP"]) if MAC and os.environ.get("SPACEDIVE_APP") else None
+VERSION = "2.2.0"                  # (installer/build.py has it too)
 INSTALLED = INSTALLED or APP is not None
 
 
@@ -65,6 +66,7 @@ BUNDLED_CODEX = ROOT / "codex/codex.exe"
 
 DEFAULT_MODEL = "gpt-6.3-astra"
 EFFORT = "low"
+CAREFUL = "medium"                               # for what is written, where the model offers it
 MODEL_ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}")
 
 
@@ -115,6 +117,7 @@ class Config:
     action_speed: str = "balanced"    # deliberate | balanced | fast
     pointer: str = "own"              # own = draw our pointer, real one stays put; system = move the real pointer
     review: str = "ask"               # ask = wait for a yes; timed = proceed after review_seconds
+    review_all: bool = False          # False: asks only about secrets, money and what is gone for good; True: before all that sends or deletes
     review_seconds: float = 4.0
     # keys
     hotkey_open: str = "ctrl+alt+shift+l"
@@ -122,13 +125,17 @@ class Config:
     start_listening: bool = True
     keyboard_only: bool = False       # do not launch the microphone worker
     setup_complete: bool = False      # the installed app has an explicit input choice
-    ignore_chatter: bool = False      # treat unclassified speech as addressed to the assistant
+    ignore_chatter: bool = False      # False: whatever is said is meant for the assistant; True: it finds out who is spoken to, and lets the rest pass
     # looks
+    words_at: str = "auto"            # where the words come up: next to what they are about, or always at one place of the screen
+    words_time: float = 1.0           # how much longer than usual they stay
     text_scale: float = 1.0           # 0.8 .. 1.6
     glass: str = "standard"           # clear | standard | frosted
     glass_tone: str = "auto"          # auto = light over light things, dark over dark things | light | dark
     overlay_in_captures: bool = False  # True: screenshots show the overlay, and its glass can no longer see behind itself
     panel_anchor: str = "center"      # left | center | right
+    keep_log: bool = False            # what was said and done goes into data/session.log on this computer, and nowhere else
+    panel_at: list = field(default_factory=list)    # where they have dragged it (x, y); empty: at the top, see panel_anchor
     presets: dict = field(default_factory=dict)     # bundles of settings the person saved under a name
     extra: dict = field(default_factory=dict)
 

@@ -198,7 +198,7 @@ class World(Stage):
             self.fg = h
         return self.fg == h
 
-    focus_document = lambda self, h: True
+    focus_document = keyboard_to = lambda self, h: True
     wheel = lambda self, *a, **k: None
 
     hits = property(lambda self: [x[1] for x in self.log if isinstance(x, tuple) and x[0] == "hit"])
@@ -213,7 +213,7 @@ def pretend(case, w):
                            IsZoomed=lambda h: shown.get(h) == 3)
     for target, name, new in ((executor, "user32", fake), (P, "window_title", w.title), (P, "window_pid", lambda h: -1 if h == OURS else h),
                               (P, "process_name", w.program), (P, "window_class", lambda h: w.classes.get(h, "Main")),
-                              (P, "window_rect", lambda h: (0, 0, 500, 500)),
+                              (P, "window_rect", lambda h: (0, 0, 500, 500)), (effects.system, "saw_click", lambda x, y: True),
                               (P, "list_windows", lambda exclude_pid=None: [P.WindowInfo(h, t, w.program(h), h, False) for h, t in w.names.items() if h != OURS])):
         p = patch.object(target, name, new)
         p.start()
@@ -234,7 +234,7 @@ class Desk(unittest.TestCase):
         self.launcher = Mock(site=lambda n: None, is_url=lambda n: False, is_uri=lambda n: n.startswith("ms-"),
                              find_window=lambda n, ws: next((x for x in ws if n in x.title), None))
         self.control = Control(self.ev.append, ask=lambda text, rect=None: self.asked.append(text) or self.answer)
-        cfg = Mock(speeds=(0, 0, 0, 0), action_speed="fast", pointer="own")
+        cfg = Mock(speeds=(0, 0, 0, 0), action_speed="fast", pointer="own", review_all=True)
         self.ex = Executor(cfg, self.ev.append, w, w, self.launcher, self.control)
         self.ex._task_started -= 10
 
@@ -243,8 +243,9 @@ class Desk(unittest.TestCase):
         self.ex.new_batch()
         self.ex.look()
         self.ex.dirty = False
-        for line in lines:
-            out = self.ex.run(parse(line) if isinstance(line, str) else line)
+        plan = [parse(line) if isinstance(line, str) else line for line in lines]
+        for i, c in enumerate(plan):
+            out = self.ex.run(c, upcoming=plan[i + 1:i + 2] if c.mode == "pay" else None)          # (as Agent._read does)
             if not out.ok:
                 break
         return out
@@ -252,6 +253,25 @@ class Desk(unittest.TestCase):
 
 class AsBefore(Desk):
     """What the Mac's part had changed here by accident."""
+
+    def test_what_they_are_writing_into_a_cell_stays(self):
+        """They had typed 1234 into A1, without Enter, and asked for something else. The planner began with Esc."""
+        w = self.w
+        w.process = "excel.exe"
+        w.cell_editor = lambda: 6
+        self.do("key esc")
+        self.assertEqual(w.keys, ["enter"])
+        self.ex.words = "把这个订阅取消了，然后退出登录"
+        self.do("key esc")
+        self.assertEqual(w.keys, ["enter", "enter"])
+        for words in ("按一下 Esc", "取消输入，不要了"):          # but who says so means it
+            self.ex.words = words
+            self.do("key esc")
+            self.assertEqual(w.keys[-1], "esc", words)
+        self.ex.words = ""
+        self.ex.journal.append(("type", "80", "excel.exe"))    # what stands there now is ours
+        self.do("key esc")
+        self.assertEqual(w.keys[-1], "esc")
 
     def test_a_page_of_the_settings_that_are_open_already(self):
         self.w.open(5, "设置", process="systemsettings.exe")
@@ -375,8 +395,27 @@ class TakingBack(Desk):
             h["pre"], self.deaf = ("", 1, "explorer.exe"), deaf
             with patch.object(executor.folders, "place", lambda h: "D:/资料"), \
                     patch.object(executor.folders, "names", lambda path: frozenset(self.steps[-1])):
-                self.assertEqual(self.back(h, 1)[1], 1 + deaf)
+                self.assertEqual(self.back(h, 1), ("done", 1 + deaf))      # (and the disk knows that it is done)
             self.assertEqual(self.steps, [["旧的"], ["合同.txt"]])
+
+    def test_a_name_that_is_gone_again_does_not_bring_back_what_was_deleted(self):
+        """Seen on a Mac: one file deleted, one renamed. The new name was gone after one Undo, "done" it said, and the deleted one stayed in the bin."""
+        f = "explorer.exe"
+        name = [("click", "合同", f), ("key", "f2", f), ("type", "素材\n", f)]
+        for more in ([("click", "旧的", f), ("key", "delete", f)], [("drag", "旧的", f)], [("click", "旧的", f), ("key", "ctrl+x", f), ("key", "ctrl+v", f)],
+                     [("rclick", "旧的", f), ("click", "删除(D)", f)], [("click", "旧的", f), ("key", "ctrl+x", f), ("click", "粘贴", f)]):
+            h = self.folder(["旧的", "合同.txt"], ["合同.txt"], ["素材.txt"])
+            h["journal"] = more + name
+            self.assertEqual(self.back(h), ("", 0), more)                  # it is for the model, which is told how many there were
+            self.assertEqual(undo_count(h["journal"], guess=True), 2, more)
+        for more in ([], [("key", "delete", f)], [("key", "backspace", f)]):         # a name alone, also where the old one was emptied first
+            h = self.folder(["合同.txt"], ["素材.txt"], takes=0.0)
+            h["journal"] = name[:2] + more + name[2:]
+            self.assertEqual(self.back(h), ("done", 1), more)
+        own = [("click", "放到这里", f)]                                    # what only the menus of another system are called
+        self.assertEqual(undo_count(own + name, guess=True), 1)
+        with patch.object(executor.system, "MOVES", re.compile("放到这里")):
+            self.assertEqual(undo_count(own + name, guess=True), 2)
 
     def word(self):
         """A document as Word shows it: what is in it is not listed, but it tells what stands before the caret."""
@@ -393,6 +432,63 @@ class TakingBack(Desk):
         h = self.task("key enter", 'type "预算还没批"')
         self.assertEqual(self.back(h), ("done", 2))
         self.assertEqual(self.steps, ["本周进度如下"])
+
+    def test_words_that_were_deleted_first_are_not_forgotten(self):
+        """"把这段换成……": the new words were gone after one Undo, "done" it said, and what had been cut out was not back."""
+        self.word()
+        self.w.on["delete"] = lambda: self.steps.append("")
+        for first in ("key delete",):
+            h = self.task(first, 'type "预算还没批"')
+            self.assertEqual(self.back(h)[0], "", first)
+
+    def test_what_they_wrote_there_before_stays_though_the_caret_was_elsewhere(self):
+        """Seen on a Mac: "add this at the end" with the caret at the top. The program had not yet gone to the end when it was asked where the caret is;
+        after Undo it was not there again, and two more took their own words."""
+        for more in ((), ("key enter",)):
+            self.word()
+            self.steps.append("本周进度如下，已完成")                         # that was the person
+            top = [""]
+            self.w.text_before_caret = lambda n: top[0] if top else self.steps[-1][-n:]
+            text, enter = self.w.on["text"], self.w.on["enter"]
+            self.w.on["text"], self.w.on["enter"] = lambda: (top.clear(), text()), lambda: (top.clear(), enter())
+            h = self.task("key ctrl+end", *more, 'type "预算还没批"')
+            self.assertEqual(self.back(h), ("done", 1 + len(more)))
+            self.assertEqual(self.steps, ["本周进度如下", "本周进度如下，已完成"])
+
+    def test_quotes_and_line_ends_of_the_document_cost_them_no_words(self):
+        """Word had put its own quotes for what was typed, or the lines above ended in two characters: it was not known again, and Undo went on into
+        what they had written themselves."""
+        for theirs, ours in (("Weekly report, done by me", "The budget isn't approved yet, send me your comments by Friday"), ("\r\n".join(f"第{i}行写了些什么" for i in range(20)), "预算还没批"),
+                             ("本周进度如下，已完成", 'teh "重点"：预算还没批，请各位在周五之前把意见发给我')):
+            self.word()
+            self.steps[:] = ["更早", theirs]
+            top = [""]                                             # the caret was not yet where it was told to go
+            self.w.text_before_caret = lambda n: top[0] if top else self.steps[-1][-n:]
+            text = self.w.on["text"]
+            self.w.on["text"] = lambda: (top.clear(), text())
+            h = self.task("key ctrl+end", Command("type", text=ours))
+            self.steps.append(self.steps.pop().replace("isn't", "isn’t").replace('"重点"', "“重点”").replace("teh", "the"))
+            self.back(h)
+            self.assertEqual(self.steps, ["更早", theirs])
+
+    def test_a_first_word_that_was_corrected_does_not_end_it_half_way(self):
+        """Word made "Hello" of "hello", which is a step of its own: then the first word was "gone", and "hello " stayed."""
+        self.word()
+        self.steps[:] = ["更早", "Weekly report\r"]
+        ours = "hello everyone, please send me your comments by Friday"
+        self.w.on["text"] = lambda: (self.steps.extend("Weekly report\r" + s for s in ("hello ", "Hello ", "Hello" + ours[5:])), setattr(self.w.st(self.w.kb), "value", None))
+        h = self.task(Command("type", text=ours))
+        self.assertEqual(self.back(h), ("done", 3))
+        self.assertEqual(self.steps, ["更早", "Weekly report\r"])
+
+    def test_a_document_they_write_in_meanwhile_is_left_to_the_model(self):
+        self.word()
+        h = self.task("key enter", 'type "预算还没批"')
+        undo = self.w.on["ctrl+z"]
+        with patch.object(executor.person, "last", 0.0):
+            self.w.on["ctrl+z"] = lambda: (undo(), time.sleep(0.02), setattr(executor.person, "last", time.monotonic()))
+            self.assertEqual(self.back(h), ("", 1))
+        self.assertEqual(h["pressed"], 1)
 
     def test_nothing_is_pressed_when_the_caret_was_moved(self):
         self.word()
@@ -425,7 +521,7 @@ class Hazards(Desk):
         self.assertTrue(self.do('expect "陈静" 1').ok)
         self.w.writing, at[1] = ("周报", "", ""), 40                          # a ribbon that is drawn is no part of the document
         self.assertTrue(self.do('expect "陈静" 1').ok)
-        self.w.writing, at[1] = ("周" * 1500, "", ""), 400                    # and of a long one only a part is known
+        self.w.writing, at[1] = ("周" * P.AROUND, "", ""), 400                    # and of a long one only a part is known
         self.assertTrue(self.do('expect "陈静" 1').ok)
 
     def test_a_copy_is_waited_for_until_all_of_it_is_there(self):
@@ -902,6 +998,29 @@ class Keyboard(Desk):
         self.ex.view, self.ex.pictured = None, (1, P.window_rect(1), view)
         self.assertEqual(self.do("tap 50 60").status, "stale")                # planned on this very window: it may have been scrolled since
 
+    def test_a_place_in_a_picture_is_no_good_once_they_have_scrolled_there(self):
+        """They scrolled the chats by two rows while the model wrote its reply, and the message went to somebody else."""
+        w = self.w
+        w.put("付款")
+        left, top = w.st(w.holds[1][-1]).rect[:2]
+        w.does["付款"] = lambda: w.events.note(0x8000, {1}, ("x",))
+
+        def tap(turned, guide=False):
+            self.ex.new_batch()
+            self.ex.look()
+            self.ex.view = {"w": 500, "h": 500, "left": left - 50, "top": top - 50, "win_w": 500, "win_h": 500, "at": 10.0}
+            self.ex.dirty, self.ex.guide_only = False, guide
+            self.asked.clear(), w.log.clear(), self.ev.clear()
+            with patch.object(executor.person, "turned", turned):
+                return self.ex.run(parse("tap 60 60")).status, len(w.hits), len(self.asked), sum(e["type"] == "annotate" for e in self.ev)
+        self.assertEqual(tap({1: 11.0}), ("stale", 0, 0, 0))                  # (nor are they asked about what lay there before)
+        self.assertEqual(tap({1: 11.0}, guide=True), ("stale", 0, 0, 0))
+        for turned in ({}, {1: 9.0}, {2: 11.0}):                              # before the picture, and in another window: that costs nothing
+            self.assertEqual(tap(turned), ("ok", 1, 1, 0), turned)
+            self.assertEqual(tap(turned, guide=True), ("ok", 0, 0, 1), turned)
+        self.ex._glide_to = lambda *a: executor.person.turned.update({1: 11.0})      # while our pointer was on its way
+        self.assertEqual(tap({}), ("stale", 0, 1, 0))
+
     def test_a_menu_that_needs_a_moment_is_waited_for(self):
         w = self.w
         w.put("更多")
@@ -956,68 +1075,300 @@ class Keyboard(Desk):
         self.w.swallow = True
         self.assertEqual(self.do('type "再见"').status, "unproved")
 
-    def test_a_hand_on_the_mouse_is_noticed_right_after_our_own_click(self):
-        w, ex = self.w, self.ex
-        spot = [300, 300]
-        w.cursor = lambda: tuple(spot)
-        ex.baseline()
-        w.last_mouse = time.monotonic()
-        w.left_at = ((500, 500), (300, 300))                 # Windows was asked where it is before it had moved it
-        spot[:] = 503, 498                                   # where we left it, but for a tremble
-        self.assertFalse(ex.user_touched())
-        spot[:] = 560, 470
-        self.assertTrue(ex.user_touched())
-        w.last_mouse = 0.0
-
-    def test_a_hand_that_comes_while_something_is_typed(self):
-        """Seen live: the mouse was bumped while a cell was filled in, and the work went on for a second as if nobody were there."""
-        w, ex = self.w, self.ex
+    def test_to_move_the_mouse_is_not_to_take_over(self):
+        """The person's wish: "let it use its own mouse, and I go on using mine". A bump of the mouse stopped the whole task, and it
+        waited for "go on"."""
+        w, ex, them = self.w, self.ex, executor.person
         spot = [300, 300]
         w.cursor = lambda: tuple(spot)
         w.kb = w.put("B2", "edit", value="")
-        ex._task_started = 0.0
-        ex.baseline()
-        w.on["text"] = lambda: spot.__setitem__(0, 420)
-        self.assertTrue(self.do('type "75"').ok)
-        self.assertTrue(ex.user_touched())
-        ex.baseline()                                        # they said "go on": there it belongs now
-        self.assertFalse(ex.user_touched())
+        with patch.multiple(them, works=True, last=0.0, moved=0.0):
+            ex._task_started = 0.0
+            w.on["text"] = lambda: (spot.__setitem__(0, 700), setattr(them, "moved", time.monotonic()))
+            self.assertTrue(self.do('type "75"').ok)
+            self.assertFalse(ex.user_touched())
 
-    def test_a_pointer_read_somewhere_else_once_is_nobodys_hand(self):
-        """Seen live: right after our own click it was read elsewhere, nobody had touched the mouse, and the task stood still for good."""
-        w, ex = self.w, self.ex
-        reads = [(500, 500), (900, 200), (500, 500)]
-        w.cursor = lambda: reads.pop(0) if len(reads) > 1 else reads[0]
-        ex.baseline()
-        w.left_at, w.last_mouse = ((500, 500),), time.monotonic()
-        self.assertFalse(ex.user_touched())
-        self.assertEqual((reads, ex.touched_at), ([(500, 500)], []))
-        w.last_mouse = 0.0
+    def test_a_click_in_the_middle_of_a_long_text_ends_it_there(self):
+        """The rest went in where they had clicked."""
+        w, ex, them = self.w, self.ex, executor.person
+        w.kb = w.put("正文", "edit", value="")
+        asked = []
+        ex._alive = lambda: asked.append(1) or "resumed"
+        with patch.multiple(them, works=True, last=0.0):
+            ex._task_started = 0.0
+            self.assertFalse(ex._between())
+            self.assertEqual(asked, [])
+            them.last = time.monotonic()
+            self.assertTrue(ex._between())                   # it stood still until they said "go on", and does not go on typing blindly
+            self.assertEqual(asked, [1])
 
-    def test_our_own_hand_is_not_taken_for_the_persons(self):
-        """Seen live: the pointer was looked at in the middle of our own click, and the app stopped to let the person have the mouse."""
+    @unittest.skipUnless(sys.platform == "win32", "what Windows reports of its devices")
+    def test_keys_in_our_own_bar_are_no_taking_over(self):
+        from spacedive import person
+        them = person.Person()
+        with patch.object(person, "_window_in_front_is_ours", lambda: True):
+            them.heard_key(0x41)
+            self.assertEqual(them.last, 0.0)
+        with patch.object(person, "_window_in_front_is_ours", lambda: False):
+            them.heard_key(0x41)
+            self.assertGreater(them.last, 0)
+            self.assertEqual(them.wrote, them.last)
+            written, them.last = them.wrote, 0.0
+            down: set = set()
+            with patch.object(person.user32, "GetAsyncKeyState", lambda k: 0x8000 if k in down else 0, create=True):
+                for key, held, writes in ((0x20, 0x5B, False), (0x43, 0x11, True), (0x56, 0x11, True), (0x20, 0, True)):      # another input method; copied, pasted, a space
+                    them.wrote, down = 0.0, {held}
+                    them.heard_key(key)
+                    self.assertEqual(bool(them.wrote), writes, (key, held))
+            them.wrote, them.last = written, 0.0
+            for key in (0x0D, 0x1B, 0x09, 0x26, 0x70):       # Return, Escape, Tab, an arrow, F1: nothing is written with them
+                them.heard_key(key)
+                self.assertEqual(them.wrote, written, key)
+
+    @unittest.skipUnless(sys.platform == "win32", "what Windows reports of its devices")
+    def test_our_hotkey_forgives_itself_and_nothing_before_it(self):
+        from spacedive import person
+        them = person.Person()
+        with patch.object(person, "_window_in_front_is_ours", lambda: False), patch.object(person, "_window_under_pointer_is_ours", lambda: False):
+            them.heard_mouse(0x1, 0)
+            clicked = them.last = them.last - 1.0
+            them.heard_key(0x44)
+            them.pardon()
+            self.assertEqual(them.last, clicked)
+            them.heard_key(0x44)                             # (held down it comes again and again)
+            self.assertEqual(them.last, clicked)
+            for again in (0, 3):                             # they wrote right up to it: none of that is forgotten with the hotkey, whose key may have come more than once by then
+                them = person.Person()
+                for key in (0x42, 0x43, 0x46):
+                    them.heard_key(key)
+                    typed = them.last = them.last - 0.1
+                was = dict(them.pressed)
+                time.sleep(0.02)
+                for _ in range(1 + again):
+                    them.heard_key(0x44)
+                them.pardon()
+                self.assertEqual((them.last, them.pressed), (typed, was), again)
+            them = person.Person()                           # (with nothing written before it, nothing has been written)
+            them.heard_key(0x44)
+            them.pardon()
+            self.assertEqual(them.wrote, 0.0)
+
+    @unittest.skipUnless(sys.platform == "win32", "what Windows reports of its devices")
+    def test_the_wheel_is_heard_and_over_which_window(self):
+        from spacedive import person, system
+        them, t = person.Person(), time.monotonic() - 1
+        with patch.object(person, "_under_pointer", lambda: 77), patch.object(person.user32, "GetAncestor", lambda h, how: 42, create=True), \
+                patch.object(person, "_ours", lambda h: False), patch("spacedive.actions.person", them):
+            them.heard_mouse(0, True)
+            self.assertFalse(system.scrolled_since(t, 42))
+            them.heard_mouse(0x400, 0)
+            self.assertTrue(system.scrolled_since(t, 42))
+            self.assertFalse(system.scrolled_since(t, 43))
+            self.assertFalse(system.scrolled_since(time.monotonic() + 1, 42))
+            self.assertEqual(them.last, 0.0)                 # to scroll is no taking over
+
+    @unittest.skipUnless(sys.platform == "win32", "what Windows reports of its devices")
+    def test_what_they_press_is_noted_for_the_undo_that_may_know_of_it(self):
+        from spacedive import person, system
+        them, t, at, keys = person.Person(), time.monotonic() - 1, [0], []
+        them.works = True
+        kinds = {1: ("explorer.exe", "CabinetWClass", 51), 2: ("explorer.exe", "CabinetWClass", 52), 3: ("explorer.exe", "Progman", 53),
+                 4: ("explorer.exe", "Shell_TrayWnd", 53), 5: ("winword.exe", "OpusApp", 60), 6: ("winword.exe", "#32770", 60), 7: ("weixin.exe", "Main", 70), 8: ("app.exe", "Main", 0)}
+        name = {pid: program for program, _, pid in kinds.values() if pid}
+        said = lambda *hwnds: [h for h in hwnds if system.pressed_since(t, [h])]  # noqa: E731
+        fake = Mock(GetAncestor=lambda h, how: h.value, GetForegroundWindow=lambda: at[0], GetAsyncKeyState=lambda k: -0x8000 if k in keys else 0)
+        with patch("spacedive.actions.person", them), patch.object(person, "user32", fake), patch.object(person, "_under_pointer", lambda: at[0]), \
+                patch.object(person, "_ours", lambda h: h == 9), patch.object(P, "window_pid", lambda h: kinds.get(h, ("", "", 0))[2]), \
+                patch.object(P, "window_class", lambda h: kinds.get(h, ("", "", 0))[1]), patch.object(P, "process_name", lambda pid: name.get(pid, "")):
+            def do(hwnd, key=0x41, *more):
+                them.pressed, them.last = {}, 0.0
+                at[0] = hwnd
+                them.heard_key(key) if key else (them.heard_mouse(0x1, 0), them.heard_mouse(0x2, 0))
+                return said(1, 2, 3, 5, 6, 7)
+            for key in (0x41, 0):
+                self.assertEqual(do(7, key), [7])
+                self.assertEqual(do(5, key), [5, 6])         # a dialog is a part of its program, and so is another document
+                self.assertEqual(do(6, key), [5, 6])
+                for folder in (1, 2, 3):                     # these have one Undo together, whichever process they are in
+                    self.assertEqual(do(folder, key), [1, 2, 3])
+                self.assertEqual((do(4, key), do(9, key)), ([], []))             # the taskbar, and our own bar
+                self.assertEqual(do(8, key), [1, 2, 3, 5, 6, 7])                 # where that was cannot be told
+            keys.append(0x12)
+            self.assertEqual((do(1, 0x09), them.last > 0), ([], True))           # Alt+Tab
+            keys.clear()
+            self.assertEqual((do(1, 0x1B), them.last > 0), ([], True))           # Escape, which is also how they stop us: it is a takeover all the same
+            self.assertEqual(do(1, 0x09), [1, 2, 3])
+            self.assertEqual((said(8), system.pressed_since(t), system.pressed_since(time.monotonic() + 1, [1])), ([8], True, False))
+            do(7, 0)
+            them.heard_mouse(0x1, 0)
+            time.sleep(0.02)
+            at[0] = 2
+            them.heard_mouse(0, True)
+            them.heard_mouse(0x2, 0)                         # a file from the chat, dropped into the folder
+            self.assertEqual(said(1, 5, 7), [1, 7])
+            do(1)
+            them.last -= 1                                   # and our hotkey, pressed while a chat was in front, is none in there
+            at[0] = 7
+            them.heard_key(0x44)
+            self.assertEqual(said(1, 7), [1, 7])
+            them.pardon()
+            self.assertEqual(said(1, 7), [1])
+            do(5)
+            for n in range(100, 400):                        # it is not kept for ever, and what is forgotten may have been anywhere
+                them._note(n)
+            self.assertEqual((len(them.pressed) < 60, said(1, 5)), (True, [1, 5]))
+            them.works = False
+            self.assertEqual((do(7), system.pressed_since(time.monotonic() + 1)), ([1, 2, 3, 5, 6, 7], False))          # nothing is heard
+
+    def test_a_click_or_a_key_of_theirs_is(self):
+        w, ex, them = self.w, self.ex, executor.person
+        w.cursor = lambda: (640, 480)
+        with patch.multiple(them, works=True, last=0.0):
+            ex._task_started = 0.0
+            them.last = time.monotonic()
+            self.assertTrue(ex.user_touched())
+            self.assertEqual(ex.touched_at, [640, 480])
+            ex.go_on()                                       # they said "go on": that is forgiven
+            ex.excused -= 0.4
+            them.last = ex.excused
+            self.assertFalse(ex.user_touched())
+            ex.grace()                                       # what they did a moment before the task began was how they gave it
+            them.last = time.monotonic()
+            self.assertFalse(ex.user_touched())
+
+    def test_what_they_do_by_hand_is_known_also_when_the_task_is_over(self):
+        """It is about to be taken back then, and nothing of theirs may go with it."""
+        from spacedive import system
+        with patch("spacedive.actions.person") as them:
+            for on in (True, False):
+                system.at_work(on)
+            them.listen.assert_called_once_with()
+
+    def test_what_was_not_clicked_for_their_hand_is_looked_at_again(self):
+        w = self.w
+        w.put("画布"), w.put("发送")
+        for line in ('click "发送"', "tap 60 60"):
+            with patch.object(executor.person, "last", 0.0):
+                self.ex.new_batch()
+                self.ex.look()
+                left, top = w.st(w.holds[1][0]).rect[:2]
+                self.ex.view, self.ex.dirty = {"w": 500, "h": 500, "left": left - 50, "top": top - 50, "win_w": 500, "win_h": 500}, False
+                w.click = lambda *a, **k: setattr(executor.person, "last", time.monotonic() + 0.02) or False
+                out = self.ex.run(parse(line))
+                self.assertEqual(out.status, "stale", line)
+                self.assertIn("themselves", out.note)
+
+    def test_a_button_they_hold_down_is_in_the_way_of_our_mouse_and_of_nothing_else(self):
+        """They were dragging a file and said "点第三行": our click let go of it in the middle of the way. "音量大一点" need not wait for that."""
+        w, ex, them = self.w, self.ex, executor.person
+        box = w.st(w.put("发送")).rect
+        w.does["发送"] = lambda: w.events.note(0x8000, {1}, ("x",))
+        down, wait, later = [1], self.control.stand_still, []
+        view = {"w": 500, "h": 500, "left": box[0] - 50, "top": box[1] - 50, "win_w": 500, "win_h": 500}
+
+        def run(line, *meanwhile):
+            """And what happens while it stands still, one after the other. At last somebody says "go on"."""
+            def stand(asked):
+                later[:] = [threading.Timer(0.25 * i, do) for i, do in enumerate((*meanwhile, self.control.go_on), 1)]
+                got = wait(asked)
+                [t.start() for t in later]
+                return got
+            ex.new_batch(), ex.look(), ex.grace(), w.log.clear(), self.ev.clear(), later.clear()
+            ex.view, ex.dirty, down[:] = view, False, [1]
+            with patch.object(self.control, "stand_still", stand):
+                out = ex.run(parse(line))
+            went = [t.is_alive() for t in later]             # what of that had not happened yet when it went on
+            [t.cancel() for t in later]
+            return out.status, len(w.hits), sum(e["type"] == "paused" for e in self.ev), sum(went)
+        press = lambda: setattr(them, "last", time.monotonic())  # noqa: E731
+        with patch.multiple(them, works=True, last=0.0), patch.object(them, "holds", lambda: bool(down)):
+            for line in ("key volumeup", 'type "你好"'):
+                self.assertEqual(run(line), ("ok", 0, 0, 0), line)
+            self.assertEqual(run('click "发送"', down.clear), ("ok", 1, 1, 1))           # it goes on by itself once they have let go
+            self.assertEqual(run("tap 60 60", down.clear), ("stale", 0, 1, 1))           # (what they dropped may lie there now)
+            self.assertEqual(run('click "发送"', lambda: (down.clear(), press())), ("stale", 0, 1, 0))         # but they went on working there
+            self.assertEqual(run('click "发送"', press, down.clear), ("stale", 0, 1, 0))
+            self.assertEqual(run('click "发送"', lambda: (self.control.hold.set(), down.clear())), ("ok", 1, 1, 0))      # "wait" is not over with that
+            down[:], ex._task_started, them.last = [1], time.monotonic() - 10, 0.0
+            self.assertFalse(ex.user_touched())              # nor does it stop a model that is being waited for
+
+    @unittest.skipUnless(sys.platform == "win32", "what Windows reports of its devices")
+    def test_which_button_is_held_by_them(self):
+        from spacedive import person
+        them, down, ours = person.Person(), [1], [False]
+        with patch.object(person, "user32", Mock(GetAsyncKeyState=lambda k: -0x8000 if k in down else 0, RegisterRawInputDevices=lambda *a: 1)), \
+                patch.object(person, "_window_under_pointer_is_ours", lambda: ours[0]), patch.object(person, "undo_of", lambda h: 0):
+            self.assertFalse(them.holds())                   # (it is down, and that is our own hand)
+            them.heard_mouse(0x1, 0)
+            them.heard_mouse(0, True)
+            self.assertTrue(them.holds())
+            them.heard_mouse(0x2, 0)
+            self.assertFalse(them.holds())
+            ours[0] = True
+            them.heard_mouse(0x1, 0)                         # they move our own panel aside
+            self.assertFalse(them.holds())
+            ours[0] = False
+            them._ask(0, True)                               # pressed before it was listened to
+            self.assertTrue(them.holds())
+            down.clear()                                     # let go of where we do not hear it
+            self.assertFalse(them.holds())
+
+    def test_where_it_is_not_heard_the_keys_that_are_down_have_to_do(self):
         w, ex = self.w, self.ex
-        spot = [300, 300]
-        w.cursor = lambda: tuple(spot)
-        ex.baseline()
-        moving, done = threading.Event(), threading.Event()
+        down = []
+        with patch.multiple(executor.person, works=False, last=0.0), patch.object(executor, "user32", Mock(GetAsyncKeyState=lambda k: 0x8000 if k in down else 0)):
+            ex._task_started = w.last_inject = 0.0
+            self.assertFalse(ex.user_touched())
+            down.append(0x41)
+            self.assertTrue(ex.user_touched())
+            w.last_inject = time.monotonic()                 # it may be one of ours that is still read as down
+            self.assertFalse(ex.user_touched())
+
+    def test_nobody_is_asked_while_our_own_hand_is_busy(self):
+        w, ex = self.w, self.ex
+        held, done = threading.Event(), threading.Event()
 
         def click():
             with w.hand:
-                spot[:] = 900, 500                           # moved, and not written down yet
-                moving.set()
+                held.set()
                 done.wait(2)
-                w.left_at, w.last_mouse = ((900, 500),), time.monotonic()
-        t = threading.Thread(target=click)
-        t.start()
-        moving.wait(2)
-        self.assertFalse(ex.user_touched())
-        done.set()
-        t.join()
-        self.assertFalse(ex.user_touched())
-        spot[:] = 700, 500
-        self.assertTrue(ex.user_touched())
-        w.last_mouse = 0.0
+        with patch.multiple(executor.person, works=True, last=0.0):
+            ex._task_started = 0.0
+            t = threading.Thread(target=click)
+            t.start()
+            held.wait(2)
+            executor.person.last = time.monotonic()
+            self.assertFalse(ex.user_touched())
+            done.set()
+            t.join()
+            self.assertTrue(ex.user_touched())
+
+    def test_after_a_click_of_theirs_it_looks_again(self):
+        """"张三" went into the box they had clicked: where the keyboard was had only been noted after their click."""
+        w, ex, them = self.w, self.ex, executor.person
+        w.kb = w.put("收件人", "edit", value="")
+        for clicks, waited, want in ((True, False, "resumed"), (False, True, "ok"), (True, True, "resumed")):
+            with patch.multiple(them, works=True, last=0.0):
+                ex.excused = ex._task_started = 0.0
+                self.control.resume.clear()
+                if waited:
+                    self.control.hold.set()
+                if clicks:
+                    them.last = time.monotonic()
+                threading.Timer(0.15, lambda: (self.control.hold.clear(), self.control.resume.set())).start()
+                self.assertEqual(ex._alive(), want, (clicks, waited))
+
+    def test_a_clock_that_goes_on_is_no_proof(self):
+        from spacedive import effects
+        w = self.w
+        w.put("分享")
+        clock = w.put("00:01", "text")
+        for busy, want in ((set(), "tree_changed"), ({("clock",)}, "none")):
+            watch = effects._Watch(w, None, 1)
+            watch.before = w.snapshot()
+            watch.runs = bool(busy)
+            w.st(clock).name = w.st(clock).name + "0"
+            self.assertEqual(watch.compare()[0], want, busy)
 
     def test_text_does_not_end_up_in_a_search_box_by_accident(self):
         w = self.w
@@ -1143,12 +1494,394 @@ class Asking(Desk):
             self.assertEqual(self.do(line).status, "refused", line)
         self.assertEqual((self.asked, w.hits), (["清空", "发布", "删除"], []))
 
+    def test_after_a_no_what_is_open_for_it_may_go(self):
+        """system.given_up is told of a no, and of nothing else: not of a yes, of a stop, or of something else that was said instead."""
+        w, told = self.w, []
+        w.put("清空")
+        stop, instead = lambda: self.control.stop.set(), lambda: setattr(self.control, "preempt", True)
+        with patch.object(executor.system, "given_up", lambda ex, what: told.append((ex is self.ex, what))):
+            for answer, meanwhile, want in ((False, None, [(True, "清空")]), (True, None, []), (False, stop, []), (False, instead, [])):
+                told.clear()
+                self.ex.begin(risk="删除")
+                self.control.ask = lambda text, rect=None: (meanwhile and meanwhile(), answer)[1]        # noqa: B023
+                self.do('click "清空"')
+                self.assertEqual(told, want, (answer, meanwhile))
+                self.control.stop.clear()
+                self.control.preempt = False
+
+    def test_what_was_open_when_it_began_is_noted_once(self):
+        """A panel this task opened is there at the next look, and is no panel of theirs for that. One that they open in a pause is."""
+        there = {1, 7}
+        with patch.object(executor.system, "there_now", lambda: set(there)):
+            self.ex.begin()
+            there.add(8)
+            self.w.open(8, "存储", "取消")
+            for _ in range(2):
+                self.ex.look()
+                self.ex._planned_on(self.ex.snap)
+            self.assertEqual(self.ex._theirs, {1, 7})
+            self.assertIn(8, self.ex._mine)
+            there.add(9)
+            with patch.multiple(executor.person, works=True, last=time.monotonic()):
+                self.ex.excused = self.ex._task_started = 0.0
+                self.control.resume.clear()
+                threading.Timer(0.1, lambda: (self.control.hold.clear(), self.control.resume.set())).start()
+                self.assertEqual(self.ex._alive(), "resumed")
+            self.assertEqual(self.ex._theirs, {1, 7, 9})
+            self.ex.begin()
+            self.assertEqual(self.ex._theirs, {1, 7, 8, 9})
+
+    def box(self, says, *buttons, title="删除文件", words="把合同删了", on=None):
+        """A box of Windows that asks something, and what they had said before."""
+        w = self.w
+        self.asked.clear()
+        w.pressed.clear()
+        w.hits.clear()
+        self.ex.begin(words=words)
+        w.open(2, title, (says, "text"), *buttons, cls="#32770")
+        w.kb = next(e for e in w.holds[2] if e.name == (on or buttons[0]))
+
+    def test_a_plain_yes_is_as_much_as_the_box_says(self):
+        self.ex.cfg.review_all = False
+        gone, bin_ = "确定要永久删除此文件吗？", "确定要把此文件放入回收站吗？"
+        self.answer = False
+        for says, asked in ((gone, ["永久删除"]), (bin_, [])):
+            for line in ('click "是(Y)"', "key enter", "key alt+y"):
+                self.box(says, "是(Y)", "否(N)")
+                out = self.do(line)
+                self.assertEqual((self.asked, out.status == "refused"), (asked, bool(asked)), (says, line))
+            for line in ('click "否(N)"', "key alt+n"):
+                self.box(says, "是(Y)", "否(N)")
+                self.do(line)
+                self.assertEqual(self.asked, [], (says, line))
+            self.box(says, "是(Y)", "否(N)", on="否(N)")                            # Enter presses the one that has the keyboard
+            self.do("key enter")
+            self.assertEqual(self.asked, [], says)
+
+    def test_a_box_that_says_there_is_no_way_back_is_for_good_under_any_name(self):
+        """Its button is called 删除 and not 是: then only that was looked at, and what they had ordered to be deleted went for good."""
+        self.ex.cfg.review_all = self.answer = False
+        for says, name, asked in (("此操作无法撤销", "删除(D)", True), ("确定要永久删除此文件吗？", "确定删除(D)", True), ("This action cannot be undone.", "Delete (D)", True), ("You can't undo this.", "Delete (D)", True),
+                                  ("确定要把此文件放入回收站吗？", "删除(D)", False), ("可以从回收站恢复", "Delete (D)", False), ("卸载后无法恢复，要删除豆包吗？", "删除(D)", False),
+                                  *(("确定要永久删除这 3 张照片吗？", n, True) for n in ("删除 3 项", "删除 3 张照片", "删除(3)", "删除 (3)", "删除所选的 3 个文件", "Delete (3)"))):
+            for line in (f'click "{name}"', "key enter", "key alt+d")[:3 if asked and "(D)" in name else 1]:
+                self.box(says, name, "取消")
+                self.do(line)
+                self.assertEqual(self.asked, ["永久删除"] if asked else [], (says, line))
+
+    def test_so_is_a_page_that_says_it_over_the_button(self):
+        w = self.w
+        self.ex.cfg.review_all = self.answer = False
+        for says, name, at, asked in (("删除后无法恢复，确定删除吗？", "删除", (400, 300, 700, 330), True), ("删除后无法恢复，确定删除吗？", "确定", (400, 300, 700, 330), True), ("This can’t be undone.", "Delete", (400, 300, 700, 330), True),
+                                      ("可以在回收站里找回", "删除", (400, 300, 700, 330), False), ("账号注销后无法恢复", "确定", (400, 300, 700, 330), False), ("已永久删除 3 个文件", "确定", (400, 300, 700, 330), False),
+                                      *((says, "删除", (400, 300, 700, 330), False) for says in ("有效期：永久有效", "永久链接 https://x.cn/a", "永久会员")), ("Permanent link", "Delete", (400, 300, 700, 330), False),
+                                      *((says, "删除", (400, 300, 700, 330), True) for says in ("文件会从 iCloud 云盘中永久移除", "将永久地从 iCloud 中删除", "删除是永久的")), ("This action is permanent.", "Delete", (400, 300, 700, 330), True),
+                                      ("删除后无法恢复", "删除", (400, 900, 700, 930), False), ("删除后无法恢复", "删除", (1500, 300, 1800, 330), False), ("删除后无法恢复", "删除", (400, -80, 700, -50), False)):               # (that belongs to something else)
+            self.ex.begin(words="把这个对话删了，点确定")
+            w.open(2, "对话 - Google Chrome", cls="Chrome_WidgetWin_1", process="chrome.exe")
+            w.put(says, "text", rect=at)
+            for kind in ("button", "link", "menu"):
+                self.asked.clear()
+                e = w.put(name, kind, rect=(640, 380, 720, 412))
+                self.do(f'click "{name}"')
+                self.assertEqual(self.asked, ["永久删除"] if asked else [], (says, name, at, kind))
+                w.gone(e)
+        w.put("删除后无法恢复", "text", rect=(400, 300, 700, 330)).hwnd = 1                      # and this to another window
+        w.put("删除", rect=(640, 380, 720, 412))
+        self.asked.clear()
+        self.do('click "删除"')
+        self.assertEqual(self.asked, [])
+
+    def test_what_the_system_knows_of_a_box_counts_more_than_what_stands_over_the_button(self):
+        w = self.w
+        self.ex.cfg.review_all = self.answer = False
+        for known in ("立即删除「合同.txt」", "不保存「周报」"):                       # (on a Mac a box beside 存储 calls it 删除 too)
+            self.asked.clear()
+            self.ex.begin(words="整理一下")
+            w.open(2, "", ("你无法撤销此操作。", "text"), "删除", "取消")
+            with patch.object(executor.system, "really", lambda *a: known):
+                self.do('click "删除"')
+            self.assertEqual(self.asked, [known])
+
+    def test_what_was_not_saved_is_gone_as_well_unless_they_said_so(self):
+        self.ex.cfg.review_all = False
+        says = "是否将更改保存到 周报？"
+        self.answer = False
+        for words, lost in (("把记事本关了", True), ("把记事本关了，不用保存", False), ("把下载里的旧安装包扔掉，然后把记事本关了", True), ("关掉记事本，别丢掉我写的东西", True),
+                            ("不要保存到桌面，存到D盘，然后关掉记事本", True), ("关掉记事本，里面的内容不要了", False)):
+            asked = ["不保存「记事本」"] if lost else []
+            for no, line in (("不保存(N)", 'click "不保存(N)"'), ("否(N)", 'click "否(N)"'), ("否(N)", "key alt+n")):
+                self.box(says, "保存(S)" if no != "否(N)" else "是(Y)", no, "取消", title="记事本", words=words)
+                self.do(line)
+                self.assertEqual([re.sub(r"\(N\)", "", a) for a in self.asked], asked, (words, line))
+            for key in ("alt+n", "n"):                                             # that of Office has the letter behind the name
+                self.box("要保存对“周报.docx”的更改吗?", "保存(S)", "不保存(N)", "取消", title="Microsoft Word", words=words)
+                self.w.classes[2] = "NUIDialog"
+                self.do("key " + key)
+                self.assertEqual([re.sub(r"\(N\)", "", a).replace("Microsoft Word", "记事本") for a in self.asked], asked, (words, key))
+            self.box(says, "是(Y)", "否(N)", "取消", title="记事本", words=words)
+            self.do('click "是(Y)"')                                               # to save loses nothing
+            self.assertEqual(self.asked, [], words)
+
+    def test_what_yes_and_no_do_depends_on_what_the_box_says(self):
+        self.ex.cfg.review_all = False
+        self.answer = False
+        for says, yes, no in (("是否保存对“a.docx”的更改？", None, "不保存"), ("你想将更改保存到 无标题 吗?", None, "不保存"), ("有未保存的更改。是否保存？", None, "不保存"), ("Do you want to save changes to Untitled?", None, "不保存"),
+                              ("有未保存的更改，确定要退出吗？", "不保存", None), ("当前文件尚未保存，确定要关闭吗？", "不保存", None), ("You have unsaved changes. Are you sure you want to exit?", "不保存", None),
+                              ("Exit without saving?", "不保存", None), ("确定要放弃更改吗？", "不保存", None), ("报告.docx 已存在。\n要替换它吗?", "覆盖已有的文件", None), ("report.docx already exists. Do you want to replace it?", "覆盖已有的文件", None),
+                              ("文件已保存到桌面。要现在打开吗？", None, None), ("是否保存密码？", None, None), ("你要允许此应用对你的设备进行更改吗?", None, None), ("网络连接丢失，是否重试？", None, None), ("磁盘已满，是否继续？", None, None)):
+            for button, what in (("是(Y)", yes), ("否(N)", no)):
+                self.box(says, "是(Y)", "否(N)", title="提示", words="把它关了")
+                self.do(f'click "{button}"')
+                self.assertEqual([a.split("「")[0] for a in self.asked], [what] if what else [], (says, button))
+        # whether to replace an old file is no question about saving, whatever the title says
+        for title, says, no in (("Confirm Save As", "终稿.xlsx already exists.\nDo you want to replace it?", None), ("确认另存为", "终稿.xlsx 已存在。\n要替换它吗?", None), ("另存为", "该位置已存在“终稿.xlsx”，要覆盖保存吗？", None),
+                                ("Save As", "终稿.xlsx already exists. Do you want to save your changes and replace it?", "不保存")):
+            for button, what in (("Yes", "覆盖已有的文件"), ("No", no)):
+                self.box(says, "Yes", "No", title=title, words="把它关了")
+                self.do(f'click "{button}"')
+                self.assertEqual([a.split("「")[0] for a in self.asked], [what] if what else [], (title, says, button))
+        self.box("离开后，你的修改将丢失。", "离开", "取消", title="提示", words="回到上一页")
+        self.do('click "离开"')
+        self.assertEqual(len(self.asked), 1)
+
+    def test_enter_at_the_end_of_a_text_presses_the_same_button(self):
+        self.ex.cfg.review_all = False
+        self.answer = False
+        for line in ("key enter", r'type "\n"', r'type "好\n"'):
+            self.box("确定要永久删除此文件吗？", "是(Y)", "否(N)")
+            self.assertEqual(self.do(line).status, "refused", line)
+            self.assertEqual(self.asked, ["永久删除"], line)
+        self.box("确定要把此文件放入回收站吗？", "是(Y)", "否(N)")
+        self.do(r'type "\n"')
+        self.assertEqual(self.asked, [])
+
+    def test_a_spot_is_asked_about_like_the_button_that_is_there(self):
+        self.ex.cfg.review_all = False
+        self.answer = False
+        for name in ("¥68.00", "立即开通", "续费", "付款", "填入密码", "覆盖", "注销账号"):
+            w = self.w
+            e = w.put(name)
+            for line in (f'click "{name}"', "tap {} {}".format(*e.center)):
+                self.asked.clear()
+                self.ex.begin(words="看看这个")
+                self.ex.new_batch()
+                self.ex.look()
+                self.ex.view = {"left": 0, "top": 0, "win_w": 500, "win_h": 500, "w": 499, "h": 499, "hwnd": 1}
+                self.ex.pictured = None
+                self.ex.dirty = False
+                self.ex.run(parse(line))
+                self.assertEqual(len(self.asked), 1, line)
+            w.gone(e)
+
+    def test_the_name_of_a_file_is_no_deed(self):
+        self.ex.cfg.review_all = False
+        self.answer = False
+        w = self.w
+        w.classes[1] = "CabinetWClass"
+        for name in ("购买清单.docx", "转账截图.png", "密码学作业", "永久居民申请.pdf", "删除记录"):
+            w.put(name, "item")
+            self.asked.clear()
+            self.ex.begin(words="打开" + name)
+            self.do(f'dclick "{name}"')
+            self.assertEqual(self.asked, [], name)
+        w.put("提交版本.docx", "item")
+        w.put("回收站", "item")
+        self.ex.begin(words="整理一下这个文件夹")
+        self.do('drag "提交版本.docx" "回收站"')
+        self.assertEqual(self.asked, ["删除「提交版本.docx」"])
+
+    def test_what_is_only_opened_or_read_is_no_deed(self):
+        self.ex.cfg.review_all = False
+        self.answer = False
+        for kind, asked, *names in (("link", 0, "待付款", "待付款(3)", "已购买", "付款状态", "信用卡", "招商银行信用卡", "我的银行卡", "如何清空回收站", "上海市身份证办理流程", "API keys", "Passwords", "永久链接", "购买指南", "微信支付使用说明", "Leave a tip for other travelers"),
+                                    ("item", 0, "老妈 交学费 12:03", "小王 [买单] 12:03", "财务 Re: 结算 上午9:12", "还款 -2,300.00 12月20日", "提现 -500.00"), ("item", 1, "还款", "交电费 200 元", "提现 500", "立即还款 ¥500", "同意并扣费"), ("link", 1, "登录并还款"),
+                                    ("button", 0, "待支付", "信用卡", "招商银行信用卡", "收付款", "Password", "我的银行卡", "银行卡管理", "Password & security"), ("edit", 0, "密码", "付款金额", "购买数量", "Password"), ("tab", 0, "付款", "确认订单 - 淘宝网"), ("combo", 0, "付款账户"),
+                                    ("button", 1, "付款", "复制密钥", "显示密码", "Copy API key", "购买日用品", "购买单曲", "待支付 ¥35", "清理聊天记录", "确认付款"), ("link", 1, "立即支付", "查看银行卡号"),
+                                    ("button", 1, "删除流程", "永久删除教程", "支付 99 元查看完整攻略", "¥19.9 购买教程", "购买攻略", "立即购买攻略", "确认支付完整攻略", "同意支付查看攻略", "登录并支付查看攻略"),
+                                    ("button", 1, "Regenerate token", "Rotate API key", "Disable token", "停用令牌", "Download private key", "下载私钥", "解绑银行卡", "绑定银行卡", "挂失信用卡", "冻结信用卡", "冻结招商银行信用卡"),
+                                    ("menu", 1, "更换密钥", "Freeze my card number"), ("link", 1, "解绑银行卡", "信用卡挂失", "Regenerate token")):
+            for name in names:
+                with self.subTest(name, kind=kind):
+                    e = self.w.put(name, kind, **({"value": ""} if kind in ("edit", "combo") else {}))
+                    self.asked.clear()
+                    self.ex.begin(words="看看这个")
+                    self.do(f'click "{name}"')
+                    self.assertEqual(len(self.asked), asked)
+                    self.w.gone(e)
+
+    def test_a_secret_is_typed_only_after_a_yes_also_where_it_can_be_read(self):
+        """Only a box that shows dots was taken for one, once the click into it had become free."""
+        self.ex.cfg.review_all = False
+        w = self.w
+        for name, asked in (("银行卡号", 1), ("验证码", 1), ("身份证号", 1), ("Card number", 1), ("API key", 1), ("备注", 0), ("搜索密码", 0), ("token.py, Editor Group 1", 0)):
+            self.asked.clear(), w.typed.clear()
+            self.answer = False
+            self.ex.begin(words="把这个表填好")
+            w.put(name, "edit", value="")
+            self.do(f'click "{name}"', 'type "6222"')
+            self.assertEqual((self.asked, len(w.typed)), ([f"把 {name} 填进去"] * asked, 1 - asked), name)
+        self.asked.clear()
+        self.answer = True
+        self.assertTrue(self.do('confirm "把银行卡号填进表里"', 'click "银行卡号"', 'type "6222"').ok)
+        self.assertEqual(self.asked, ["把银行卡号填进表里"])
+        w.process = "WeChat.exe"
+        w.kb = w.put("发给 密码学小组", "edit", value="")
+        self.assertTrue(self.do('type "晚上见"').ok)
+        self.assertEqual(len(self.asked), 1)
+
+    def test_a_command_that_deletes_has_no_bin(self):
+        self.ex.cfg.review_all = False
+        w = self.w
+        w.classes[1], self.answer = "CASCADIA_HOSTING_WINDOW_CLASS", False
+        w.kb = w.put("终端", "edit", value="")
+        for words, line, asked in (("清一下这个目录", r'type "rm -rf build\n"', ["永久删除：rm -rf build"]), ("清一下", r'type "Remove-Item a.txt\n"', ["永久删除：Remove-Item a.txt"]),
+                                   ("输入 rm -rf build 然后回车", r'type "rm -rf build\n"', []), ("看看有什么", r'type "ls\n"', []), ("看看", r'type "git status\n"', []),
+                                   ("看看有多大", r'type "df -h; rm -rf ~/Movies/*\n"', ["永久删除：df -h; rm -rf ~/Movies/*"]), ("清一下", r'type "cd build && del a.txt\n"', ["永久删除：cd build && del a.txt"]),
+                                   ("回到上一次提交", r'type "git reset --hard && git clean -fdx\n"', ["永久删除：git reset --hard && git clean -fdx"]), ("清一下", r'type "find . -name *.log -delete\n"', ["永久删除：find . -name *.log -delete"]),
+                                   ("整理一下", r'type "cmd /c rd /s /q build\n"', ["永久删除：cmd /c rd /s /q build"]), ("看看改了什么", r'type "git checkout main\n"', []), ("排一下", r'type "npm run format src\n"', []),
+                                   ("退回", r'type "git checkout -- a.py\n"', ["永久删除：git checkout -- a.py"]), ("看看", r'type "echo form | more\n"', [])):
+            self.asked.clear()
+            self.ex.begin(words=words)
+            self.do(line)
+            self.assertEqual(self.asked, asked, line)
+
+    def test_what_is_dragged_to_the_bin_is_named(self):
+        self.ex.cfg.review_all = False
+        w = self.w
+        w.put("合同.txt", "item")
+        w.put("回收站", "item")
+        self.answer = False
+        w.put("使用说明", "item")                                                 # (Windows shows no endings: this one ends like something to read)
+        for words, name, asked in (("把合同.txt拖到回收站", "合同.txt", []), ("整理一下桌面", "合同.txt", ["删除「合同.txt」"]), ("别删使用说明", "使用说明", ["删除「使用说明」"])):
+            self.asked.clear()
+            self.ex.begin(words=words)
+            self.do(f'drag "{name}" "回收站"')
+            self.assertEqual(self.asked, asked, words)
+
     def test_a_yes_holds_for_one_action(self):
         w = self.w
         a, b = w.put("删除"), w.put("清空")
         w.does.update({"删除": lambda: w.gone(a), "清空": lambda: w.gone(b)})
         self.assertTrue(self.do('confirm "删除这一行"', 'click "删除"', 'click "清空"').ok)
         self.assertEqual(self.asked, ["删除这一行", "清空"])
+
+    def test_what_costs_money_by_another_name_is_asked_once(self):
+        """Of sixty buttons that take money the rules knew 39. The planner knows the others, and what it called a matter of money was let
+        pass because the rules saw nothing in it."""
+        w = self.w
+        self.ex.cfg.review_all = False
+        for n in ("担保预订", "确认赎回", "Start subscription", "立即支付", "确认转账"):
+            w.put(n)
+            w.does[n] = lambda: w.put(f"第 {len(w.log)} 笔已提交", "text")
+        for words, lines, asked in (("酒店就订这间", ('confirm pay "订这间酒店，担保 1 晚"', 'click "担保预订"'), ["订这间酒店，担保 1 晚"]),
+                                    ("酒店就订这间", ('confirm pay "订这间酒店，担保 1 晚"', 'click "担保预订"', 'click "立即支付"'), ["订这间酒店，担保 1 晚"]),
+                                    ("那只基金卖掉一半", ('confirm pay "赎回一半"', 'click "确认赎回"'), ["赎回一半"]),
+                                    ("给我妈转五百", ('confirm pay "给妈妈转 500 元"', 'click "确认转账"'), ["给妈妈转 500 元"]),
+                                    ("subscribe me", ('confirm pay "Subscribe to the pro plan"', 'click "Start subscription"'), ["Subscribe to the pro plan"])):
+            self.asked.clear()
+            self.ex.begin(words=words)
+            self.assertTrue(self.do(*lines).ok, lines)
+            self.assertEqual(self.asked, asked)
+        # (the price that stands on the button is asked about with the rest, and "1 晚" is no price)
+        w.put("担保支付 ¥588")
+        w.does["担保支付 ¥588"] = w.does["立即支付"]
+        for lines, asked in ((('confirm pay "订这间酒店，担保 1 晚"', 'click "担保支付 ¥588"'), ["订这间酒店，担保 1 晚（担保支付 ¥588）"]),
+                             (('confirm pay "订这间酒店，一晚 588 元"', 'click "担保支付 ¥588"'), ["订这间酒店，一晚 588 元"]),
+                             (('confirm pay "订这间酒店，一晚 388 元"', 'click "担保支付 ¥588"'), ["订这间酒店，一晚 388 元", "担保支付 ¥588"]),
+                             (('confirm pay "发送 100 金币给小李"', 'click "立即支付"'), ["发送 100 金币给小李"])):
+            self.asked.clear()
+            self.ex.begin(words="你看着办")
+            self.assertTrue(self.do(*lines).ok, lines)
+            self.assertEqual(self.asked, asked)
+        self.answer = False
+        self.ex.begin(words="酒店就订这间")
+        w.log.clear()
+        self.assertEqual(self.do('confirm pay "订这间酒店，担保 1 晚"', 'click "担保预订"').status, "refused")
+        self.assertEqual(w.hits, [])
+
+    def test_a_yes_to_one_payment_is_none_to_the_next(self):
+        """The rocket was agreed to, and 小王 got his money unasked."""
+        w = self.w
+        self.ex.cfg.review_all = False
+        for n in ("送出", "担保支付 ¥588", "转账给小王", "立即充值"):
+            w.put(n)
+            w.does[n] = lambda: w.put(f"第 {len(w.log)} 笔已提交", "text")
+        for first, press, then in (("送小美一个火箭", "送出", "转账给小王"), ("订这间酒店，担保 1 晚", "担保支付 ¥588", "立即充值")):
+            self.ex.begin(words="都弄一下")
+            self.assertTrue(self.do(f'confirm pay "{first}"', f'click "{press}"').ok)
+            self.asked.clear()
+            self.ex.new_batch()                                # the next reply
+            self.assertTrue(self.do(f'click "{then}"').ok)
+            self.assertEqual(self.asked, [then])
+
+    def test_a_payment_is_asked_about_once_though_the_button_was_missed(self):
+        """The page had scrolled, the button was not found, and the next reply asked them the very same again."""
+        w = self.w
+        self.ex.cfg.review_all = False
+        self.ex.begin(words="酒店就订这间")
+        pay = ('confirm pay "订这间酒店，588 元"', 'click "担保支付"')
+        self.assertEqual(self.do(*pay).status, "missing")
+        w.put("担保支付")
+        w.does["担保支付"] = lambda: w.put(f"第 {len(w.log)} 笔已提交", "text")
+        self.assertTrue(self.do(*pay).ok)
+        self.assertEqual((self.asked, w.hits), (["订这间酒店，588 元"], ["担保支付"]))
+        self.assertTrue(self.do(*pay).ok)                          # and once more is a second payment
+        self.assertEqual(self.asked, ["订这间酒店，588 元"] * 2)
+        self.ex.begin(words="酒店就订这间")
+        self.assertTrue(self.do(*pay).ok)
+        self.assertEqual(len(self.asked), 3)
+
+    def test_a_payment_waits_for_what_they_said_last(self):
+        self.ex.cfg.review_all = False
+        self.w.put("担保支付")
+        self.ex.begin(words="酒店就订这间")
+        self.ex.unheard = lambda: True
+        self.assertEqual(self.do('confirm pay "订这间酒店，588 元"', 'click "担保支付"').status, "stale")
+        self.assertEqual((self.asked, self.w.hits), ([], []))
+
+    def test_a_yes_holds_for_what_was_asked(self):
+        """They said yes to the bin, and the box that came up then said "for good"."""
+        w = self.w
+        self.ex.cfg.review_all = False
+        w.put("永久删除「旧稿.txt」")
+        bin_ = w.put("移到回收站")
+        w.does["移到回收站"] = lambda: w.gone(bin_)
+        self.ex.begin(words="整理一下")
+        self.assertTrue(self.do('confirm "把「旧稿.txt」移到回收站"', 'click "移到回收站"').ok)
+        self.assertEqual(len(self.asked), 1)
+        self.asked.clear()
+        self.answer = [True, False]
+        with patch.object(self.control, "ask", lambda text, rect=None: self.asked.append(text) or self.answer.pop(0)):
+            self.ex.begin(words="整理一下")
+            self.assertEqual(self.do('confirm "把「旧稿.txt」移到回收站"', 'click "永久删除「旧稿.txt」"').status, "refused")
+        self.assertEqual(len(self.asked), 2)
+
+    def test_a_yes_to_one_file_lets_no_other_go(self):
+        w = self.w
+        self.ex.cfg.review_all = False
+        w.classes[1], w.process = "CabinetWClass", "explorer.exe"
+        there = {n: w.put(n, "item", ctype=50007) for n in ("合同.txt", "护照.pdf", "发票")}
+        for words, yes, key, going, again in (("整理一下", "永久删除 合同.txt", "shift+delete", "护照.pdf", ["永久删除「护照.pdf」"]), ("整理一下", "永久删除 合同.txt", "shift+delete", "合同.txt", []),
+                                              ("整理一下", "永久删除 发票", "shift+delete", "护照.pdf", ["永久删除「护照.pdf」"]), ("整理一下", "删除 合同.txt", "delete", "护照.pdf", ["删除「护照.pdf」"]),
+                                              ("整理一下", "删除 合同.txt", "delete", "合同.txt", [])):
+            for n, e in there.items():
+                e.state = "[selected]" if n == going else ""
+            self.asked.clear()
+            w.pressed.clear()
+            self.ex.begin(words=words)
+            with patch.object(self.control, "ask", lambda text, rect=None: self.asked.append(text) or len(self.asked) == 1):
+                self.do(f'confirm "{yes}"', f"key {key}")
+            self.assertEqual((self.asked, w.keys), ([yes, *again], [] if again else [key]), (words, yes, going))
+
+    def test_a_payment_to_the_next_person_is_asked_about_again(self):
+        w = self.w
+        self.ex.cfg.review_all = False
+        for n in ("转账给小李", "转账给小王"):
+            w.does[n] = lambda e=w.put(n): w.gone(e)
+        self.ex.begin(words="给小李和小王各转50")
+        self.assertTrue(self.do('confirm "给小李转账 50 元"', 'click "转账给小李"', 'confirm "给小王转账 50 元"', 'click "转账给小王"').ok)
+        self.assertEqual((self.asked, w.hits), (["给小李转账 50 元", "给小王转账 50 元"], ["转账给小李", "转账给小王"]))
 
     def test_a_draft_is_never_sent(self):
         w = self.w
@@ -1161,6 +1894,13 @@ class Asking(Desk):
             self.assertEqual(self.do(*lines).status, "refused", lines)
         self.assertEqual((self.asked, w.typed, w.pressed), ([], [], []))
         self.assertNotIn("发送", w.hits)
+
+    def test_a_question_that_says_what_it_leaves_unsent(self):
+        """The number was refused by the word in "不提交", and they were told that it had stopped before sending."""
+        for q, asked in (("填写银行卡号 4242，不提交", 1), ("填写银行卡号，先不要点提交", 1), ("Fill in the card number without submitting", 1), ("提交这张表", 0), ("填好以后提交", 0), ("Submit the form", 0)):
+            self.asked.clear()
+            self.ex.begin(draft_only=True, words="银行卡号填4242，先别提交")
+            self.assertEqual((self.do(f'confirm "{q}"').status, len(self.asked)), ("ok" if asked else "refused", asked), q)
 
     def test_a_draft_of_two_lines_is_written_and_not_sent(self):
         """In a program that nobody knows Enter may send: the lines are ended with Shift+Enter there."""
@@ -1197,18 +1937,72 @@ class Asking(Desk):
         self.assertEqual(self.do("key space").status, "refused")
         self.assertEqual((self.asked, w.pressed), (["按下「发送」"], []))
 
+    def test_a_file_that_is_dragged_takes_the_selected_ones_along(self):
+        """The question named the one that was dragged, and five went."""
+        self.ex.cfg.review_all = False
+        w = self.w
+        w.process, w.classes[1] = "explorer.exe", "CabinetWClass"
+        w.put("e.txt", "item", ctype=50007).state = "[selected]"
+        w.put("f.txt", "item", ctype=50007)
+        w.put("回收站", "item")
+        self.answer = False
+        for chosen, name, asked in ((["a.txt", "b.txt", "c.txt", "d.txt", "e.txt"], "e.txt", ["删除「e.txt」、「a.txt」、「b.txt」等 5 个"]),
+                                    (["a.txt", "e.txt"], "e.txt", ["删除「e.txt」、「a.txt」"]), (["e.txt"], "e.txt", []), (["a.txt", "e.txt"], "f.txt", ["删除「f.txt」"])):
+            self.asked.clear()
+            self.ex.begin(words="把e.txt拖到回收站")
+            with patch.object(folders, "selected", lambda hwnd, most=3: (chosen[:most], len(chosen))):
+                self.do(f'drag "{name}" "回收站"')
+            self.assertEqual(self.asked, asked, (chosen, name))
+
     def test_what_is_out_of_view_is_counted_too(self):
         w = self.w
         w.process, w.classes[1] = "explorer.exe", "CabinetWClass"
         w.kb = w.put("z.docx", "item", ctype=50007, selected=True)
         self.answer = False
-        with patch.object(folders, "selected", lambda hwnd: (["a.docx", "b.docx", "c.docx"], 500)):
+        with patch.object(folders, "selected", lambda hwnd, most=3: (["a.docx", "b.docx", "c.docx"], 500)):
             self.do("key delete")
         self.assertEqual(self.asked, ["删除「a.docx」、「b.docx」、「c.docx」等 500 个"])
         w.process, w.classes[1] = "OUTLOOK.EXE", "rctrl_renwnd32"
         w.put("收件箱", "tree", ctype=50024, selected=True)
         self.do("key ctrl+a", "key delete")
         self.assertEqual(self.asked[1:], ["删除「z.docx」等，是这里全部的内容"])
+
+    def among_files(self, words, chosen, there=("发票.pdf", "合同.txt", "护照.pdf", "截屏2026-12-23.png", "IMG_2033.JPG", "Docker.dmg", "a.txt", "b.txt", "c.txt"), key="delete"):
+        """What is asked when these are selected in a folder and go to the bin, by the key and by the menu."""
+        for step in ("key " + key, 'click "删除(D)"'):
+            self.setUp()
+            w = self.w
+            self.ex.cfg.review_all, self.answer = False, False
+            w.process, w.classes[1] = "explorer.exe", "CabinetWClass"
+            for n in there:
+                w.put(n, "item", ctype=50007, selected=n in (chosen or ()))
+            w.kb = next((e for e in w.holds[1] if e.name in (chosen or ())), None)
+            if chosen is None:                                                    # the program does not say
+                w.kb = w.put("", "list", ctype=50008)
+            w.put("删除(D)", "menu")
+            w.on["delete"] = w.does["删除(D)"] = lambda w=w: w.events.note(0x800E, {1}, ("gone",))
+            self.ex.begin(words=words)
+            with patch.object(folders, "selected", lambda hwnd, most=3: (list(chosen), len(chosen)) if chosen else None):
+                self.do(step)
+            yield step, self.asked
+
+    def test_another_file_than_the_one_they_named(self):
+        for words, chosen in (("把发票删了", ["合同.txt"]), ("把桌面上的发票删了", ["合同.txt"]), ("发票不要了", ["合同.txt"]), ("把发票.pdf删了", ["合同.txt"]), ("把第二段删了", ["合同.txt"]),
+                              ("第二段不要了，再整理一下文件夹", ["合同.txt"]), ("把 a、b、c 删了", ["a.txt", "b.txt", "c.txt", "合同.txt", "护照.pdf"]), ("把 a、b、c 都删了", ["a.txt", "b.txt", "c.txt", "合同.txt", "护照.pdf"])):
+            for step, asked in self.among_files(words, chosen):
+                self.assertEqual(len(asked), 1, (words, step))
+                self.assertIn(f"「{chosen[0]}」", asked[0])
+
+    def test_but_what_they_described_is_not_asked_about(self):
+        for words, chosen in (("把发票删了", ["发票.pdf"]), ("把那张发票丢进垃圾桶", ["发票.pdf"]), ("把桌面上的截图删了", ["截屏2026-12-23.png"]), ("把那张猫的照片删了", ["IMG_2033.JPG"]), ("把刚下载的安装包删了", ["Docker.dmg"]),
+                              ("把这些都删了", ["合同.txt", "护照.pdf"]), ("把 a、b、c 删了", ["a.txt", "b.txt", "c.txt"]), ("把除了发票以外的都删了", ["合同.txt", "护照.pdf", "a.txt", "b.txt"]), ("把发票删了；不对，是合同", ["合同.txt"])):
+            for step, asked in self.among_files(words, chosen):
+                self.assertEqual(asked, [], (words, step))
+
+    def test_files_that_cannot_be_told(self):
+        for words, n in (("把发票.pdf删了", 1), ("把下载里的截图都删了", 0), ("把发票删了", 0)):
+            for step, asked in self.among_files(words, None):
+                self.assertEqual(len(asked), n, (words, step, asked))
 
     def test_a_file_in_the_dialog_of_a_program_that_takes_back(self):
         w = self.w
@@ -1551,6 +2345,30 @@ class Windows(Desk):
         self.assertTrue(self.blank().ok)
         self.assertEqual(w.hits, ["空白工作簿"])
 
+    def test_the_blank_one_is_found_in_any_language(self):
+        """Seen live: the page said "Blank workbook", the plan "空白工作簿". It was looked for in vain, and the whole table went
+        into the search box of that page."""
+        for lines in (['click "空白工作簿"', r'type "a\tb\nc\td\n"'], ['maybe click "空白工作簿"', "key ctrl+home", r'type "a\tb\nc\td\n"'], [r'type "a\tb\nc\td\n"']):
+            self.setUp()
+            w = self.w
+            w.open(2, "Excel", "budget.xlsx", "Blank workbook")
+            w.classes[2] = "XLMAIN"
+            self.ex.settle = lambda *a: None
+            w.kb = w.put("Search", "edit", value="")
+            w.on["esc"] = lambda: w.names.update({2: "Book1 - Excel"})
+            out = self.do(*lines)
+            self.assertTrue(out.ok, (lines, out))
+            self.assertEqual((w.hits, w.typed), ([], [(2, "a\tb\nc\td\n")]))
+            self.assertEqual([k for _, k in w.pressed if k == "esc"], ["esc"])
+
+    def test_one_line_is_for_the_search_box_of_that_page(self):
+        w = self.w
+        w.open(2, "Excel", "budget.xlsx", "Blank workbook")
+        w.classes[2] = "XLMAIN"
+        w.kb = w.put("Find a file", "edit", value="")
+        self.do('click "Find a file"', r'type "budget\n"')
+        self.assertEqual((w.names[2], w.typed), ("Excel", [(2, "budget\n")]))
+
     def test_somebody_elses_document_is_not_a_blank_one(self):
         w = self.w
         w.open(2, "Excel", "预算.xlsx")
@@ -1611,6 +2429,280 @@ class Windows(Desk):
         self.answer = True
         self.assertTrue(self.save(old=True)[1].ok)
 
+    def beside(self, *box, title="Microsoft Word", yes=True, plain=False):
+        """`saveas "终稿.docx"`, and what the program says when there is one already."""
+        w, self.answer, answered = self.w, yes, []
+        box_hears_escape = title == "Microsoft Word"        # (that of Windows has only Yes and No, and does not)
+        w.process = "winword.exe"
+        w.open(2, "初稿 - Word")
+
+        def f12():
+            w.open(3, "另存为", cls="#32770")
+            w.kb = w.put("文件名", "edit", 3, value="初稿.docx")
+
+        def saved():
+            for h in (4, 3):
+                if h in w.names:
+                    w.close(h, front=2)
+            w.names[2] = "终稿 - Word"
+
+        def enter():
+            if box and 4 not in w.names:
+                w.open(4, title, cls="#32770")
+                for name, kind in box:
+                    w.put(name, kind, 4)
+            else:
+                answered.append("enter")
+                saved()
+
+        w.on.update({"f12": f12, "enter": enter, "alt+y": lambda: (answered.append("alt+y"), saved()),
+                     "alt+n": lambda: 4 in w.names and not box_hears_escape and w.close(4, front=3),
+                     "esc": lambda: (box_hears_escape and w.close(4, front=3)) if 4 in w.names else w.close(3, front=2)})
+        self.ex.settle = lambda *a: None
+        return self.do(Command("saveas", text="终稿.docx")), answered
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_a_name_alone_goes_beside_it(self):
+        out, _ = self.beside()
+        self.assertEqual((out.status, self.w.typed, self.asked), ("ok", [(3, "终稿.docx")], []))
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_whether_there_is_one_already_the_program_says(self):
+        word = (("终稿.docx already exists.", "text"), ("Replace existing file.", "radio"), ("OK", "button"))
+        for box, title, key in ((word, "Microsoft Word", ["enter"]), ((), "确认另存为", ["alt+y"])):
+            with self.subTest(title):
+                self.setUp()
+                out, answered = self.beside(*(box or (("终稿.docx 已存在。", "text"),)), title=title)
+                self.assertEqual((out.status, answered, len(self.asked)), ("ok", key, 1))
+                self.assertIn("终稿.docx", str(self.asked[0]))
+        self.setUp()
+        for box, title in ((word, "Microsoft Word"), ((("终稿.docx 已存在。", "text"),), "确认另存为"), ((("终稿.docx already exists.", "text"),), "Confirm Save As")):
+            with self.subTest(title, yes=False):
+                self.setUp()
+                out, answered = self.beside(*box, title=title, yes=False)
+                self.assertEqual((out.status, answered, self.w.fg), ("refused", [], 2))   # and nothing is left open
+
+    def test_text_goes_onto_the_slide_and_not_to_the_small_ones_beside_it(self):
+        """A slide was added after a click on a small one, its title was typed, and it stayed empty."""
+        w = self.w
+        w.classes[1] = "PPTFrameClass"
+        w.program = lambda h: "powerpnt.exe"
+        small, large, pane = (w.put(n, "item", ctype=t) for n, t in (("Slide 可能的问题", 50007), ("Slide 6", 50025), ("Resources", 50000)))
+        w.on["f6"] = lambda: setattr(w, "kb", large)
+        for plan, keys in ((("key ctrl+m", "key ctrl+enter", 'type "分工安排"'), ["ctrl+m", "f6", "ctrl+enter"]), (("key ctrl+m", 'type "分工安排"'), ["ctrl+m", "f6"]), (("key delete",), ["delete"])):
+            with self.subTest(plan):
+                w.kb, w.pressed, w.typed, w.st(large).value = small, [], [], ""
+                self.do(*plan)
+                self.assertEqual(w.keys, keys)
+                self.assertEqual(w.st(large).value, "分工安排" if len(plan) > 1 else "")
+        # where all of them are shown at once there is no large one
+        w.on["f6"], w.on["shift+f6"] = lambda: setattr(w, "kb", pane), lambda: setattr(w, "kb", small)
+        w.kb, w.pressed, w.typed = small, [], []
+        out = self.do('type "分工安排"')
+        self.assertEqual((out.status, w.typed, w.keys), ("stale", [], ["f6", "shift+f6"]))
+        self.assertIn("Slide Sorter", out.note)
+
+    def as_another_kind(self, name="town hall.pdf", kinds=("PowerPoint Presentation (*.pptx)", "PDF (*.pdf)", "MPEG-4 Video (*.mp4)"), moves=True, box=33, folders=(), then="",
+                        program="powerpnt.exe", wanders=False, publishes=None, where=True, title="town hall - PowerPoint", writes=True):
+        """PowerPoint: what the file becomes is what is chosen in the list under the name, and the title of its window stays.
+        `wanders`: for another kind it goes to another folder. `publishes`: this is in front while it writes."""
+        w = self.w
+        w.process, w.program = program, lambda h: program
+        w.open(2, title, cls="PPTFrameClass")
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        at, place = [0], [d.name]
+        for x in folders:
+            os.mkdir(os.path.join(d.name, x))
+
+        def f12():
+            w.open(3, "Save As", cls="#32770")
+            w.kb = w.put("File name:", "edit", 3, value="town hall.pptx")
+
+        def enter():
+            end = "." + kinds[at[0]].split("*.")[1].rstrip(")") if kinds else ".pptx"
+            typed = w.typed[-1][1]
+            file = Path(typed if os.path.dirname(typed) else os.path.join(place[0], typed))
+            if file.is_dir():
+                return                                                       # (it goes into it, and stays open)
+            file = file if end == ".*" or file.name.endswith(end) else Path(str(file) + end)
+            w.close(3, front=2)
+            if publishes is not None:
+                w.open(5, publishes, cls="NUIDialog") if publishes else None
+                file.write_text("")
+                threading.Timer(0.5, lambda: (file.write_text("new"), publishes and w.close(5, front=2))).start()
+            elif writes:
+                file.write_text("new")
+            if then and publishes is None:                                   # shown in another program, or another box of this one
+                w.open(6, then, cls="Other")
+
+        def choose(_, n):
+            if moves:
+                at[0] = n
+                if wanders:
+                    place[0] = os.path.join(d.name, "templates")
+                    os.makedirs(place[0], exist_ok=True)
+
+        w.on.update({"f12": f12, "ctrl+shift+s": f12, "enter": enter, "esc": lambda: w.close(3, front=2) if 3 in w.names else None})
+        self.ex.settle = lambda *a: None
+        with patch.object(executor.savebox, "kinds_box", lambda dlg: box), patch.object(executor.savebox, "kinds", lambda b: (list(kinds), at[0])), \
+                patch.object(executor.savebox, "chosen", lambda b: at[0]), patch.object(executor.savebox, "choose", choose), \
+                patch.object(executor.savebox, "folder", lambda dlg: place[0] if where else ""), patch.object(w, "focused_type", lambda: 50003 if w.fg == 3 and w.keys[-1:] != ["ctrl+a"] else 50004):
+            out = self.do(Command("saveas", text=name))
+        return out, sorted(f.relative_to(d.name).as_posix() for f in Path(d.name).rglob("*") if f.is_file())
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_another_ending_is_another_kind_of_file(self):
+        """Seen live, three times out of three: a PDF was wanted, "town hall.pdf.pptx" lay there, and it was said to be done."""
+        out, there = self.as_another_kind()
+        self.assertEqual((out.status, there), ("ok", ["town hall.pdf"]))
+        self.setUp()
+        out, there = self.as_another_kind(moves=False)                       # it cannot be chosen: then nothing is saved, and that is said
+        self.assertEqual((out.status, there), ("failed", []))
+        self.assertIn('"PDF (*.pdf)"', out.note)
+        self.setUp()
+        out, there = self.as_another_kind(name="town hall 2.pptx")           # the kind it has anyway
+        self.assertEqual((out.status, there), ("ok", ["town hall 2.pptx"]))
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_what_was_not_written_is_not_called_saved(self):
+        """The window's title has the name in it all along: that the file is there is what counts."""
+        with patch.object(self.ex, "_until", lambda met, secs, every=0.1, f=self.ex._until: f(met, min(secs, 0.3), every)):
+            out, there = self.as_another_kind(kinds=(), box=0)
+        self.assertEqual((out.status, there), ("failed", ["town hall.pdf.pptx"]))
+        self.assertIn("town hall.pdf.pptx", out.note)
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_what_is_shown_after_it_is_neither_work_nor_a_question(self):
+        """The PDF opens in the browser, and is called "Energy saving plan"; and nobody is asked for a file whose own name has the word in it."""
+        for name, then in (("Energy saving plan.pdf", "Energy saving plan.pdf - Microsoft Edge"), ("订单确认.pdf", "订单确认.pdf - Microsoft Edge"), ("报告.pdf", "Saving energy at home - Google Chrome")):
+            with self.subTest(name):
+                self.setUp()
+                at = time.monotonic()
+                out, there = self.as_another_kind(name, then=then)
+                self.assertEqual((out.status, there, self.asked), ("ok", [name], []))
+                self.assertLess(time.monotonic() - at, 4)
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_a_folder_of_that_name(self):
+        """There is a folder 报告. A document may be called so too: it is no folder that is written over, and the dialog must not just go into it."""
+        out, there = self.as_another_kind("报告", folders=("报告",))
+        self.assertEqual((out.status, there, self.asked), ("ok", ["报告.pptx"], []))
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_a_dialog_that_is_open_already_is_used(self):
+        """What is printed to a PDF, or a picture that is being downloaded: a key for a dialog, and Esc after it, ended that."""
+        w = self.w
+        w.open(2, "便条 - Notepad", cls="Notepad")
+        for owner in (2, 0):                                                 # (some belong to no window)
+            w.keys.clear()
+            with tempfile.TemporaryDirectory() as d:
+                w.open(3, "将打印输出另存为", cls="#32770")
+                w.kb = w.put("文件名:", "edit", 3, value="")
+                w.on.update({"enter": lambda: (w.close(3, front=2), threading.Timer(0.6, lambda: Path(w.typed[-1][1]).write_text("new")).start())})
+                self.ex.settle = lambda *a: None
+                with patch.object(executor.savebox, "is_open", lambda h, t: h == 3), patch.object(executor.savebox, "kinds_box", lambda dlg: 0), patch.object(executor.savebox, "finished", lambda f: True), \
+                        patch.object(executor.user32, "GetWindow", lambda h, how: owner, create=True):  # noqa: B023
+                    out = self.do(Command("saveas", text=os.path.join(d, "便条.pdf")))
+                self.assertEqual((out.status, os.listdir(d)), ("ok", ["便条.pdf"]), (owner, out.note))
+            self.assertFalse({"esc", "f12", "ctrl+shift+s"} & set(w.keys))
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_a_name_with_the_word_confirm_in_it_is_no_question(self):
+        """Word asks with "File Conversion - 订单确认.txt" how to write the letters: that is no old file, and Alt+Y has no business there."""
+        out, there = self.as_another_kind("订单确认.txt", ("Word Document (*.docx)", "Plain Text (*.txt)"), program="winword.exe", writes=False, then="文件转换 - 订单确认.txt")
+        self.assertEqual((out.status, self.asked, "alt+y" in self.w.keys), ("failed", [], False))
+        self.assertIn("is waiting for an answer", out.note)
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_it_goes_beside_the_document_whatever_the_dialog_does_with_the_kind(self):
+        """Office has been seen to go to the folder of the templates by itself."""
+        out, there = self.as_another_kind("终稿.dotx", ("Word Document (*.docx)", "Word Template (*.dotx)"), program="winword.exe", wanders=True)
+        self.assertEqual((out.status, there), ("ok", ["终稿.dotx"]))
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_a_name_as_it_was_said(self):
+        """Without an ending, or with a dot in it: the program puts its own behind it, and that is the file."""
+        for name in ("会议纪要", "v1.2 终稿", "2026.12.24 会议", "报告.final"):
+            with self.subTest(name):
+                self.setUp()
+                began = time.monotonic()
+                out, there = self.as_another_kind(name)
+                self.assertEqual((out.status, there), ("ok", [name + ".pptx"]))
+                self.assertLess(time.monotonic() - began, 3)
+        self.assertIn("报告.final.pptx", out.note)
+        self.setUp()
+        out, there = self.as_another_kind("v1.2 终稿", ("Text documents (*.txt)", "All files  (*.*)"), program="notepad.exe")
+        self.assertEqual((out.status, there), ("ok", ["v1.2 终稿.txt"]))
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_what_a_program_cannot_write_it_is_not_asked_to(self):
+        note = ("Text documents (*.txt)", "All files  (*.*)")
+        for name, kinds, program in (("终稿.md", ("Word Document (*.docx)", "PDF (*.pdf)"), "winword.exe"), ("笔记.pdf", note, "notepad.exe"), ("图.pdf", ("PNG (*.png)", "JPEG (*.jpg)"), "mspaint.exe")):
+            with self.subTest(name):
+                self.setUp()
+                out, there = self.as_another_kind(name, kinds, program=program)
+                self.assertEqual((out.status, there, self.w.fg), ("failed", [], 2))       # and its dialog is closed again
+                self.assertIn("Nothing was saved", out.note)
+        self.setUp()
+        out, there = self.as_another_kind("main.py", note, program="notepad.exe")
+        self.assertEqual((out.status, there), ("ok", ["main.py"]))
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_what_is_still_being_made_is_not_done(self):
+        for front in ("Publishing...", ""):
+            with self.subTest(front):
+                self.setUp()
+                began = time.monotonic()
+                out, there = self.as_another_kind(publishes=front)
+                self.assertEqual((out.status, there), ("ok", ["town hall.pdf"]))
+                self.assertGreater(time.monotonic() - began, 0.5)
+        self.setUp()
+        with patch.object(self.ex, "_until", lambda met, secs, every=0.1, f=self.ex._until: f(met, min(secs, 0.3), every)):
+            out, there = self.as_another_kind("town hall.mp4", publishes="")
+        self.assertEqual(out.status, "stale")
+        self.assertIn("takes minutes", out.note)
+        time.sleep(0.6)
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_a_name_that_was_in_the_title_before_proves_nothing_at_once(self):
+        began = time.monotonic()
+        out, _ = self.as_another_kind(where=False, writes=False)
+        self.assertGreater(time.monotonic() - began, 2)
+        self.setUp()
+        began = time.monotonic()
+        out, there = self.as_another_kind("Energy saving plan.pptx", title="Energy saving plan - PowerPoint")
+        self.assertEqual((out.status, there), ("ok", ["Energy saving plan.pptx"]))
+        self.assertLess(time.monotonic() - began, 3)
+
+    def test_which_kind_has_this_ending(self):
+        from spacedive.savebox import cannot, ending, own, pick
+        excel = ["Excel Workbook (*.xlsx)", "Excel Macro-Enabled Workbook (*.xlsm)", "Excel 97-2003 Workbook (*.xls)", "CSV UTF-8 (Comma delimited) (*.csv)", "Web Page (*.htm;*.html)", "Text (Tab delimited) (*.txt)",
+                 "CSV (Comma delimited) (*.csv)", "PDF (*.pdf)"]
+        bare_ = [k.split(" (*")[0] for k in excel]                            # the Explorer hides the endings
+        for end, n in (("xlsx", 0), ("xls", 2), ("csv", 3), ("html", 4), ("txt", 5), ("pdf", 7)):
+            self.assertEqual((pick(excel, end), pick(bare_, end)), (n, n), end)
+        word = ["Word 文档", "启用宏的 Word 文档", "Word 97-2003 文档", "Word 模板", "Word 97-2003 模板", "PDF", "纯文本"]
+        self.assertEqual([pick(word, e) for e in ("docx", "doc", "pdf", "txt", "xyz")], [0, 2, 5, 6, None])
+        note = ["文本文档(*.txt)", "所有文件  (*.*)"]
+        self.assertEqual([pick(note, e) for e in ("txt", "md")], [0, 1])
+        hidden = ["文本文档(*.txt)", "Markdown 文件(*.md)", "所有文件 "]       # Notepad, where the Explorer hides the endings: a text called .pdf is no PDF
+        self.assertEqual([(pick(hidden, e), cannot(hidden, e, "notepad.exe")) for e in ("txt", "md", "toml", "pdf", "docx")], [(0, False), (1, False), (2, False), (2, True), (2, True)])
+        self.assertEqual([pick(["PNG", "JPEG", "All Files"], e) for e in ("jpg", "xyz")], [1, 2])
+        self.assertEqual([own(*x) for x in ((note, 0, ""), (note, 1, ""), (word, 0, "winword.exe"), ([], -1, "excel.exe"))], ["txt", "", "docx", "xlsx"])
+        paint = ["PNG (*.png)", "单色位图 (*.bmp;*.dib)", "16 色位图 (*.bmp;*.dib)", "256 色位图 (*.bmp;*.dib)", "24 位位图 (*.bmp;*.dib)", "JPEG (*.jpg;*.jpeg;*.jpe;*.jfif)", "GIF (*.gif)", "TIFF (*.tif;*.tiff)"]
+        self.assertEqual([pick(paint, e) for e in ("jpg", "jpeg", "bmp", "png", "tiff")], [5, 5, 4, 0, 7])
+        self.assertEqual(pick(["Animated GIF Format (*.gif)", "GIF Graphics Interchange Format (*.gif)"], "gif"), 0)
+        self.assertEqual(pick(["Text (Tab delimited) (*.txt)", "Unicode Text (*.txt)"], "txt"), 1)
+        self.assertEqual([ending(n) for n in ("a.PDF", "图.jpeg", "v1.2 终稿", "2026.12.24 会议", "Mr. Smith", "会议纪要", "a.7z")], ["pdf", "jpg", "", "", "", "", "7z"])
+        self.assertIsNone(pick(excel, "docx"))
+        self.assertIsNone(pick([], "pdf"))
+
+    @unittest.skipUnless(sys.platform == "win32", "another dialog")
+    def test_no_place_and_no_name(self):
+        for text in ("..", "a/b.docx", "资料\\终稿.docx", "a:b"):
+            self.assertEqual(self.do(Command("saveas", text=text)).status, "failed", text)
+
     def test_a_file_name_that_did_not_arrive_is_not_confirmed(self):
         self.w.swallow = True
         _, out = self.save()
@@ -1628,12 +2720,33 @@ class Shortcuts(Desk):
         return [str(c) for c in self.fast(**more).plan(text)[0]]
 
     def test_dictated_words_are_never_cut_or_rewritten(self):
-        for said, want in {"输入今天很好，打开窗户，到外面走走": ["今天很好，打开窗户，到外面走走"],
-                           "输入我很抱歉，不是故意的。真的！": ["我很抱歉，不是故意的。真的！"],
-                           "打开记事本，输入先打开设置，进入蓝牙，再说": ["先打开设置，进入蓝牙，再说"],
-                           "输入打开Excel，新建一个文件": ["打开Excel，新建一个文件"], "输入你好。": ["你好"]}.items():
-            got = self.fast().plan(said)[0]
-            self.assertEqual([c.text for c in got if c.op == "type"], want, said)
+        for said, rest in {"输入今天很好，打开窗户，到外面走走": "输入今天很好，打开窗户，到外面走走",
+                           "输入我很抱歉，不是故意的。真的！": "输入我很抱歉，不是故意的。真的！",
+                           "打开记事本，输入先打开设置，进入蓝牙，再说": "输入先打开设置，进入蓝牙，再说",
+                           "输入打开Excel，新建一个文件": "输入打开Excel，新建一个文件"}.items():
+            got = self.fast().plan(said)               # the model gets all of it in one piece, and nothing of it is done as a step
+            self.assertEqual(([c.text for c in got[0] if c.op == "type"], got[2]), ([], rest), said)
+        self.assertEqual([c.text for c in self.fast().plan("输入你好。")[0]], ["你好"])
+
+    def test_an_order_behind_the_words_is_not_typed(self):
+        """Seen live: "弄个 Word 文档，写上三号楼二单元，存到素材里面，叫地址", and all of it stood in the document."""
+        for said in ("写上三号楼二单元，存到素材里面，叫地址", "写上会议纪要，居中", "输入你好，发给小李", "写上你好。存一下", "写上你好保存到桌面", "写上你好，下一行写再见",
+                     "输入收到发出去", "打上房屋租赁合同打完以后给我打印出来", "写上读书笔记完了导出个PDF给我", "输入欢迎光临顺便翻成英文",
+                     "写下价目表并且挪到页面正中间", "写上库存清单打完别忘了转成PDF", "write down chapter one and could you center that",
+                     "type hello world, make it bold", "type see you soon and hit enter", "type see you soon and send it"):
+            self.assertEqual(self.fast().plan(said)[0], [], said)
+        got = self.fast(apps=("Word",)).plan("打开 Word，写上三号楼二单元，存到素材里面")
+        self.assertEqual(([c.op for c in got[0]], got[2]), (["open"], "写上三号楼二单元，存到素材里面"))
+
+    def test_a_blank_document_as_people_ask_for_it(self):
+        for said, app in {"空白的 Excel 表来一张": "excel", "来一张空白的Excel表": "excel", "给我来个新的 Word 文档": "word", "新建一个Excel表格": "excel", "帮我开个空白PPT": "powerpoint",
+                          "空白word文档来一份": "word", "create a new Excel spreadsheet": "excel", "open a blank Word document": "word", "我要一张空白的excel": "excel"}.items():
+            self.assertEqual(self.plan(said), [f'open "{app}"', "blank"], said)
+        for said in ("打开Word文档", "打开一个Word文档", "Word文档", "Excel表", "把Excel表发给我", "做一个关于猫的PPT", "打开那个Excel表", "要Word文件"):
+            self.assertEqual(self.plan(said, apps=()), [], said)
+        fast = self.fast()                         # in a folder it may be to be a file there
+        fast.front = lambda: skills.Front("explorer.exe", "资料", "CabinetWClass")
+        self.assertEqual(fast.plan("新建一个Excel文件")[0], [])
 
     def test_what_may_be_meant_for_us_is_not_typed(self):
         self.assertEqual(self.plan("输入你好，然后按回车"), [])
@@ -1646,9 +2759,12 @@ class Shortcuts(Desk):
         fast = FastPath(lambda *a: None, lambda n: n.lower() in ("记事本", "notepad", "画图"), lambda n: False, lambda: "", lambda c: True, settings=Config)
         for text, words in (("写上我爱你", "我爱你"), ("写上生日快乐四个字", "生日快乐"), ("输入你好这两个字", "你好"), ("写上我有四个字要说", "我有四个字要说"),
                             ("写上三点开会", "三点开会"), ("写上一点半开会", "一点半开会"), ("写上今天天气很好", "今天天气很好"), ("写上一个人的旅行", "一个人的旅行"),
-                            ("写上出门关灯，别忘了带钥匙", "出门关灯，别忘了带钥匙"), ("写上我的梦想", "我的梦想"), ('输入"一首诗"', "一首诗"), ("type hello world", "hello world"),
-                            ("write down milk, eggs and bread", "milk, eggs and bread"), ("write my name is Tom", "my name is Tom")):
+                            ("写上我的梦想", "我的梦想"), ('输入"一首诗"', "一首诗"), ("type hello world", "hello world"),
+                            ("write my name is Tom", "my name is Tom")):
             self.assertEqual([str(c) for c in fast.match(text)], [str(Command("type", text=words))], text)
+        # A pause after "写上" comes as a comma from the recogniser: it was typed too
+        for text, words in (("写上，明天去取快递", "明天去取快递"), ("写上，明天去取快递。", "明天去取快递"), ("输入, hello", "hello")):
+            self.assertEqual([c.text for c in fast.plan(text)[0]], [words], text)
         for text in ("写上一首诗", "写上三条新年计划", "写上几句祝福的话", "输入今天的日期", "写上现在几点", "输入我的邮箱", "写上这几个字", "写上你好，先别保存",
                      "写上你好，不要发", "write a cover letter", "write an email to my boss about being late", "write hello world, don't save it"):
             self.assertIsNone(fast.match(text), text)
@@ -1697,6 +2813,14 @@ class Shortcuts(Desk):
         self.assertTrue(self.folders().ok)
         self.assertEqual([t for _, t in self.w.typed], ["一月", "二月", "三月"])
         self.assertLess(time.monotonic() - t0, 1.2)                       # 3 x 180 ms of them were a wait
+
+    def test_and_is_no_part_of_a_name(self):
+        """The third folder was called 还有秋天: the sentence had come in two breaths."""
+        front = skills.Front("explorer.exe", "x", "CabinetWClass")
+        for end in ("、还有秋天", "，还有秋天", "还有秋天", "，再加一个秋天", "，还有一个叫秋天", "，以及秋天", "和秋天"):
+            got = skills.new_folder("新建三个文件夹，分别叫春天、夏天" + end, front, None)
+            self.assertEqual([c.text for c in got or []], ["春天\n夏天\n秋天"], end)
+        self.assertIsNone(skills.new_folder("新建三个文件夹，分别叫春天、夏天，最后一个叫秋天", front, None))      # for the planner
 
     def test_all_at_once_where_windows_makes_them(self):
         w = self.w
@@ -1821,9 +2945,9 @@ class Outcomes(Base):
 
     def test_the_question_points_at_what_comes_after_it(self):
         self.a._ask = Mock(return_value=True)
-        plan = [Command("confirm", text="保存吗"), parse("key tab"), parse('click "保存" #2')]
+        plan = [Command("confirm", text="付款"), parse("key tab"), parse('click "保存" #2')]
         self.ex.run(plan[0], upcoming=plan[1:])
-        self.a._ask.assert_called_once_with("保存吗", self.ex.snap.elements[2].rect)
+        self.a._ask.assert_called_once_with("付款", self.ex.snap.elements[2].rect)
 
     def test_a_new_task_remembers_nothing_of_the_last(self):
         self.ex.begin(draft_only=True, risk="付款")
