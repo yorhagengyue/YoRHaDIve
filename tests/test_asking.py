@@ -17,13 +17,14 @@ sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
 from spacedive import limits, programs, selfset, system  # noqa: E402
 from spacedive.agent import Agent  # noqa: E402
-from spacedive.answers import Answers  # noqa: E402
+from spacedive.answers import Answers, question_messages  # noqa: E402
 from spacedive.brain import system_prompt  # noqa: E402
 from spacedive.dialogue import ending  # noqa: E402
 from spacedive.config import Config  # noqa: E402
 from spacedive.fastpath import FastPath  # noqa: E402
 from spacedive.limits import serious, weighty  # noqa: E402
 from spacedive.routing import Ctx, decide  # noqa: E402
+from spacedive.targets import Element  # noqa: E402
 from test_realtime import wait_for  # noqa: E402
 from test_together import Scene, Screen  # noqa: E402
 
@@ -838,6 +839,99 @@ class OneAfterTheOther(unittest.TestCase):
         a.cancel()
         time.sleep(0.5)
         self.assertEqual((done, a.active, a.unsure), ([], False, False))
+
+
+class ItHasToLook(unittest.TestCase):
+    """"租金是多少": no word says that it is about the window in front. Whoever answers finds that out, and is asked once more with the window."""
+    RENT = "展台租金是多少"
+
+    def ask(self, *replies, text=RENT, vision="auto", wait=0.0, **how):
+        sent, said, ignored, looked = [], [], [], []
+
+        class Client:
+            last_stats: dict = {}
+
+            def live(self, req, timeout, cancelled, preview):
+                word = replies[len(sent)]
+                sent.append(req[-1])
+                for i in range(1, len(word) + 1):
+                    preview(word[:i])
+                end = time.monotonic() + wait
+                while time.monotonic() < end and not cancelled():
+                    time.sleep(0.01)
+                return iter(() if cancelled() else (word,))
+
+        def grab(edge):
+            looked.append(edge)
+            return {"b64": "x", "w": 100, "h": 100}
+
+        window = {"text": "展台租金 | 4825 元", "title": "开销", "program": "记事本", "rect": (0, 0, 100, 100),
+                  "things": [Element(1, "text", "展台租金 4825 元", (10, 10, 60, 20))]}
+        a = Answers(Config(vision=vision), said.append, MagicMock(), grab=grab, ignore=ignored.append, words=lambda: window)
+        a.client = Client()
+        self.addCleanup(a.cancel)
+        a.ask(text, "chat", **how)
+        return a, sent, said, ignored, looked
+
+    def shown(self, said):
+        return [e.get("text") for e in said if e["type"] in ("answer_preview", "answer_end")]
+
+    def test_it_is_asked_again_with_the_window(self):
+        a, sent, said, _, looked = self.ask("LOOK", "4825 元。")
+        wait_for(lambda: not a.active and said[-1]["type"] == "answer_end")
+        self.assertEqual((len(sent), len(looked)), (2, 1))
+        self.assertNotIn("images", sent[0])
+        self.assertEqual(sent[1]["images"], ["x"])
+        self.assertIn("展台租金 | 4825 元", sent[1]["content"])
+        self.assertEqual(sent[1]["content"].splitlines()[-2], self.RENT)         # (the last line says what time it is)
+        end = said[-1]
+        self.assertEqual((end["text"], end["failed"], end["pictures"], end["rect"]), ("4825 元。", 0, 1, [10, 10, 60, 20]))
+        self.assertEqual([e["visual"] for e in said if e["type"] == "answer_start"], [0, 1])
+        self.assertFalse([t for t in self.shown(said) if "LOO" in t])
+        self.assertEqual(a.last(), "visual")       # "那运费呢" goes on about the window
+
+    def test_what_needs_no_window_is_answered_at_once(self):
+        a, sent, said, _, looked = self.ask("今天星期四。", text="今天星期几")
+        wait_for(lambda: said[-1]["type"] == "answer_end")
+        self.assertEqual((len(sent), looked, said[-1]["text"], a.last()), (1, [], "今天星期四。", "chat"))
+
+    def test_it_is_told_what_day_it_is(self):
+        _, sent, *_ = self.ask("今天星期四。", text="今天星期几")
+        wait_for(lambda: sent)
+        self.assertIn(f"现在是{time.localtime().tm_year}年", sent[0]["content"])
+        for day, told in (((2026, 12, 24, 9, 5, 0, 3, 358, 0), "2026年12月24日，星期四，9:05。"), ((2027, 1, 3, 23, 40, 0, 6, 3, 0), "2027年1月3日，星期日，23:40。")):
+            self.assertIn(told, question_messages("今天星期几", now=time.struct_time(day))[-1]["content"])
+        self.assertEqual(question_messages("今天星期几")[-1]["content"], "今天星期几")
+
+    def test_an_answer_that_begins_with_that_word_is_an_answer(self):
+        _, sent, said, _, looked = self.ask("Look it up in the help.", text="how do I do that")
+        wait_for(lambda: said[-1]["type"] == "answer_end")
+        self.assertEqual((len(sent), looked, said[-1]["text"]), (1, [], "Look it up in the help."))
+
+    def test_what_people_say_to_each_other_is_no_reason_to_look(self):
+        for how in ({"heard": True}, {"weigh": True}):
+            with self.subTest(**how):
+                a, sent, said, ignored, looked = self.ask("LOOK", **how)
+                wait_for(lambda: ignored)
+                wait_for(lambda: not a.active)
+                self.assertEqual((len(sent), looked, ignored, self.shown(said)), (1, [], [self.RENT], []))
+
+    def test_it_looks_once(self):
+        _, sent, said, _, looked = self.ask("LOOK", "LOOK")
+        wait_for(lambda: said[-1]["type"] == "answer_end")
+        self.assertEqual((len(sent), len(looked), said[-1]["failed"], self.shown(said)), (2, 1, 1, ["这次没收到回答，可以换个说法。"]))
+
+    def test_where_it_may_not_look_it_says_so(self):
+        _, sent, said, _, looked = self.ask("LOOK", vision="off")
+        wait_for(lambda: said[-1]["type"] == "answer_end")
+        self.assertEqual((len(sent), looked, said[-1]["failed"], self.shown(said)), (1, [], 1, ["画面访问已关闭。"]))
+
+    def test_stopped_meanwhile_it_does_not_look(self):
+        a, sent, said, _, looked = self.ask("LOOK", "4825 元。", wait=0.3)
+        wait_for(lambda: sent)
+        a.cancel()
+        time.sleep(0.5)
+        self.assertEqual((len(sent), looked, self.shown(said), a.active), (1, [], [], False))
 
 
 class WhileItWorks(unittest.TestCase):

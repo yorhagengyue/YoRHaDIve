@@ -1899,7 +1899,7 @@ class SaidInTheRoom(Running):
         self.say(self.ROOM[0])
         self.say(self.ORDERS[0])
         self.settled()
-        self.assertEqual([m["content"].removeprefix("【旁听】") for m in self.asked], [self.ROOM[0], self.ORDERS[0]])
+        self.assertEqual([m["content"].splitlines()[0].removeprefix("【旁听】") for m in self.asked], [self.ROOM[0], self.ORDERS[0]])
         self.assertEqual(self.hands.did, ['type "1"'])
 
     def half(self, *plans, secs=0.25, wait=0.0, says="ACT", **cfg):
@@ -1916,7 +1916,7 @@ class SaidInTheRoom(Running):
             self.say("把那几张发票合到一个")
             self.assertEqual((self.of("unclear")[0]["text"], self.asked, self.a.idle()), ("把那几张发票合到一个……", [], False))
             self.settled()
-            self.assertEqual([m["content"].removeprefix("【旁听】") for m in self.asked], ["把那几张发票合到一个"])
+            self.assertEqual([m["content"].splitlines()[0].removeprefix("【旁听】") for m in self.asked], ["把那几张发票合到一个"])
             self.assertEqual((self.hands.did, self.of("task_done")[-1]["outcome"]), (['type "1"'], "done"))
             self.finish()
 

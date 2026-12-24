@@ -212,7 +212,7 @@ class App(QObject):
         self.agent._apply({key: value}, True, "")      # the same road a spoken "动作快一点" takes
 
     def _overlays(self) -> list:
-        return [self.panel, self.bar, *self.callouts.values(), *self.notes, self._ring, self.pointer]
+        return [self.panel, *(w for x in (self.bar, *self.callouts.values()) for w in (x.shade, x)), *self.notes, self._ring, self.pointer]
 
     def _on_setting(self, ev: dict) -> None:
         """The agent changed one of its own settings: make the parts that live here follow."""

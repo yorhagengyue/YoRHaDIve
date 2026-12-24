@@ -13,8 +13,8 @@ import numpy as np
 import objc
 import Quartz
 from AppKit import NSAppearance, NSApplication, NSColor, NSCursor, NSRunningApplication, NSWindow
-from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPointF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QEnterEvent, QGuiApplication, QMouseEvent
+from PySide6.QtCore import QCoreApplication, QEvent, QObject, QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QCursor, QEnterEvent, QGuiApplication, QMouseEvent, QPainterPath, QRegion
 
 from .actions import FLAGS, person
 from .config import APP
@@ -114,6 +114,56 @@ def _aside(widget, win) -> None:
     widget.setAttribute(Qt.WidgetAttribute.WA_AlwaysShowToolTips)
     if not hasattr(widget, "_over") and not widget.windowFlags() & Qt.WindowType.WindowTransparentForInput:
         widget._over = _Over(widget)
+        if hasattr(widget, "_way"):
+            widget._cut = _Cut(widget)
+        elif hasattr(widget, "inner_w"):
+            _hollow(widget)
+
+
+def _hollow(w) -> None:
+    """A ring around something they are to press: what it goes around is not the ring's, and neither is what lies beside its few words. (See _Cut.)"""
+    ring = QRectF(0, w.LABEL_H, w.inner_w + 2 * w.PAD, w.inner_h + 2 * w.PAD)
+    left = QRegion(ring.toAlignedRect()) - _rounded(ring.adjusted(5, 5, -5, -5), 7)
+    left += QRegion(w._close_rect().toAlignedRect().adjusted(-1, -1, 1, 1))
+    if w.text:
+        left += QRegion(23, 2, w.label_w + 2, 24)
+    w.setMask(left)
+
+
+def _rounded(r: QRectF, by: float) -> QRegion:
+    path = QPainterPath()
+    path.addRoundedRect(r, by, by)
+    return QRegion(path.toFillPolygon().toPolygon())
+
+
+class _Cut(QObject):
+    """The orb's window is much larger than what is painted in it, and here it takes every click in its rectangle, where nothing is painted too: Qt says of each
+    window that it does not ignore the mouse, and from then on the system no longer looks whether there is anything. What was cut off is not the window's any more."""
+
+    def __init__(self, widget) -> None:
+        super().__init__(widget)
+        self.now = QRegion()
+        widget.installEventFilter(self)
+        self.cut()
+
+    def eventFilter(self, on, e) -> bool:
+        if on is self.parent() and e.type() in (QEvent.Type.UpdateRequest, QEvent.Type.Show):
+            self.cut()
+        return False
+
+    def cut(self) -> None:
+        w, r = self.parent(), 36                   # (the orb breathes, and glows a little)
+        left = QRegion(w.width() // 2 - r, w.ORB_Y - r, 2 * r, 2 * r, QRegion.RegionType.Ellipse)
+        if w.hover:                                # the two buttons and the way to them
+            for part in w._way().toSubpathPolygons():
+                left += QRegion(part.toPolygon())
+        for b in w.pane.prims:                     # the glass with its shadow, which falls downwards, to whole fours: it moves
+            x, y = int((b.x - 22) // 4) * 4, int((b.y - 16) // 4) * 4
+            left += QRegion(x, y, -int(-(b.x + b.w + 22) // 4) * 4 - x, -int(-(b.y + b.h + 28) // 4) * 4 - y)
+        left &= w.rect()
+        if left != self.now:
+            self.now = left
+            w.setMask(left)
 
 
 class _Taking(QObject):
@@ -153,7 +203,7 @@ class _Over(QObject):
             p = Quartz.CGEventGetUnflippedLocation(Quartz.CGEventCreate(None))
             on = NSWindow.windowNumberAtPoint_belowWindowWithWindowNumber_(p, 0) == _window(w).windowNumber()
         if not on:
-            if self.at is not None:
+            if self.at is not None or w.underMouse():         # (Qt counts all of the rectangle while we are in front, also what was cut off)
                 self.at = None
                 QCoreApplication.sendEvent(w, QEvent(QEvent.Type.Leave))
             return
@@ -329,6 +379,7 @@ def on_desktop(widget) -> None:
     widget.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow)
     win = _window(widget)
     if win is not None:
+        widget.setMask(_rounded(QRectF(1, 3, widget.width() - 2, widget.height() - 3), 33))          # (see _Cut: beside its round ends lie the icons)
         win.setHidesOnDeactivate_(False)
         win.setLevel_(Quartz.CGWindowLevelForKey(Quartz.kCGDesktopIconWindowLevelKey) + 1)
         win.setHasShadow_(False)

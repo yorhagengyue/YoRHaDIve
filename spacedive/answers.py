@@ -24,8 +24,12 @@ JUDGE = """
 - 问你的：常识、日期、计算、怎么用电脑、屏幕上有什么，直接回答。
 - 其余的只回 PASS：对别人说的，问别人的事的，说纸、饭菜、衣服、门窗、车这些实物的，讲自己做过什么的，自言自语，节目里的话。两可的时候想想这件事在电脑上做不做得成：做不成就是 PASS，做得成又没有提到别人就是 ACT。
 没有标【旁听】的话是对你说的；如果其实是要你在电脑上动手，而不是要一个回答，也只回 ACT。"""
-ANSWER_SYSTEM += JUDGE
+# "租金是多少": no word in it says that it is about the window in front, and without that nobody could answer it.
+LOOK = """
+没有标【旁听】、也没有附图的话，要是问的是他眼前窗口里才有的东西（某个数、某个人、某一行写了什么，没说在哪里看），不看就答不了，只回 LOOK，会带上那个窗口再问你一次。常识、日期、计算、怎么用电脑、闲聊、前面说过的事，直接回答，不回 LOOK。"""
+ANSWER_SYSTEM += JUDGE + LOOK
 _VERDICT = re.compile(r"^\W*(PASS|ACT)\b", re.I)
+_TO_LOOK = re.compile(r"\W*LOOK\W*")                # (and nothing else: "Look at the top left" is an answer)
 
 
 def pointer_detail(frame):
@@ -63,7 +67,8 @@ def _place(rect, frame):
     return f"，在图里从({int(l * x)},{int(t * y)})到({int(r * x)},{int(b * y)})，全图{frame['w']}×{frame['h']}"
 
 
-def question_messages(text, frames=(), history=(), work="", words=None):
+def question_messages(text, frames=(), history=(), work="", words=None, now=None):
+    """`now`: the time it is here. A model does not know it, and asked for the day it names any."""
     messages = []
     for question, answer in history:
         messages.extend([{"role": "user", "content": question}, {"role": "assistant", "content": answer}])
@@ -95,6 +100,8 @@ def question_messages(text, frames=(), history=(), work="", words=None):
         msg.update(images=pictures, image_mime="image/jpeg", content=prefix + "\n" + text)
     if work:
         msg["content"] = f"（{work}问的不是这件事就不用提。）\n" + msg["content"]
+    if now:
+        msg["content"] += f"\n（现在是{now.tm_year}年{now.tm_mon}月{now.tm_mday}日，星期{'一二三四五六日'[now.tm_wday]}，{now.tm_hour}:{now.tm_min:02}。用不上就不用提。）"
     messages.append(msg)
     return messages
 
@@ -444,7 +451,7 @@ class Answers:
                 shown = True
                 self.emit({"type": "answer_start", "turn": token, "visual": int(kind != "chat")})
 
-        started = time.monotonic()
+        started = asked = time.monotonic()
         there = None
         frames = []
         capture_ms = 0
@@ -457,7 +464,7 @@ class Answers:
         def preview(partial):
             nonlocal last_preview, first_ms
             now = time.monotonic()
-            if stale() or now - last_preview < 0.09 or len(partial) < 3 or partial.strip().upper() in ("ACT", "PAS", "PASS"):
+            if stale() or now - last_preview < 0.09 or len(partial) < 3 or partial.strip().upper() in ("ACT", "PAS", "PASS", "LOO", "LOOK"):
                 return
             show()
             self.unsure = self.open = False        # it is a question: the next one may come before the whole answer is there
@@ -470,30 +477,43 @@ class Answers:
                 return
             if self.cfg.codex_paused:
                 raise CodexError("Codex 已暂停，可说“恢复 Codex”。")
-            there = self._read_there() if kind == "visual" else None
-            frames = self.scenes.frames_for(kind, text)
-            capture_ms = round((time.monotonic() - started) * 1000)
-            if kind != "chat" and not frames:
-                error = "画面访问已关闭。"
-            elif kind == "change" and len(frames) < 2 and not work:
-                error = "没有刚才的画面，暂时只能看当前屏幕。"
-            elif not stale():
-                if there:                              # (a program that is slow to say what is in it is not waited for: there is the picture)
-                    there[0].join(max(0.0, started + 0.9 - time.monotonic()))
-                req = question_messages((HEARD if heard else "") + text, frames, history, work, there[1][0] if there else None)
-                pictures = len(req[-1].get("images", ()))
-                # No command parsing, no retries with the desktop controller, no mouse/keyboard.
-                deadline = started + 8.0
-                remaining = deadline - time.monotonic()
-                if remaining < 0.5:
-                    raise TimeoutError
-                answer = " ".join(self.client.live(
-                    req, timeout=remaining, cancelled=stale, preview=preview,
-                )).strip()
-                if time.monotonic() >= deadline:
-                    raise TimeoutError
-                if not answer:
+            while True:
+                there = self._read_there() if kind == "visual" else None
+                frames = self.scenes.frames_for(kind, text)
+                capture_ms = round((time.monotonic() - asked) * 1000)
+                if kind != "chat" and not frames:
+                    error = "画面访问已关闭。"
+                elif kind == "change" and len(frames) < 2 and not work:
+                    error = "没有刚才的画面，暂时只能看当前屏幕。"
+                elif not stale():
+                    if there:                          # (a program that is slow to say what is in it is not waited for: there is the picture)
+                        there[0].join(max(0.0, asked + 0.9 - time.monotonic()))
+                    req = question_messages((HEARD if heard else "") + text, frames, history, work, there[1][0] if there else None, time.localtime())
+                    pictures = len(req[-1].get("images", ()))
+                    # No command parsing, no retries with the desktop controller, no mouse/keyboard.
+                    deadline = asked + 8.0
+                    remaining = deadline - time.monotonic()
+                    if remaining < 0.5:
+                        raise TimeoutError
+                    answer = " ".join(self.client.live(
+                        req, timeout=remaining, cancelled=stale, preview=preview,
+                    )).strip()
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError
+                    if not answer:
+                        error = "这次没收到回答，可以换个说法。"
+                if stale() or not _TO_LOOK.fullmatch(answer):
+                    break
+                answer = ""
+                if heard:                              # what people say to each other is no reason to look at the screen
+                    answer = NOT_US
+                    break
+                if kind != "chat":                     # it has looked, and once is all
                     error = "这次没收到回答，可以换个说法。"
+                    break
+                kind, asked = "visual", time.monotonic()
+                self.unsure = self.open = False        # so it is a question
+                self.emit({"type": "answer_start", "turn": token, "visual": 1})
         except CodexError as exc:
             error = str(exc)
         except TimeoutError:

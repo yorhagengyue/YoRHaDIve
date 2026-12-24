@@ -11,8 +11,8 @@ from __future__ import annotations
 import math
 import time
 
-from PySide6.QtCore import QEasingCurve, QPoint, QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter,
+from PySide6.QtCore import QEasingCurve, QEvent, QPoint, QPointF, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QCursor, QFont, QFontMetrics, QGuiApplication, QLinearGradient, QPainter, QRegion,
                            QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import QLineEdit, QWidget
 
@@ -135,6 +135,48 @@ def _overlay_flags(accept_focus: bool = False, click_through: bool = False) -> Q
     if click_through:
         f |= Qt.WindowType.WindowTransparentForInput
     return f
+
+
+class Shade(QWidget):
+    """The shadow around a pane, in a window of its own that no click stops at.
+
+    In the pane's window it took them: the strip below a question belonged to the question, and what they, or we, wanted to
+    press there was not pressed. The pane's window is cut to the pane, and the same picture goes on here where that one ends."""
+    def __init__(self, owner: QWidget, *body: QRectF) -> None:
+        super().__init__(None, _overlay_flags(click_through=True))
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.owner = owner
+        self.setFixedSize(owner.size())
+        cut = QRegion()
+        for r in body:                  # to whole fours, so that the cut falls on a pixel at every scale of the screen
+            x, y = int(r.left() // 4) * 4, int(r.top() // 4) * 4
+            cut += QRegion(x, y, -int(-r.right() // 4) * 4 - x, -int(-r.bottom() // 4) * 4 - y)
+        self.rest = QRegion(owner.rect()) - cut
+        owner.setMask(cut)
+        glass.hide_from_captures(self)
+        owner.installEventFilter(self)
+
+    def eventFilter(self, o, e) -> bool:
+        if o is self.owner:
+            t = e.type()
+            if t == QEvent.Type.Show:
+                self.move(o.pos())
+                self.show()
+            elif t == QEvent.Type.Move:
+                self.move(o.pos())
+            elif t in (QEvent.Type.Hide, QEvent.Type.Close):
+                self.hide()
+            elif t == QEvent.Type.UpdateRequest:
+                self.update()
+        return False
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.setClipRegion(self.rest)
+        self.owner.paint_pane(p)
+        p.end()
 
 
 class Panel(QWidget):
@@ -842,6 +884,10 @@ class Callout(QWidget):
         self.pane.set(Blob(box.x(), box.y(), self._box_w, self._box_h, self.RADIUS), drop)
         self._born = time.monotonic()
         self._going = 0.0               # when it started to leave; 0 while it stays
+        t = self.TAIL
+        self.shade = Shade(self, box, *([QRectF(*{"below": (self._tip.x() - 16, top - t, 32, t), "above": (self._tip.x() - 16, box.bottom(), 32, t),
+                                                  "right": (left - t, self._tip.y() - 16, t, 32), "left": (box.right(), self._tip.y() - 16, t, 32)}[side])] if drop else []))
+        self.destroyed.connect(self.shade.deleteLater)
         self._n = 0
         glass.hide_from_captures(self)
         self._timer = QTimer(self)
@@ -881,11 +927,8 @@ class Callout(QWidget):
         if (self._n % 6 == 0 and self.pane.refresh(self)) or arriving or self._going:
             self.update()
 
-    def paintEvent(self, _e) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+    def paint_pane(self, p: QPainter) -> None:
+        """The pane as it stands at this moment, for its own window and for the one of its shadow."""
         # it grows out of the point it is about, and goes back into it
         now = time.monotonic()
         a = min(1.0, (now - self._born) / 0.28)
@@ -900,6 +943,13 @@ class Callout(QWidget):
             p.translate(-self._tip)
         p.setOpacity(op)
         self.pane.paint(p)
+
+    def paintEvent(self, _e) -> None:
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.setRenderHint(QPainter.RenderHint.TextAntialiasing)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        self.paint_pane(p)
         box, pane = self._box, self.pane
         p.setFont(_font(TEXT_PT, self._k))
         p.setPen(pane.ink)
@@ -965,6 +1015,7 @@ class InputBar(QWidget):
         self.setFixedSize(self.W + 2 * self.M, self.H + 2 * self.M)
         self.pane = Pane()
         self.pane.set(Blob(self.M, self.M, self.W, self.H))
+        self.shade = Shade(self, QRectF(self.M, self.M, self.W, self.H))
         self._dark: bool | None = None
         self._scale = 0.0
         self.edit = _Edit(self)
@@ -1009,6 +1060,9 @@ class InputBar(QWidget):
             self._send()
             return True
         return False
+
+    def paint_pane(self, p: QPainter) -> None:
+        self.pane.paint(p)
 
     def go_under(self, panel: Panel) -> None:
         x, y = panel.x() + (panel.W - self.W) / 2, panel.y() + panel.ORB_Y + panel.ORB_R + 42

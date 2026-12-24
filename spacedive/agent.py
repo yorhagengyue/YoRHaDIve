@@ -1348,6 +1348,8 @@ class Agent(threading.Thread):
             if more:
                 text += ("\nFurther down in this window, out of view (readable; scroll there before clicking any of it):\n"
                          + "\n".join(more))
+        if task:                                       # "把明天的日期填进去": a model does not know what day it is
+            text += time.strftime("\n(It is now %A %Y-%m-%d, %H:%M.)")
         msg: dict = {"role": "user", "content": text}
         if _COMPOSES.search(task or self._current):
             msg["effort"] = CAREFUL                # words to be found, and not buttons

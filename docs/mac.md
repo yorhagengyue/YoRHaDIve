@@ -60,7 +60,7 @@
 - 你的问题和吩咐，转成文字以后。
 - 做这件事需要的窗口信息：窗口标题、按钮和文字。
 - 需要看图时，最前面那个窗口的截图。里面有什么就会发出什么，请先切到适合分享的窗口。别的窗口不发内容，只会提到程序的名字。
-- 问窗口里的内容时，除了截图，窗口里看得见的文字也会一起发。
+- 问窗口里的内容时，除了截图，窗口里看得见的文字也会一起发。不用说“这里”：比如只问“租金是多少”，不看答不了，它就会去看最前面那个窗口。
 - 开着麦克风时，屋里所有人说的话默认都当作对它说的，文字会发过去。旁边有人聊天时，在菜单里勾上「闲聊模式」，或者点悬浮球静音。
 
 声音不会发出去。聆听时，内存里会保留最近 12 秒画面，方便回答“刚才发生了什么”，可以在菜单里关掉。想全部停下，勾上「暂停 Codex 请求」或者退出。
@@ -122,6 +122,7 @@ spacedive for Mac needs macOS 14 or later and Apple silicon. Codex, Python and s
 - “Make the second sentence more polite” rewrites those words where they stand and leaves the rest alone.
 - “Move to the bottom right”, “hide yourself” and “show your last answer again” are about the assistant itself.
 - “Show it in large letters at the top left” says how an answer is shown.
+- “How much is the rent?” is answered from the window in front when it cannot be answered without. A picture of that window and the text in it are sent to Codex then.
 - “Mute” makes it stop listening. To turn off the sound of the Mac, say “mute the Mac”.
 
 **What is sent.** What you say or type goes to Codex as text, with what it needs to know of the window in front. When you ask about what is in that window, the text you can see in it is sent along with a screenshot.
