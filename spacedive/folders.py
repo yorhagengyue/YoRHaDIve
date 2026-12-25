@@ -153,6 +153,46 @@ def selected(hwnd: int, most: int = 3, secs: float = 1.5) -> tuple[list[str], in
     return (names[:], count[0]) if count else None
 
 
+def chosen(hwnd: int, most: int = 200, secs: float = 0.6) -> list[str]:
+    """Where the files lie that are selected in this window of Explorer. [] when it cannot be told in time, or when they are too many to look after."""
+    paths, whole = [], []
+
+    def ask() -> None:
+        view = _view(hwnd)
+        items = view.SelectedItems() if view is not None else None
+        if items and items.Count <= most:
+            paths.extend(items.Item(i).Path for i in range(items.Count))
+            whole.append(True)
+    _aside(ask, secs)
+    return [p for p in paths if os.path.lexists(p)] if whole else []
+
+
+class _Holder(ctypes.Structure):                 # RM_PROCESS_INFO
+    _fields_ = [("pid", wintypes.DWORD), ("started", wintypes.FILETIME), ("name", wintypes.WCHAR * 256), ("service", wintypes.WCHAR * 64),
+                ("kind", ctypes.c_int), ("status", wintypes.ULONG), ("session", wintypes.DWORD), ("restartable", wintypes.BOOL)]
+
+
+def held_by(path: str, secs: float = 1.0) -> list[str]:
+    """The programs that have this file open, by the names Windows gives them. It is what Explorer asks as well before it says "the file is open in Excel"."""
+    names = []
+
+    def ask() -> None:
+        rm = ctypes.WinDLL("rstrtmgr")
+        session, key = wintypes.DWORD(), ctypes.create_unicode_buffer(33)
+        if rm.RmStartSession(ctypes.byref(session), 0, key):
+            return
+        try:
+            if rm.RmRegisterResources(session, 1, (wintypes.LPCWSTR * 1)(path), 0, None, 0, None):
+                return
+            need, count, why, got = wintypes.UINT(), wintypes.UINT(8), wintypes.DWORD(), (_Holder * 8)()
+            if not rm.RmGetList(session, ctypes.byref(need), ctypes.byref(count), got, ctypes.byref(why)):
+                names.extend(dict.fromkeys(h.name for h in got[:count.value] if h.name))
+        finally:
+            rm.RmEndSession(session)
+    _aside(ask, secs)
+    return names
+
+
 def free(path: str, names: Sequence[str]) -> bool:
     """Can all of these be made there, just as they are called?"""
     return (len({n.casefold() for n in names}) == len(names) and not any(_BAD.search(n) for n in names)

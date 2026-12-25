@@ -1272,6 +1272,18 @@ class Correcting(Running):
         self.task("在表格里写上三")
         self.assertNotIn("Just before this", self.model.last)
 
+    def test_what_they_were_just_told_is_known_to_who_does_the_work(self):
+        """"谁的金额最高", "张敏", "把他那一行删掉": and it asked who "he" is."""
+        self.start(['type "五"', "done"], ['type "三"', "done"])
+        self.a.answers.history.append((time.monotonic(), "visual", "这张表里谁的金额最高", "张敏的金额最高，是780元。"))
+        self.task("在他那一行后面写上五")
+        self.assertIn('the user asked "这张表里谁的金额最高" and you answered "张敏的金额最高，是780元。"', self.model.last)
+        self.a.answers.history[-1] = (time.monotonic() - 200, *self.a.answers.history[-1][1:])
+        self.a._last_done_at -= 10
+        self.a._heard_at -= 10
+        self.task("在表格里写上三")
+        self.assertNotIn("A moment ago", self.model.last)
+
     def test_leave_to_send_the_draft(self):
         self.start(['type "明天开会"', "done"], ['click "发送"', "done"])
         self.task("给小李写一句，明天开会，先别发，我看一眼")

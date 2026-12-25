@@ -30,6 +30,8 @@ OPS = {*CLICKS, "turn", "type", "replace", "key", "scroll", "open", "switch", "w
        "point", "clear",
        # its own settings
        "set", "preset", "record", "self",
+       # what they said, where the recogniser had a word wrong: only shown
+       "heard",
        # whole errands done in one go
        "saveas", "uninstall"}
 ENDS = ("done", "fail", "ask")         # nothing after one of these is run
@@ -223,7 +225,7 @@ def shown(look: str) -> dict:
     return out
 
 
-_TEXT_OPS = ("type", "open", "switch", "say", "confirm", "saveas", "uninstall", "ask", "fail")
+_TEXT_OPS = ("heard", "type", "open", "switch", "say", "confirm", "saveas", "uninstall", "ask", "fail")
 
 
 def whole_commands(lines):

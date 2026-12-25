@@ -244,7 +244,17 @@ class Hotkeys:
         self.qt.removeNativeEventFilter(self.filter)
 
 
+_esc = [0, False]                                  # how many presses were told, and was the last thing told that it is down?
+
+
 def esc_down() -> bool:
+    """Is Escape down? Every press is told once, with an "up" after it, however late we ask: asked while something was being drawn, the key was up
+    again, and of two Escapes one was not seen. The task was paused then and not stopped."""
+    if person.works:
+        _esc[1] = not _esc[1] and person.escapes > _esc[0]
+        _esc[0] += _esc[1]
+        return _esc[1]
+    _esc[0] = person.escapes
     return bool(user32.GetAsyncKeyState(0x1B) & 0x8000)
 
 

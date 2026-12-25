@@ -11,6 +11,7 @@ import queue
 import re
 import threading
 import time
+from collections import deque
 from dataclasses import dataclass, field, replace
 from math import inf
 from typing import Callable
@@ -21,11 +22,11 @@ from .rollback import JUST_UNDO, changed, describe as journal_text, lost, may_ta
 from .actions import Input, Launcher, parse_combo
 from .ahead import Ahead
 from .answers import Answers, guide_target, question_kind, visual_action
-from .brain import failed, system_prompt, unproved
+from .brain import MIXED, failed, system_prompt, unproved
 from .codex import CodexBrain, CodexError, CodexRuntime, model_name
 from .commands import CLICKS, Command, malformed, parse, whole_commands
 from .config import CAREFUL, DATA, Config
-from .dialogue import RESUME, ending, is_order, people_talk, repair, slip
+from .dialogue import RESUME, dictation, ending, is_order, mixed, people_talk, repair, slip
 from .effects import drawn
 from .executor import OK, UNNAMED, Control, Executor, Outcome, shut, thin, unnamed
 from .fastpath import SIMPLE, FastPath, first_clause
@@ -46,6 +47,7 @@ _QUIET = ("backchannel", "not_for_me")
 _COMPOSES = re.compile(r"润色|改写|重写|翻译|译[成为]|总结|概括|归纳|摘要|缩写|精简|扩写|续写|[接往]着?[下]?写|语气|通顺|措辞|病句|错别?字|校对|正式|口语|委婉|礼貌|客气|写(?:一|几)?[段封篇份首句]|[写改]得|改(?:短|长|通|好)|"
                        r"(?:这|那|上|下|第.{1,3}|最后|开头|结尾)[一两]?[段句行](?!.{0,8}(?:加粗|居中|标红|下划线|斜体|字号|颜色|字体))|回复(?:他|她|它|一下|这)|"
                        r"\b(?:rewrite|rephrase|reword|polish|proofread|translat|summar|shorten|tone|grammar|draft|paragraph|sentence|formal|wording)", re.I)
+_LETTERS = re.compile(r"[\W_]+")                 # (all that is no letter)
 _ABOUT_LAST = ("add", "correct", "answer")     # words about a task that may be over by now
 HALF_S = 2.0                                   # so long what sounds like half a sentence waits for the rest, after the long pause it was given
 _URGENT = ("correct", "grown", "more")         # words that the plan being carried out knows nothing of: it is made anew at once
@@ -61,6 +63,11 @@ _PUTS_IN = re.compile(r"^(?:type|folders|saveas|drag)\b|^key ctrl\+(?:shift\+)?v
 # "撤错了", "刚才不该撤": it is the taking back that was wrong
 _FURTHER = re.compile(r"再|继续|接着|往前")       # one step more
 _UNDID_WRONG = re.compile(r"[撤退回]\w?(?:错|多|过头)|(?:不该|不要(?!了)|不用(?!了)|别|没让你|没叫你)\w{0,2}[撤退回]")
+
+
+def _mixed_dictation(text: str) -> bool:
+    at = dictation(text)
+    return at is not None and mixed(text[at:])
 
 
 @dataclass
@@ -303,6 +310,8 @@ class Agent(threading.Thread):
         # the planner
         self._steps = 0
         self._heard_only = False
+        self._told_us = deque(maxlen=6)     # (when, words): what they said to us, by which a misheard word can be guessed
+        self._typed = False                # was the last thing they said typed, and not heard?
         self._from_model = False           # the command being run was written by a model, not matched from the person's words
         self._waiting_model = False        # a model's line is being waited for; no command is running
         self._waiting_since = 0.0
@@ -540,6 +549,11 @@ class Agent(threading.Thread):
             ctx = replace(ctx, previous="")
             self._half, now = None, f"{half}，{t}"  # "把那几张发票合到一个", "然后发给小李": the first of two, and not half of one
         d = self._how_far(decide(now, ctx), ctx)     # (a stop or wait that was acted on already changes nothing the second time)
+        self._typed = source == "typed"
+        if d.kind in ("request", "replace", "add", "correct", "question", "continue_previous") and d.why != UNPLACED:
+            self._told_us.append((time.monotonic(), d.text or t))
+        if source == "voice" and _mixed_dictation(d.text):    # (written down as it was heard, one English word in five was wrong)
+            d = replace(d, careful=True)
         about = self.answers.about if self.answers.active and self.answers.open else ""
         last = self._half[0] if self._half else "" if question_kind(about) else about      # what they said last, if nothing has come of it yet
         gone = d.kind == "rollback" or d.kind in ("continue_previous", "question", "request", "unclear", "not_for_me", "correct", "add") and (drops(last, t) or d.kind == "continue_previous" and not_to_you(t))
@@ -1349,9 +1363,9 @@ class Agent(threading.Thread):
                 text += ("\nFurther down in this window, out of view (readable; scroll there before clicking any of it):\n"
                          + "\n".join(more))
         if task:                                       # "把明天的日期填进去": a model does not know what day it is
-            text += time.strftime("\n(It is now %A %Y-%m-%d, %H:%M.)")
+            text += time.strftime("\n(It is now %A %Y-%m-%d, %H:%M.)") + ("\n(They typed this themselves: nothing in it was misheard.)" if self._typed else self._by_ear(task))
         msg: dict = {"role": "user", "content": text}
-        if _COMPOSES.search(task or self._current):
+        if _COMPOSES.search(task or self._current) or task and not self._typed and _mixed_dictation(task):
             msg["effort"] = CAREFUL                # words to be found, and not buttons
         self.executor.view = None
         if pictured:
@@ -1373,6 +1387,13 @@ class Agent(threading.Thread):
                     f"tap X Y, with X from 0 (left) to {mx} (right) and Y from 0 (top) to {my} (bottom).")
         self.executor.want_see = False
         return msg
+
+    def _by_ear(self, task: str) -> str:
+        """What helps to put a misheard English word right."""
+        if not _mixed_dictation(task):             # (in an order it reads "打开get hop" right by itself)
+            return ""
+        before = [w for at, w in list(self._told_us) if time.monotonic() - at < 600 and w not in task and task not in w]
+        return MIXED + ("\n(They said shortly before, only to guess the words by, nothing of it is to be done now: " + "；".join(before) + ")" if before else "")
 
     def _trim(self, messages: list[dict]) -> None:
         for m in messages[:-1]:
@@ -1535,6 +1556,8 @@ class Agent(threading.Thread):
                      "to go on with it, do it, with what you took it to mean; if this is something else, leave that alone.")
         elif rest and not note and not job.how:
             note = self._just_before()
+        if rest and job.how != "answer":
+            note += self._was_told()
 
         ran: list[Command] = []
         while True:
@@ -1712,6 +1735,13 @@ class Agent(threading.Thread):
                     'Make nothing they have not asked for: if nothing is missing reply only `say "已经做完了"`, in their language.')
         return (f'The request before this one was "{prior}"{what} and {_ended(last)}{_wrote(last)}. What the user says now refers to it'
                 + (f" (or to an earlier one: {', '.join(older)})" if older else "") + ": fix, extend or finish what was done.")
+
+    def _was_told(self) -> str:
+        """The question they had answered a moment ago. The answers are given by another model call, and the one that does the work knew nothing of them: "谁的金额最高",
+        "张敏", "把他那一行删掉", and it asked who that was."""
+        qa = self.answers.told()
+        return (f' A moment ago the user asked "{qa[0][:120]}" and you answered "{qa[1][:200]}". "he", "that one", "that number", "there" in the new task may mean what was named there: '
+                "then take it from there and do not ask who or which is meant.") if qa else ""
 
     def _just_before(self) -> str:
         """For a request that stands by itself as far as the app can tell: the one before it. "新建一个文件夹叫素材", and then "里面再放个文档": without this
@@ -2037,6 +2067,10 @@ class Agent(threading.Thread):
                         r.note = failed(len(r.ran) + 1, r.cmd, "this line could not be read as a command")
                     elif line.strip():
                         r.prose.append(line.strip()[:50])
+                    continue
+                if c.op == "heard":                # shown, and no more: what they allowed is judged by their own words (Executor.words)
+                    if not r.ran and _LETTERS.sub("", c.text).lower() not in _LETTERS.sub("", talk.task or "").lower():
+                        self.emit({"type": "heard", "text": c.text.strip(), "source": "put right"})
                     continue
                 if c.op == "confirm" and c.mode == "pay" and not self._see_ahead(ahead, lines, plan):
                     continue                       # they have put it right meanwhile

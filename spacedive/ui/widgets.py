@@ -224,7 +224,7 @@ class Panel(QWidget):
         self.level = 0.0
         self._level_s = 0.0
         self.line = ""                 # the one line of words
-        self.line_kind = "heard"       # heard | faint (heard, not acted on) | hint | error
+        self.line_kind = "heard"       # heard | right (heard wrong, and put right) | faint (heard, not acted on) | hint | error
         self.line_chip: tuple[str, str] | None = None
         self._line_until = 0.0
         self._chip_rect: tuple[QRectF, str] | None = None

@@ -13,11 +13,12 @@ import subprocess
 import threading
 import time
 import weakref
+from collections import deque
 from pathlib import Path
 
 import Quartz
 from AppKit import NSBundle, NSFileManager, NSRunningApplication, NSScreen  # noqa: F401
-from CoreFoundation import CFMachPortCreateRunLoopSource, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRun, kCFRunLoopCommonModes
+from CoreFoundation import CFMachPortCreateRunLoopSource, CFRunLoopAddSource, CFRunLoopGetCurrent, CFRunLoopRunInMode, kCFRunLoopCommonModes, kCFRunLoopDefaultMode, kCFRunLoopRunFinished
 
 from . import perception as P
 from . import system
@@ -106,6 +107,11 @@ class Person:
         self.wrote = 0.0                           # when they last wrote something, a letter or a sign, not in our windows
         self.taken: set[int] = set()               # keys that mean something to us just now, whoever presses them (see desk.Hotkeys)
         self.our_keys: set[tuple[int, int]] = set()          # these and our shortcuts, each with what is held with it
+        self.escapes: deque[float] = deque(maxlen=50)        # when they pressed Escape, each press once: whoever only looks now and then whether it is down misses a short one
+        self.our_escapes: deque[float] = deque(maxlen=50)    # and when we did
+        self.seen_escapes: deque[tuple[float, float]] = deque(maxlen=50)     # one that was seen to be down: not pressed before the first, nor after the second
+        self._glance, self._glanced = (time.monotonic(), False), threading.Lock()
+        self._esc = (-9.0, True)                   # when it came last, and was it let go of since?
         self._pardoned = 0.0
         self._begun = self._working = False
         self._tap = self._moves = None
@@ -138,7 +144,7 @@ class Person:
             if made is not None:
                 CFRunLoopAddSource(CFRunLoopGetCurrent(), CFMachPortCreateRunLoopSource(None, made, 0), kCFRunLoopCommonModes)
             return made
-        self._tap = tap(self.KINDS + self.LET_GO)
+        self._tap = tap((*self.KINDS, *self.LET_GO, Quartz.kCGEventKeyUp))
         if self._tap is None:                      # not allowed to listen: then the state of the keys has to do
             self._begun = False
             return
@@ -147,7 +153,19 @@ class Person:
         if self._moves is not None:
             Quartz.CGEventTapEnable(self._moves, self._working)
         self.works = True
-        CFRunLoopRun()
+        while True:                                # until the program ends. During a task it looks for Escape as well: the panel is busy then, and looks too seldom
+            if CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.02 if self._working else 0.25, False) == kCFRunLoopRunFinished:
+                time.sleep(0.02)                   # (nothing left to listen to: it comes back at once)
+            if self._working:
+                self.glance()
+
+    def glance(self) -> None:
+        """Is Escape down just now? Asked by the listener during a task, and by the panel all the time: whoever sees a press first notes it, and it is noted once."""
+        with self._glanced:
+            now, down, (before, was) = time.monotonic(), bool(Quartz.CGEventSourceKeyState(Quartz.kCGEventSourceStateHIDSystemState, _ESCAPE)), self._glance
+            self._glance = now, down
+            if down and not was:
+                self.seen_escapes.append((before, now))
 
     def _heard(self, _proxy, kind, event, _info):
         if kind in (Quartz.kCGEventTapDisabledByTimeout, Quartz.kCGEventTapDisabledByUserInput):
@@ -162,8 +180,17 @@ class Person:
         elif kind in self.MOVES:
             at = Quartz.CGEventGetLocation(event)
             self.moved, self.at = time.monotonic(), (round(at.x), round(at.y))
+        elif kind == Quartz.kCGEventKeyUp:
+            if Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode) == _ESCAPE:
+                self._esc = self._esc[0], True
         elif kind in self.KINDS:
             self.before = time.monotonic()
+            if kind == Quartz.kCGEventKeyDown and Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode) == _ESCAPE:
+                when, up = self._esc
+                if not self._again(event) and (up or self.before - when > 1):          # held down it is one press, also when it comes again without saying so
+                    sent = Quartz.CGEventGetTimestamp(event) / 1e9                     # (the same clock. When it is heard may be a good while later)
+                    self.escapes.append(sent if 0 <= self.before - sent < 5 else self.before)
+                self._esc = self.before, False
             ours, key = self._for_us(kind, event), kind == Quartz.kCGEventKeyDown
             if not key:
                 at = Quartz.CGEventGetLocation(event)
@@ -293,6 +320,8 @@ class Input:
         Quartz.CGEventSetIntegerValueField(event, Quartz.kCGEventSourceUserData, MAGIC)
         Quartz.CGEventSetFlags(event, flags)
         self.last_inject = sent_at[0] = time.monotonic()
+        if Quartz.CGEventGetType(event) == Quartz.kCGEventKeyDown and Quartz.CGEventGetIntegerValueField(event, Quartz.kCGKeyboardEventKeycode) == _ESCAPE:
+            person.our_escapes.append(self.last_inject)
         Quartz.CGEventPost(Quartz.kCGHIDEventTap, event)
         P.Events.poke()
 

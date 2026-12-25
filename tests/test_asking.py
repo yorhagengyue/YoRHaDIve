@@ -1099,6 +1099,21 @@ class OnScreen(unittest.TestCase):
         self.assertLess(abs(at["center"][0]), 2)
         self.assertFalse(any(seen for *_, seen in at.values()), "it is not opened by that")
 
+    def test_two_short_escapes_are_two_however_late_we_look(self):
+        """They came and went between two looks at the key, and the task was paused and not stopped."""
+        from spacedive import desk
+        from spacedive.person import Person
+        them = Person()
+        them.works = True
+        with patch.object(desk, "person", them), patch.object(desk, "_esc", [0, False]):
+            self.assertFalse(desk.esc_down())
+            for up in (0, 1, 0, 1):
+                them.heard_escape(up)
+            self.assertEqual([desk.esc_down() for _ in range(5)], [True, False, True, False, False])
+            for up in (0, 0, 0, 0, 1):                       # held down it comes again and again, and is one press
+                them.heard_escape(up)
+            self.assertEqual([desk.esc_down() for _ in range(3)], [True, False, False])
+
     def test_return_is_no_yes_while_they_write_somewhere_else(self):
         """The question came up while they wrote to somebody: the Return that sends their message is not for us."""
         from spacedive import app as A, desk
@@ -1140,6 +1155,27 @@ class OnScreen(unittest.TestCase):
                 A.App.on_agent(it, {"type": "mute", "on": on})
                 self.assertIn(line, it.panel.set_line.call_args.args[0])
                 self.assertEqual([c.args[0] for c in it.mute.call_args_list], [] if now is None else [now])
+
+    def test_what_was_put_right_can_be_read(self):
+        """It was gone after 0.04 to 0.36 seconds: what is done next comes right behind it, and took it away with what was heard."""
+        from spacedive import app as A
+        from spacedive.ui.widgets import Panel
+        panel = MagicMock(line="", line_kind="", _line_until=0.0)
+        panel.set_line = lambda *a, **k: Panel.set_line(panel, *a, **k)
+        panel.clear_line = lambda *a: Panel.clear_line(panel, *a)
+        it = MagicMock(closing=False, panel=panel, _heard_text="写上call request", _beat=1, args=MagicMock(exit_after=0))
+        it.agent.state = "working"
+        A.App._late(it, 1, "heard")
+        self.assertEqual(panel.line, "写上call request")
+        A.App.on_agent(it, {"type": "heard", "text": "写上 pull request", "source": "put right"})
+        until = panel._line_until
+        A.App._late(it, it._beat, "heard")
+        for ev in ({"type": "action", "text": 'type "pull request"'}, {"type": "say", "text": "好了"}, {"type": "task_done"}):
+            A.App.on_agent(it, ev)
+            self.assertEqual((panel.line, panel._line_until), ("写上 pull request", until), ev)
+        A.App.on_stt(it, {"type": "partial", "text": "再写"})
+        A.App.on_stt(it, {"type": "final", "text": "再写"})
+        self.assertEqual(panel.line, "", "they said something else")
 
     def test_the_icon_is_told_whether_anything_is_heard_only_where_it_can_show_it(self):
         from spacedive import app as A, desk

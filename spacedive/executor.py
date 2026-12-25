@@ -215,6 +215,7 @@ class Executor:
         self.last_at: list[int] | None = None      # the spot on screen it acted on last
         self._last_on: tuple = (0, None)           # in this task: the window it last wrote or clicked in, and what there: a control, or "field", what has the keyboard
         self._renaming = False             # F2 was pressed on a file: what is typed next is its new name
+        self._carried: list[str] = []      # the files that were cut in a folder, and are to go where the paste comes
         self._all = 0                      # the window in which Ctrl+A was pressed, and nothing after it
         self.unheard: Callable[[], bool] = lambda: False       # have they said something that the plan being carried out does not know of?
         self.second: Callable | None = None        # looks at what is about to go where the rules are not sure of the words, see second.py
@@ -1897,8 +1898,13 @@ class Executor:
                                                   "in something else. Look at what is selected, select it again and copy again.", effect=eff)
         if c.text == "ctrl+x" and system.EMPTIES:
             self.input.took()
+        if copies and not system.EMPTIES:
+            self._carried = folders.chosen(fg) if c.text == "ctrl+x" and out.ok and P.window_class(fg) in _FOLDERS else []
         if c.text == "ctrl+v" and system.EMPTIES and out.ok and self.input.as_copy:
             return Outcome("unproved", "Something else was copied after the files were cut, so what was pasted is a copy: the originals are still in their folder.", effect=eff)
+        left = self._left_behind() if c.text == "ctrl+v" and out.ok and P.window_class(fg) in _FOLDERS else ""
+        if left:
+            return Outcome("failed", left, effect=eff)
         if c.text == "ctrl+v" and out.ok and eff.evidence == "none":
             self.doubt = eff.note
         if c.text == "ctrl+s" and out.ok and not self._opened and not _NEW_DOC.match(P.window_title(fg)):
@@ -1918,7 +1924,24 @@ class Executor:
             self._linger, self._unsure = 1.5, False        # what it brings up may take that long
             if self._prev_op != "swipe":           # (after a line was drawn it only sets that down)
                 self.doubt = eff.note
+        if c.text == "ctrl+v" and self._carried:   # not all of them have gone yet, and nobody has them open: something may be asked
+            self._linger, self._unsure = 1.5, False
         return out
+
+    def _left_behind(self) -> str:
+        """Files were cut and pasted into a folder: what stayed where it was because a program has it open, or "". The folder shows that something
+        came, and one of two files was enough for "done", while Windows asked about the other a second later: seen in the live tests."""
+        still = lambda: [p for p in self._carried if os.path.lexists(p)]  # noqa: E731
+        self._until(lambda: not still(), 0.8, 0.05)
+        self._carried = still()
+        held = {p: by for p in self._carried[:20] if (by := folders.held_by(p))}
+        if not held or self._halted():
+            return ""
+        self._until(lambda: self._stranger(over=True), 1.5, 0.05)          # the box about it, so that the next look has it
+        self._carried = []
+        what = "; ".join(f'"{os.path.basename(p)}" is open in {" and ".join(by)}' for p, by in held.items())
+        return (f"Not moved, it still lies where it was: {what}. Windows does not move a file that is open, and has a box up about it. Close that file in its program "
+                "(its window or tab only; what is not saved there is saved first), then press the box's button to try again (重试), and see that the file has come over.")
 
     def _see_saved(self, fg: int) -> None:
         """Ctrl+S has been pressed: has it been heard? Excel, still busy with the click before, lost it in 2 of 15 runs, and the
@@ -2338,6 +2361,18 @@ class Executor:
             self._until(lambda: now()[0] != "start", 2.0)
         return Outcome("failed", "The program's start page is still showing. Pick the blank document there by its name.")
 
+    def _where_they_work(self) -> str:
+        """The folder for a new document that was given only a name: the one that is open in a window and holds a document that is open too, or "". The
+        program would put it into the user's documents, where nobody looks for the list that was made out of the table in this folder."""
+        wins = P.list_windows(self.per.self_pid)
+        titles = [w.title for w in wins if P.window_class(w.hwnd) not in _FOLDERS]
+        for w in wins:
+            if P.window_class(w.hwnd) in _FOLDERS and (at := folders.place(w.hwnd, 0.5)):
+                stems = {os.path.splitext(n)[0] for n in folders.names(at) or ()}
+                if any(len(s) > 1 and re.match(re.escape(s) + r"(?:\.\w{2,5})?(?: +[-–—]| *$)", t.lstrip("*● ")) for s in stems for t in titles):
+                    return at
+        return ""
+
     def _save_as(self, c: Command) -> Outcome:
         """Save the document in front under this path: open the Save As dialog with the key the program
         uses for it, put the whole path into the file name box, confirm, and wait for the file. A name alone goes where the dialog
@@ -2397,7 +2432,8 @@ class Executor:
         if user32.GetForegroundWindow() != dlg:    # (they have gone elsewhere: these keys are for nobody else)
             return self._ended() or Outcome("stale", f'"{title}" is open, but another window came to the front. Nothing was saved yet. Look again.')
         # (now: some kinds of file take the dialog to a folder of their own, and the way to PDF leads over them)
-        file = path if full else os.path.join(at, path) if (at := savebox.folder(dlg)) else ""
+        at = "" if full else (_NEW_DOC.match(P.window_title(fg)) and self._where_they_work()) or savebox.folder(dlg)
+        file = path if full else os.path.join(at, path) if at else ""
         if file and os.path.isdir(file) and not savebox.ending(path):        # a folder is called so: the dialog would only go into it
             box = savebox.kinds_box(dlg)
             own = savebox.own(*(savebox.kinds(box) if box else ([], -1)), proc)

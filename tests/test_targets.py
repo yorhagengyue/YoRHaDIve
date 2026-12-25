@@ -855,6 +855,16 @@ class Opening(unittest.TestCase):
             got = self.l.find_window(name, ws)
             self.assertEqual(got.title if got else None, title, name)
 
+    def test_a_title_names_one_window_of_the_program(self):
+        """二月 was in front, "一月 - Excel" was wanted, and any Excel would do: the rows were pasted into the wrong table."""
+        ws = windows(("二月 - Excel", "EXCEL.EXE"), ("一月.xlsx  -  Excel", "EXCEL.EXE"), ("一月 - 文件资源管理器", "explorer.exe"), ("收件箱 (3) - Mail - Google Chrome", "chrome.exe"))
+        for name, title in (("一月 - Excel", ws[1].title), ("一月.xlsx - Excel", ws[1].title), ("二月 - Excel", ws[0].title), ("二月.xlsx - Excel", ws[0].title),
+                            ("三月 - Excel", None), ("excel", ws[0].title), ("一月 - 文件资源管理器", ws[2].title), ("收件箱 (3) - Mail - Google Chrome", ws[3].title)):
+            got = self.l.find_window(name, ws)
+            self.assertEqual(got.title if got else None, title, name)
+        self.assertEqual(self.l.find_window("一月 - Excel", ws[:1]).title, "二月 - Excel")        # the only one: its title may have changed since
+        self.assertIsNone(self.l.find_window("一月 - Excel", ws[:1], strict=True))                 # but it is not closed for that
+
     def test_what_is_to_be_closed_is_called_just_that(self):
         one = windows(("报告二稿.docx - Word", "WINWORD.EXE"))
         two = one + windows(("报告.docx - Word", "WINWORD.EXE"))

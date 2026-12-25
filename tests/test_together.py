@@ -170,6 +170,40 @@ class FitsTogether(Scene):
         self.assertEqual(self.task("打开记事本，然后写上今天很好"), "done")
         self.assertEqual((self.w.title(self.w.fg), self.w.wrote, self.model.sent), ("记事本", "今天很好", []))
 
+    def test_misheard_english_is_put_right_before_it_is_written(self):
+        """What it was read as is shown and never run; what was typed by hand is nobody's mishearing."""
+        self.start(['heard "打开记事本，写上明天的agenda发我"', 'type "明天的agenda发我"', "done"])
+        self.assertEqual(self.task("写上明天的a genda发我"), "done")
+        self.assertEqual(self.w.wrote, "明天的agenda发我")
+        self.assertEqual([e["text"] for e in self.of("heard") if e["source"] == "put right"], ["打开记事本，写上明天的agenda发我"])
+        self.assertIn("recogniser", str(self.model.sent[0]))
+
+    def test_what_was_said_before_helps_to_guess_the_word(self):
+        self.start(["done"], ["done"], ["done"])
+        self.task("把羽毛球那个表格整理一下")
+        self.task("写上Benton其实可以")
+        self.assertIn("羽毛球", str(self.model.sent[-1]))
+        self.a._told_us[0] = (self.a._told_us[0][0] - 700, self.a._told_us[0][1])
+        self.task("写上Benton也行")
+        self.assertNotIn("(They said shortly before, only to guess the words by, nothing of it is to be done now: 把羽毛球", str(self.model.sent[-1]))
+
+    def test_an_order_with_english_in_it_costs_no_second_thought(self):
+        self.start(["done"])
+        self.task("把Word里的标题加粗")
+        self.assertNotIn("recogniser", str(self.model.sent[0]))
+        self.assertNotIn("effort", self.model.sent[0][0])
+
+    def test_what_was_heard_right_is_not_shown_again(self):
+        self.start(['heard "写上明天的 agenda 发我。"', 'type "明天的agenda发我"', "done"])
+        self.assertEqual(self.task("写上明天的agenda发我"), "done")
+        self.assertEqual([e for e in self.of("heard") if e["source"] == "put right"], [])
+
+    def test_mixed_words_typed_by_hand_are_written_at_once(self):
+        self.typed = True
+        self.start()
+        self.assertEqual(self.task("打开记事本，然后写上明天的a genda发我"), "done")
+        self.assertEqual((self.w.wrote, self.model.sent), ("明天的a genda发我", []))
+
     def test_wait_and_go_on_within_the_same_moment(self):
         """"Go on" that comes just when the executor sets about waiting used to be lost, and the task stood still for good."""
         w = self.w = Screen()

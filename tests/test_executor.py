@@ -573,6 +573,56 @@ class Hazards(Desk):
         self.w.classes[1] = "ConsoleWindowClass"                            # there it stops what is running
         self.assertTrue(self.do("key ctrl+c").ok)
 
+    @unittest.skipUnless(sys.platform == "win32", "windows of Explorer")
+    def test_the_folder_they_work_in(self):
+        """A new list made out of 名单.xlsx went into the user's documents, not beside it."""
+        from unittest import mock
+        from types import SimpleNamespace as N
+        from spacedive import folders
+        wins = [N(hwnd=1, title="工作簿2 - Excel"), N(hwnd=2, title="别的 - 文件资源管理器"), N(hwnd=3, title="作业 - 文件资源管理器"), N(hwnd=4, title="名单.xlsx - Excel")]
+        inside = {2: "D:/别的", 3: "D:/作业"}
+        there = {"D:/别的": {"名.xlsx", "照片.jpg"}, "D:/作业": {"名单.xlsx", "作业-张敏.txt"}}
+        with mock.patch.object(P, "list_windows", return_value=wins), mock.patch.object(P, "window_class", side_effect=lambda h: "CabinetWClass" if h in inside else "XLMAIN"), \
+                mock.patch.object(folders, "place", side_effect=lambda h, secs=1: inside[h]), mock.patch.object(folders, "names", side_effect=there.get):
+            self.assertEqual(self.ex._where_they_work(), "D:/作业")
+            wins[3].title = "名单 - Excel"                    # the ending is hidden
+            self.assertEqual(self.ex._where_they_work(), "D:/作业")
+            wins[3].title = "名单汇总.xlsx - Excel"
+            self.assertEqual(self.ex._where_they_work(), "")
+
+    def test_a_file_that_is_open_did_not_move(self):
+        """Two files were cut, one of them open in Excel: the other came over, the folder showed it, and "done" was said while Windows asked."""
+        import tempfile
+        from unittest import mock
+        from spacedive import folders
+        self.w.classes[1], self.w.process = "CabinetWClass", "explorer.exe"
+        with tempfile.TemporaryDirectory() as d:
+            files = [os.path.join(d, n) for n in ("一月.xlsx", "二月.xlsx")]
+
+            def cut_and_paste(gone, holders):
+                for f in files:
+                    open(f, "w").close()
+                self.w.on["ctrl+v"] = lambda: ([os.remove(f) for f in gone], self.w.put(f"来了{len(self.w.now)}", "item"))
+                with mock.patch.object(folders, "chosen", return_value=files), mock.patch.object(folders, "held_by", side_effect=lambda p: holders.get(p, [])):
+                    return self.do("key ctrl+x", "key ctrl+v")
+            out = cut_and_paste(files[:1], {files[1]: ["Microsoft Excel"]})
+            self.assertEqual(out.status, "failed")
+            self.assertIn('"二月.xlsx" is open in Microsoft Excel', out.note)
+            self.assertNotIn("一月", out.note)
+            self.assertTrue(cut_and_paste(files, {}).ok)
+            self.assertTrue(cut_and_paste(files[:1], {}).ok)               # still on its way, and nobody has it open
+            self.w.on["ctrl+v"] = lambda: self.w.put("来了", "item")
+            self.assertTrue(self.do("key ctrl+c", "key ctrl+v").ok)         # copied: they stay where they are
+
+    def test_who_has_a_file_open(self):
+        import tempfile
+        from spacedive import folders
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "二月.xlsx")
+            with open(p, "w"):
+                self.assertTrue(folders.held_by(p))
+            self.assertEqual(folders.held_by(p), [])
+
     def test_a_draft_that_enter_did_not_send_is_not_sent(self):
         """Enter only began a new line there (it sends with Ctrl+Enter), and the draft itself passed for the message."""
         self.w.names[1], self.w.process = "Telegram Web - Google Chrome", "chrome.exe"

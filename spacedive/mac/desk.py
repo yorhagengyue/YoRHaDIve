@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import ctypes.util
 import os
+import time
 
 import numpy as np
 import objc
@@ -353,8 +354,52 @@ class Hotkeys:
         _carbon.RemoveEventHandler(self._handler)
 
 
+class Escapes:
+    """Every press of Escape once. Whoever listens hears each of them, also those that were over before we looked; but where a password is typed the system
+    keeps the keys from who listens, and only the state of the key is left. So both count, and one press that was heard and seen counts once: a task that
+    was stopped by a single Escape would be worse than one that takes a third."""
+    NEAR, WAIT = 0.03, 0.15                        # how far two clocks may be apart; how long a press that was seen has to be heard
+
+    def __init__(self) -> None:
+        self.told, self.owed = False, 0
+        self.known: list[float] = []               # presses that were heard, and our own
+        self.seen: list[list] = []                 # [not before, not after, was it counted?]
+
+    def look(self, now: float) -> bool:
+        """Is it down? Each press is told once, with an "up" after it."""
+        while person.our_escapes:
+            self.known.append(person.our_escapes.popleft())
+        while person.escapes:
+            at = person.escapes.popleft()
+            late = next((s for s in self.seen if s[2] and self._same(at, s)), None)
+            if late:
+                self.seen.remove(late)             # heard only after it had been counted
+            else:
+                self.known.append(at)
+                self.owed += 1
+        while person.seen_escapes:
+            self.seen.append([*person.seen_escapes.popleft(), False])
+        for s in [s for s in self.seen if not s[2]]:
+            if any(self._same(at, s) for at in self.known):
+                self.seen.remove(s)
+            elif now - s[1] >= (self.WAIT if person.works else 0):
+                s[2] = True
+                self.owed += 1
+        self.known, self.seen = [at for at in self.known if now - at < 5], [s for s in self.seen if now - s[1] < 5]
+        self.told = not self.told and self.owed > 0
+        self.owed -= self.told
+        return self.told
+
+    def _same(self, at: float, seen: list) -> bool:
+        return seen[0] - self.NEAR <= at <= seen[1] + self.NEAR
+
+
+_escapes = Escapes()
+
+
 def esc_down() -> bool:
-    return bool(Quartz.CGEventSourceKeyState(Quartz.kCGEventSourceStateHIDSystemState, 53))
+    person.glance()
+    return _escapes.look(time.monotonic())
 
 
 def nudge(dx: int, dy: int) -> None:

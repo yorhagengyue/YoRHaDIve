@@ -582,7 +582,8 @@ class App(QObject):
         if token != self._beat or not self.agent.busy or self.agent.state != "working":
             return
         if what == "heard" and self._heard_text:
-            self.panel.set_line(self._heard_text, "heard", seconds=8.0)
+            if not (self.panel.line and self.panel.line_kind == "right"):      # (put right, it stands there still)
+                self.panel.set_line(self._heard_text, "heard", seconds=8.0)
         elif what == "thinking":
             self.panel.set_activity("Codex 在想")
 
@@ -646,6 +647,10 @@ class App(QObject):
                 self._close_callout("paused")
                 self.pointer.release()
         elif kind == "heard":
+            if ev.get("source") == "put right":    # a word was misheard, and the model has read it right
+                self._heard_text = ev["text"]
+                self.panel.set_line(ev["text"], "right", seconds=4.0)      # no "heard": what it does next comes at once, and takes that away
+                return
             if not self.agent.busy and not self.agent.answers.active and self.panel.state == "working":
                 self.panel.set_activity("")
                 self.panel.set_state("listening")

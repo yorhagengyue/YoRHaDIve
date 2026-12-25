@@ -72,10 +72,33 @@ class Names:
         """The process an installed program runs as, where its name does not tell."""
         return ""
 
+    def _by_title(self, name: str, windows: list[WindowInfo], strict: bool) -> tuple[bool, WindowInfo | None]:
+        """For a name that is a title, document and program: "一月 - Excel". Does that settle it, and which window is it? Only the program was read out of it,
+        and with 二月 in front that was the window: the rows went into the wrong table, and it was saved under the new name."""
+        full = fold(name.strip().strip("\"'“”"))
+        parts = [x.strip() for x in re.split(r"\s[-–—|]\s", full) if x.strip()]
+        if len(parts) < 2:
+            return False, None
+        for w in windows:
+            if fold(w.title) == full:
+                return True, w
+        app = self.canonical(parts[-1])
+        hint, same = self.HINTS.get(app, app.replace(" ", "")), []
+        for w in windows:
+            shown = [x.strip() for x in re.split(r"\s[-–—|]\s", fold(w.title)) if x.strip()]
+            if shown and (shown[-1] == parts[-1] or _runs(hint, w.process)) and w.process.lower().removesuffix(".exe") not in BROWSERS:       # (the title of a page changes all the time)
+                same.append(w)
+                if {parts[0], os.path.splitext(parts[0])[0]} & {shown[0].lstrip("*● "), os.path.splitext(shown[0].lstrip("*● "))[0]}:
+                    return True, w
+        return len(same) > 1 or bool(same) and strict, None
+
     def find_window(self, name: str, windows: list[WindowInfo], strict: bool = False) -> WindowInfo | None:
         """An open window by the name of its program or, for something that is no program, by its document.
         A title that merely mentions the name does not count: a web page about calculators is no calculator.
         `strict`, for closing one: "报告" is not "报告二稿" then, and when two documents are called that, neither is taken."""
+        known, w = self._by_title(name, windows, strict)
+        if known:
+            return w
         n = self.canonical(name)
         hint = self.HINTS.get(n, n.replace(" ", ""))
         for w in windows:

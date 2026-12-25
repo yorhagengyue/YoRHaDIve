@@ -1822,6 +1822,8 @@ class Perception:
         answer when that is closed again)."""
         self.events.poke()
         el = e.raw
+        if e.kind == "menu" and e.zone == "taskbar" and e.hwnd < 0:
+            self._out_from_behind_us(-e.hwnd)
         AX.AXUIElementSetMessagingTimeout(el, secs)
         press = lambda name="AXPress": {0: True, _NO_ANSWER: None}.get(AX.AXUIElementPerformAction(el, name), False)  # noqa: E731
         try:
@@ -1840,6 +1842,26 @@ class Perception:
             return press()
         finally:
             AX.AXUIElementSetMessagingTimeout(el, 0.0)       # 0: what holds for everything
+
+    @staticmethod
+    def _out_from_behind_us(pid: int) -> None:
+        """What a program without a window opens on a command of its menu bar was not seen while our own bar had the keyboard: what is looked at then
+        is still the program without a window ("写一句" took five rounds). So that program gets the keyboard first. Only from us: another program that
+        is being used keeps it, one that has a window stays where it is, and so does all of it while they are typing to us."""
+        if front_pid() != os.getpid() or behind_us() != -pid:
+            return
+        end = time.monotonic() + 0.5
+        while system.pressed_since(time.monotonic() - 0.4):              # (the Enter that sent the request is one too)
+            if time.monotonic() > end:
+                return
+            time.sleep(0.02)
+        if front_pid() != os.getpid():
+            return
+        from . import actions
+        actions.Input._activate(pid)               # ("AXFrontmost" does nothing for one that has no window)
+        end = time.monotonic() + 0.3
+        while front_pid() != pid and time.monotonic() < end:
+            time.sleep(0.01)
 
     # -- what is at a pixel -----------------------------------------------------------------------
     @staticmethod

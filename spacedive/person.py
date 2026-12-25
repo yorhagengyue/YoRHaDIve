@@ -102,6 +102,8 @@ class Person:
         self.works = False                       # is it heard at the moment?
         self.wrote = 0.0                         # when they last wrote something, a letter or a sign, not in our windows
         self.taken: set[int] = set()             # keys that mean something to us just now, whoever presses them (desk.Hotkeys)
+        self.escapes = 0                         # how often they pressed Escape: whoever only looks now and then whether it is down misses a short press
+        self._esc = (-9.0, True)                 # when it came last, and was it let go of since?
         self._pardoned = 0.0
         self._thread = 0
         self._up = threading.Event()
@@ -169,6 +171,8 @@ class Person:
                     self.heard_mouse(buttons, dx or dy, flags & 1)
             elif kind == _KEYBOARD:
                 up, key, mark = struct.unpack_from("<2xH2xH4xI", raw, at + _HEAD)
+                if mark != MAGIC and key == 0x1B:
+                    self.heard_escape(up & 1)
                 if mark != MAGIC and not up & 1:
                     self.heard_key(key)
             if size < _HEAD:
@@ -190,6 +194,12 @@ class Person:
             if not _window_under_pointer_is_ours():
                 self.held = True
                 self._did(undo_of(_under_pointer()))
+
+    def heard_escape(self, up) -> None:
+        now, (when, let_go) = time.monotonic(), self._esc
+        if not up and (let_go or now - when > 1):          # held down it comes again and again, and is one press
+            self.escapes += 1
+        self._esc = (when, True) if up else (now, False)
 
     def heard_key(self, key: int) -> None:
         if key not in _ALONE and time.monotonic() >= self._pardoned and not _window_in_front_is_ours():       # (they type a question into our bar)

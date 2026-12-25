@@ -107,6 +107,12 @@ def dictation(text: str) -> int | None:
     return m.end() if m else None
 
 
+def mixed(words: str) -> bool:
+    """Are there English words among Chinese? The recogniser gets one in five of those wrong, and only who reads the sentence can
+    put them right."""
+    return bool(re.search(r"[A-Za-z]{2}", words) and re.search(r"[\u4e00-\u9fff]", words))
+
+
 def mask(text: str) -> str:
     """The same sentence with everything that is content blanked out, letter for letter. Whatever looks
     for commands, corrections or stop words looks here, so "写上算了不要了" holds none."""
