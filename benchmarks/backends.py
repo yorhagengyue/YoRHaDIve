@@ -19,8 +19,12 @@ import time
 
 from agent import Wire, VERSION, ProbeError
 from agent_report import stats
-from native_windows import child, require, HERE, APP
-from repeated import _outside, _desktop, Skip
+
+
+def check_catalog(names, *, baseline, native):
+    """All backends report 2.3.0. Only the Rust frontend exposes observe."""
+    if ("inspect" in names) == baseline or ("observe" in names) != native or (baseline and native):
+        raise ProbeError("baseline_or_release")
 
 
 def stamp(folder):
@@ -32,6 +36,8 @@ def measure(c):
     import psutil
     import win32gui
     import win32process
+    from native_windows import APP, child, require
+    from repeated import _desktop
 
     require(c.private.startswith("spacedive-test-") and _desktop(threading.get_native_id()) == c.private,
             "non_input_desktop_required")
@@ -77,9 +83,9 @@ def measure(c):
                     record["list_ms"].append((time.perf_counter() - begin) * 1000)
                     record["list_bytes"].append(size)
                     require(hello["serverInfo"]["version"] == "2.3.0", "version")
-                    require(("observe" in {t["name"] for t in tools["tools"]}) == (command is not old),
-                            "baseline_or_release")
-                    require(tool in [t["name"] for t in tools["tools"]], "tool_" + tool)
+                    names = {t["name"] for t in tools["tools"]}
+                    check_catalog(names, baseline=command is old, native=command is rust)
+                    require(tool in names, "tool_" + tool)
                     check(proc)
                     for n in range(c.samples + 1):
                         marker = f"Ready{trial:02d}Sample{n:02d}Via{routes.index((name,command,tool))}"
@@ -123,6 +129,9 @@ def measure(c):
 
 
 def main():
+    from native_windows import HERE
+    from repeated import _outside, Skip
+
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--old", type=Path, required=True)
     ap.add_argument("--new", type=Path, required=True)

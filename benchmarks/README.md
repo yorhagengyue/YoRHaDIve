@@ -46,7 +46,7 @@ python benchmarks/window_budget.py --runs 5 --budget-ms 120
 
 ### 同一按钮的跨版本对照
 
-准备可用的 Windows Python、pywin32、psutil 和 Pillow。`$old` 与 `$new` 需指向两个本地可信的、已经解压的 Windows MCPB 根目录，均可见 `runtime\python.exe`。基线包是发布前的纯 Python 原型，新包为 2.3.0。两者均报告 2.3.0，脚本同时校验 `observe` 的有无，两个包使用同一版嵌入式 Python。新包另有 Rust 可执行文件。下例请将两个本地目录替换为实际路径。
+准备可用的 Windows Python、pywin32、psutil 和 Pillow。`$old` 与 `$new` 需指向两个本地可信的、已经解压的 Windows MCPB 根目录，均可见 `runtime\python.exe`。基线包是发布前的纯 Python 原型，新包为 2.3.0。两者均报告 2.3.0，使用同一版嵌入式 Python。脚本根据工具目录区分三种后端。早期 Python 没有 `inspect` 和 `observe`，新版 Python 提供 `inspect`，Rust 入口同时提供二者。新包另有 Rust 可执行文件。下例请将两个本地目录替换为实际路径。
 
 ```powershell
 cargo build --release --locked --example spacedive-fixture --manifest-path core/Cargo.toml
@@ -60,7 +60,7 @@ python benchmarks/shared.py --core $core --check-idle
 
 `backends.py` 在单独的 Windows 桌面创建测试程序，正反顺序交替，对比六条路径。每轮每条路径启动新会话，再做八次连续查询。每次测试都更换按钮名称并核对当前读数，共 432 次。`to_answer_ms` 包括进程创建、握手、工具目录和首次回答。`warm_ms` 只计后续请求往返。`look` 返回更完整的界面上下文，`inspect` 读取控件，`observe` 只核对指定目标。比较语言本身时请先对齐后端和返回内容。
 
-`native_windows.py` 独立检查原生路径，没有加载 Python 工作进程。`shared.py` 使用安装版核心和两个客户端，检查并发预览、任务边界、撤权、断开及工作进程回收。`--check-idle` 实际等待 45 秒。空闲工作集之和可能重复计算 Windows 的共享内存页。
+`native_windows.py` 在子进程中指定 `standalone`，独立核对原生路径没有启动共享服务或 Python 工作进程。`shared.py` 使用安装版核心和两个客户端，检查并发预览、任务边界、撤权、断开及工作进程回收。`--check-idle` 实际等待 45 秒。空闲工作集之和可能重复计算 Windows 的共享内存页。
 
 这些测试不用模型，无法衡量真实 Agent 是否选择了 Spacedive。计时口径、客户端权限、被测程序和后端均需单列，不把协议字节数转换为模型 Token。
 

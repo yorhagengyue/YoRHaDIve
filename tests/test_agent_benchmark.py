@@ -11,7 +11,8 @@ from pathlib import Path
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "benchmarks"))
-from agent import probe, sample  # noqa: E402
+from agent import ProbeError, probe, sample  # noqa: E402
+from backends import check_catalog  # noqa: E402
 from agent_report import report, stats  # noqa: E402
 from excel_case import check_grid, check_saved, make_task  # noqa: E402
 
@@ -47,6 +48,21 @@ for line in sys.stdin:
         print("debug output",flush=True)
     print(json.dumps({"jsonrpc":"2.0","id":req["id"]+(mode=="wrong_id"),"result":result}),flush=True)
 """
+
+
+class PackagedRoutes(unittest.TestCase):
+    def test_three_catalogs_with_same_version(self):
+        baseline = {"look", "do", "note", "manual"}
+        python = baseline | {"inspect", "execute", "capabilities", "excel_info", "write_text"}
+        native = python | {"observe", "excel_preview", "workflow", "status", "cancel"}
+        for seen, names in enumerate((baseline, python, native)):
+            for wanted in range(3):
+                with self.subTest(seen=seen, wanted=wanted):
+                    if wanted == seen:
+                        check_catalog(names, baseline=wanted == 0, native=wanted == 2)
+                    else:
+                        with self.assertRaisesRegex(ProbeError, "baseline_or_release"):
+                            check_catalog(names, baseline=wanted == 0, native=wanted == 2)
 
 
 class Stdio(unittest.TestCase):

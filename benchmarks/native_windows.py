@@ -32,7 +32,9 @@ def require(ok, message):
 
 @contextlib.contextmanager
 def child(command):
-    env = {**os.environ, "LOCALAPPDATA": str(Path.cwd() / "test-user")}
+    # A packaged Core would otherwise start a broker. This benchmark verifies
+    # direct reads in one native process. shared.py covers broker behavior.
+    env = {**os.environ, "LOCALAPPDATA": str(Path.cwd() / "test-user"), "SPACEDIVE_CORE_MODE": "standalone"}
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           creationflags=subprocess.CREATE_NO_WINDOW, env=env) as proc:
         try:
