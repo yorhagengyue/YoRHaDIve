@@ -984,6 +984,38 @@ class Keys(unittest.TestCase):
             self.assertLess(time.monotonic() - t0, 2.7 if lost else 0.4)
         self.inp.pace = None
 
+    def test_the_first_cell_of_a_new_excel_is_left_late(self):
+        """Seen live: the keyboard went through the main window only 132 ms after the first Tab. The next word was sent before that and lost, and that
+        moment was then taken for the sign that its cell had opened: 姓名 stood beside 小王, and a sum in one of its own cells."""
+        TAB, ENTER, GRID, EDITOR, MAIN = 0x09, 0x0D, 7, 6, 1
+        for after in (0.0, 0.13, 0.25):
+            self.sent.clear()
+            sheet = SimpleNamespace(read=0, cell="", cells=[], left=0.0)
+
+            def seat():
+                since = time.perf_counter() - sheet.left
+                late = after if len(sheet.cells) < 2 else 0.036 if after == 0.13 else 0.008      # (0.036: too late as well, and then a letter is sent again)
+                while sheet.read < len(self.sent):
+                    key, sheet.read = self.sent[sheet.read], sheet.read + 1
+                    if not sheet.cell and since < late + 0.004:
+                        continue                         # sent before the sheet had the keyboard back for good
+                    if key not in (TAB, ENTER):
+                        sheet.cell += key
+                    else:
+                        sheet.cells.append(sheet.cell)
+                        sheet.left, sheet.cell = time.perf_counter(), ""
+                        return GRID, 0
+                if sheet.cell:
+                    return EDITOR, 1
+                return (MAIN, 0) if late < since < late + 0.004 else (GRID, 0)
+
+            per = SimpleNamespace(seat=seat, cell_editor=lambda: EDITOR if seat()[0] == EDITOR else 0, answers=lambda h, secs: True)
+            self.inp.pace = F._Cells(per, (GRID, 0), None)
+            self.inp.text("姓名\t年龄\n小王\t")
+            seat()
+            self.assertEqual(sheet.cells, ["姓名", "年龄", "小王"], after)
+        self.inp.pace = None
+
 
 class TwoHands(unittest.TestCase):
     """The person goes on using the mouse while we borrow it for a click."""

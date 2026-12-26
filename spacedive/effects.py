@@ -342,8 +342,21 @@ def act(per, inp, op: str, e: Element | None = None, text: str = "", want: bool 
         give()
 
 
+def refused(per, inp, *where) -> Effect | None:
+    """The last look before something is pressed: may it be, in this window, or in whatever lies at this point just now? (A question that Windows
+    itself asks lies over everything and need not be in front.) What it is about knows whoever set `Input.guard`."""
+    guard = getattr(inp, "guard", None)
+    for at in where if guard else ():
+        hwnd = per.window_at(*at) if isinstance(at, tuple) else at
+        if why := hwnd and guard(hwnd):
+            return Effect(False, note=why, why="barred")
+    return None
+
+
 def _use(per, inp, op, e, text, want, stop, hwnd, base, limit, hover, take, give, show) -> Effect:
     began = time.monotonic()
+    if no := refused(per, inp, e.hwnd):
+        return no
     a = aim(per, e, hover, op)
     if a.why == "hidden" and "reveal" in a.now.can and per.do(e, "reveal"):
         per.settle(e.hwnd or None, 0.08, 0.6, stop)
@@ -373,6 +386,8 @@ def _use(per, inp, op, e, text, want, stop, hwnd, base, limit, hover, take, give
             if not a.ok:
                 return Effect(False, note=a.note, why=a.why)
             p = a.now
+    if no := refused(per, inp, e.hwnd, *([(a.x, a.y)] if how == "mouse" else [])):
+        return no
     window = hwnd or (e.hwnd if not e.popup else base.hwnd if base is not None else per.front())     # (a menu is gone once it was used)
     watch = _Watch(per, e, window, p, base)
     if show is not None:
@@ -397,6 +412,8 @@ def _use(per, inp, op, e, text, want, stop, hwnd, base, limit, hover, take, give
     place = inp.borrow()
     if system.pressed_since(began):              # (then nothing was moved, and there is nothing to give back)
         return _not_clicked(began)
+    if no := refused(per, inp, (a.x, a.y)):
+        return no
     hovers = take(place)
     if inp.click(a.x, a.y, button=button, count=count, restore=False, hold=hold) is False:
         return _not_clicked(began)
@@ -430,6 +447,8 @@ def drag(per, inp, e: Element, onto: Element, *, stop=None, base: Snapshot | Non
     if stop is not None and stop():
         return _stopped()
     watch = _Watch(per, e, e.hwnd or per.front(), a.now, base)
+    if no := refused(per, inp, (a.x, a.y), (b.x, b.y)):
+        return no
     if show is not None:
         show(a.x, a.y)
     if system.pressed_since(began) or inp.drag(a.x, a.y, b.x, b.y, restore=restore) is False:
@@ -448,6 +467,8 @@ def press(per, inp, op: str, points: list[tuple[int, int]], hwnd: int, *, stop=N
     top = per.window_at(x, y)
     if per.own(top):
         return Effect(False, note="The assistant's own panel is over that spot.", why="covered")
+    if no := refused(per, inp, *points):
+        return no
     if stop is not None and stop():
         return _stopped()
     watch = _Watch(per, None, hwnd, None, base, lists=False)
@@ -549,6 +570,8 @@ def _key(per, inp, combo: str, hwnd: int, stop, base, budget) -> Effect:
             return "state_changed", "the text at the caret changed", True
         return None
 
+    if no := refused(per, inp, per.front()):
+        return no
     if not inp.kept(front):
         return Effect(False, note=_another(per), why="cut")
     if not inp.combo(combo):
@@ -623,6 +646,8 @@ def _type(per, inp, e: Element | None, text: str, replace: bool, stop, hwnd: int
                 return Effect(False, note=f'"{e.name}" does not take the keyboard. Nothing was typed.')
     # Half a second may pass up to the first letter (an Excel that has just come up is waited for). A window that comes to the
     # front in that time is not where the text belongs. (Three letters of a table went into their letter.)
+    if no := refused(per, inp, per.front()):
+        return no
     if not inp.kept(front) and not per.together(front, per.front()):
         return Effect(False, note=_another(per), why="cut")
     front = per.front()
@@ -675,7 +700,7 @@ def _type(per, inp, e: Element | None, text: str, replace: bool, stop, hwnd: int
         finally:
             inp.pace, inp.into = None, 0
         if inp.cut:
-            why = "it was stopped" if inp.cut == "stopped" else f'"{system.named(per.front(), per.title(per.front()))[:40]}" came to the front'
+            why = "it was stopped" if inp.cut == "stopped" else "the keyboard came into a box for a secret" if inp.cut == "box" else f'"{system.named(per.front(), per.title(per.front()))[:40]}" came to the front'
             return Effect(False, how, "none", "", n > 0, f"After {n} of {len(text)} characters {why}; the rest was not typed.", why="cut", part=text[:n], was=stood)
     if f is not None and f.password:
         return Effect(False, how, sent=True, note="It was typed into a password box, which does not let itself be read.")
@@ -787,6 +812,7 @@ class _Cells:
     sum was gone, and the next name stood in the cell of the sum. In an Excel that has just started it is a tenth of a second,
     and every other table was spoilt. So the rest of a word waits until its first letter has opened the cell, and the next cell
     until the sheet has the keyboard back for good. Windows says who has it, Excel is asked nothing."""
+    LATE = 0.4                                    # after the first one that moment may come this late: 132 ms where an add-in began its work with the first change
     SURE = 24                                     # so many cells are waited for to the end; then it runs smoothly, and what follows is quicker
 
     def __init__(self, per, seat, stop) -> None:
@@ -806,7 +832,11 @@ class _Cells:
         """False: the first letter has not opened the cell (the first cell of all took half a second). When the keyboard has gone
         anywhere else in Excel it has: people can have their cells written in the line above the sheet. And one that is slow to
         answer Windows still has the letter before it."""
-        away = lambda: self.per.seat()[0] != self.grid  # noqa: E731
+        def away() -> bool:                       # for longer than on the way out of the cell before, which says nothing about this one
+            if self.per.seat()[0] == self.grid:
+                return False
+            time.sleep(0.012)
+            return self.per.seat()[0] != self.grid
         return self._wait(lambda: self.per.cell_editor() or away(), 1.2) or self.per.answers(self.grid, 3.0) and self._wait(away, 0.3) or away()
 
     def left(self) -> bool:
@@ -818,7 +848,7 @@ class _Cells:
         if self.count > self.SURE:
             return True
         back, away = time.perf_counter(), [False]
-        long = max(0.02, 1.3 * (back - sent))     # (the moment in between can be too short to be seen. It comes sooner than this)
+        long = self.LATE if self.count == 1 else max(0.02, 1.3 * (back - sent))     # (the moment in between can be too short to be seen. It comes sooner than this)
 
         def for_good() -> bool:
             here = self.per.seat()[0] == self.grid

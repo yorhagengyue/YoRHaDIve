@@ -1,8 +1,27 @@
-# spacedive
+# spacedive 2.3.0
+
+让 Codex、Claude 或 Cursor 操作已经打开的桌面应用。也可以使用独立语音助手，直接说出要做的事。两种安装包可以按需选择。
+
+| 需要什么 | Windows 11 x64 | Apple 芯片 Mac |
+| --- | --- | --- |
+| 给现有 AI 助手接入桌面工具 | [Agent 安装包](https://github.com/yorhagengyue/spacedive/releases/download/v2.3.0/spacedive-Agent-2.3.0-x64.exe) | [Agent 安装包](https://github.com/yorhagengyue/spacedive/releases/download/v2.3.0/spacedive-Agent-mac-arm64.dmg) · macOS 13+ |
+| 语音、桌面组件与看屏问答 | [Windows 完整版](https://github.com/yorhagengyue/spacedive/releases/download/v2.3.0/spacedive-Setup-x64.exe) | [Mac 语音版](https://github.com/yorhagengyue/spacedive/releases/download/v2.3.0/spacedive-mac-arm64.dmg) · macOS 14+ |
+
+[版本说明与校验值](https://github.com/yorhagengyue/spacedive/releases/tag/v2.3.0) · [安装和使用](docs/core-2.3.md) · [Windows 一键接入](docs/agent-connect.md) · [Mac 接入](core/mac/README.md) · [Claude Code 插件](docs/mcp.zh.md) · [Python SDK](sdk/README.md)
+
+## 把桌面工具交给已有助手
+
+安装 Agent，勾选信任的助手，确认接入，重启对应客户端或新开会话。可以先试“帮我看一下打开的窗口里有没有保存按钮，不要点击”。Windows 还可以读取当前工作表、预览操作范围，并在确认后执行受支持的 Excel 或 Word 任务。Mac Agent 支持窗口读取和受限的文本写入，详见[平台能力](docs/core-2.3.md)。
+
+优先模式会向助手推荐 Spacedive。自适应模式只注册工具，保留原生 Computer Use。实际选择和审批由客户端控制。每个客户端只选一种接入方式，避免重复注册。Windows 安装包未签名，Mac 版使用临时签名，尚未公证。安装前请核对来源和校验值。
+
+[双工具实测](docs/default-route-2.3.md) · [工程验证](docs/results-2.3.md) · [复现方法](benchmarks/README.md)
+
+## 桌面语音助手
 
 Windows 11 和 Mac 上的桌面语音助手。可以问它“右边哪个项目进度最快？”，也可以说“把保存按钮指给我看，先别点”。本机负责转录、识别窗口和执行操作，看屏问答与操作规划统一使用 **Codex**。
 
-**[下载 Windows 11 x64 安装包](https://github.com/yorhagengyue/YoRHaDIve/releases/latest/download/spacedive-Setup-x64.exe)**　·　**[下载 Mac 安装包](https://github.com/yorhagengyue/YoRHaDIve/releases/latest/download/spacedive-mac-arm64.dmg)**（Apple 芯片，macOS 14 起）　·　[版本说明与 SHA-256](https://github.com/yorhagengyue/YoRHaDIve/releases/latest)
+**[下载 Windows 11 x64 安装包](https://github.com/yorhagengyue/spacedive/releases/latest/download/spacedive-Setup-x64.exe)**　·　**[下载 Mac 安装包](https://github.com/yorhagengyue/spacedive/releases/latest/download/spacedive-mac-arm64.dmg)**（Apple 芯片，macOS 14 起）　·　[版本说明与 SHA-256](https://github.com/yorhagengyue/spacedive/releases/latest)
 
 **用 Mac 的请看 [在 Mac 上用 spacedive](docs/mac.md)**，安装、权限和快捷键都在那里。下面说的是 Windows。
 
@@ -27,7 +46,7 @@ Windows 11 和 Mac 上的桌面语音助手。可以问它“右边哪个项目�
 
 默认随 Windows 登录显示桌面组件。**助手保持关闭**，点组件才启动，再点一次退出并释放麦克风和快捷键。右键组件可切换模型或退出组件，在开始菜单可以重新打开。要取消自启，安装时取消勾选，或在 Windows「设置 → 应用 → 启动」中关闭 spacedive Widget。
 
-安装包暂未签名，Windows 可能提示“未知发布者”。请从本仓库的 [Releases](https://github.com/yorhagengyue/YoRHaDIve/releases) 获取并核对校验值。安装程序只写当前用户目录。重新安装保留设置。1.0.2 及以前的版本叫 YoRHaDIve，安装 spacedive 时会沿用它的设置并把它卸载，旧的设置文件夹会留下。卸载请用 Windows「已安装的应用」。
+安装包暂未签名，Windows 可能提示“未知发布者”。请从本仓库的 [Releases](https://github.com/yorhagengyue/spacedive/releases) 获取并核对校验值。安装程序只写当前用户目录。重新安装保留设置。1.0.2 及以前的版本叫 YoRHaDIve，安装 spacedive 时会沿用它的设置并把它卸载，旧的设置文件夹会留下。卸载请用 Windows「已安装的应用」。
 
 ## 怎么用
 

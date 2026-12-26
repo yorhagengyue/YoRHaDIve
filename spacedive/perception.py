@@ -360,6 +360,12 @@ OFFICE = {"XLMAIN", "OpusApp", "PPTFrameClass"}
 _GAMES = re.compile(r"LWJGL|GLFW|SDL_app|UnityWndClass|UnrealWindow|Engine$|Valve|YYGameMaker|Direct3D|OpenGL|RenderWindow", re.I)
 _NEVER_DRAWN = ("Chrome_WidgetWin", "Mozilla", "ApplicationFrame", "Windows.UI", "Qt", "CabinetW", "#32")       # these say what is in them, if not at once
 
+# A provider can outlive the time its caller was willing to wait. Do not launch
+# more readers on the same hung HWND, or an unbounded number on different HWNDs.
+_OBSERVING: set[int] = set()
+_OBSERVATION_LOCK = threading.Lock()
+_MAX_OBSERVERS = 4
+
 
 def child_windows(h: int) -> list[int]:
     """The visible windows directly in a window."""
@@ -670,17 +676,24 @@ class Perception:
         return got
 
     @staticmethod
-    def _walk(top, nodes: list[tuple[Any, int]], parent: int) -> None:
+    def _walk(top, nodes: list[tuple[Any, int]], parent: int, *, until: float | None = None) -> None:
         stack = [(top, parent)]
         while stack:
+            if until is not None and time.monotonic() >= until:
+                raise TimeoutError
             el, up = stack.pop()
             nodes.append((el, up))
             me = len(nodes) - 1
             try:
                 kids = el.GetCachedChildren()
                 if kids:
-                    stack.extend((kids.GetElement(i), me) for i in range(kids.Length - 1, -1, -1))
+                    for i in range(kids.Length - 1, -1, -1):
+                        if until is not None and time.monotonic() >= until:
+                            raise TimeoutError
+                        stack.append((kids.GetElement(i), me))
             except comtypes.COMError:
+                if until is not None:
+                    raise
                 continue
 
     def _tree_of(self, h: int, nodes: list[tuple[Any, int]], until: float, parts: bool = True) -> bool:
@@ -875,13 +888,16 @@ class Perception:
         return (user32.FindWindowExW(view, None, "SysListView32", None) or 0) if view else 0
 
     def _rows(self, tree: _Tree, h: int, zone: str = "", popup: bool = False,
-              with_text: bool = True) -> tuple[list[Element], list[Element]]:
+              with_text: bool = True, *, until: float | None = None) -> tuple[list[Element], list[Element]]:
         """What was read as elements: those that can be used, and those that are greyed out."""
         out: list[Element] = []
         off: list[Element] = []
         bounds = window_rect(h)
         paths: list[tuple[str, ...]] = []
+        private: set[int] = set()
         for el, up in tree.nodes:
+            if until is not None and time.monotonic() >= until:
+                raise TimeoutError
             path = paths[up] if up >= 0 else ()
             paths.append(path)
             if type(el) is _OwnCell:
@@ -891,6 +907,11 @@ class Perception:
                                        key=el.key, auto=c.name if c.text is not None else "", path=path, popup=popup, ctype=DATA_TYPE, hwnd=h, frame=""))
                 continue
             try:
+                # The detached reader strips values, so omit a password control
+                # and all its descendants *before* their labels are considered.
+                if until is not None and (up in private or el.GetCachedPropertyValue(P_PASSWORD)):
+                    private.add(len(paths) - 1)
+                    continue
                 ctype = el.CachedControlType
                 name = _clean(el.CachedName, 400 if self.for_answers or ctype == TEXT_TYPE else NAME_LIMIT)
                 if ctype in CONTAINERS and up >= 0 and name and path[-1:] != (name,):
@@ -936,6 +957,8 @@ class Perception:
                               heading=kind is None and 0 < (el.GetCachedPropertyValue(P_HEADING) or 0) - 80050 < 10)
                 (out if kind is None or el.CachedIsEnabled else off).append(row)
             except comtypes.COMError:
+                if until is not None:
+                    raise
                 continue
         return out, off
 
@@ -1178,6 +1201,10 @@ class Perception:
         box = _own_box(self.seat()[0])
         return self._else(box, ask, 0.7, lambda: self._box_before_caret(box, n))
 
+    def access_key(self, e: Element) -> str:
+        """The key that presses this button from anywhere in its window, as the program tells it ("Alt+P"), or ""."""
+        return self._timed(lambda: _clean(e.raw.CurrentAccessKey), 0.3, "") or ""
+
     def is_tooltip(self, hwnd: int) -> bool:
         """A tip that comes up over whatever the pointer rests on. It looks like a popup window but
         takes no keys and offers nothing to press."""
@@ -1245,10 +1272,21 @@ class Perception:
             return Snapshot(0, "", "", (0, 0, 0, 0), [], 0.0)
         return Snapshot(hwnd, window_title(hwnd), process_name(window_pid(hwnd)), window_rect(hwnd), [], 0.0)
 
-    def snapshot(self, hwnd: int | None = None, with_text: bool = True, taskbar: bool | None = None) -> Snapshot:
+    def snapshot(self, hwnd: int | None = None, with_text: bool = True, taskbar: bool | None = None,
+                 *, budget_ms: int | None = None, listing_ms: int | None = None) -> Snapshot:
         """The window in front with its popups. The taskbar is its own window (Start, search, running apps,
         tray, clock) and is hardly ever what a step needs: by default it is read when a name is not found
-        without it or when it is to be listed. True reads it along with the rest, False leaves it out."""
+        without it or when it is to be listed. True reads it along with the rest, False leaves it out.
+
+        An explicit budget requests a detached, read-only observation of controls
+        and visible labels only. It must never replace the full snapshot used to
+        authorize or perform an action. A named MCP look sets listing_ms
+        on the live tree fetch, permitting IDs only on a complete reply. The
+        executor retains its separate original timing for interactions."""
+        if listing_ms is not None and (type(listing_ms) is not int or not 1 <= listing_ms <= 4500 or budget_ms is not None):
+            raise ValueError("Invalid live listing limit")
+        if budget_ms is not None:
+            return self._observe(hwnd, with_text, bool(taskbar), budget_ms)
         t0 = time.perf_counter()
         hwnd = hwnd or self.target_window()
         if not hwnd:
@@ -1263,16 +1301,27 @@ class Perception:
         # windows that are no menu at all and answer slowly or never: an add-in's helper window in
         # Excel took 10 and 18 seconds for two elements, on every look. Such a kind is skipped afterwards.
         side = [] if self.draws_itself(hwnd) else [h for h in self._companions(hwnd) if window_class(h) not in self._slow_classes]
-        trees = self._read([(hwnd, 4.5, True), *((h, 0.9, False) for h in side), *([(bar, 1.5, True)] if bar and taskbar else [])])
+        cost = listing_ms / 1000 if listing_ms is not None else 4.5
+        deadline = time.monotonic() + cost
+        trees = self._read([(hwnd, cost, True), *((h, min(cost, .9), False) for h in side),
+                            *([(bar, min(cost, 1.5), True)] if bar and taskbar else [])])
         for h in side:
             if trees[h] is None or trees[h].age or trees[h].partial:
                 if window_class(h) != "#32768":
                     self._slow_classes.add(window_class(h))
         if window_class(hwnd).startswith("Chrome_WidgetWin"):
             end = time.monotonic() + 1.2
+            if listing_ms is not None:
+                end = min(end, deadline)
             while not self._is_warm(hwnd, trees[hwnd]) and time.monotonic() < end:
                 time.sleep(0.05)
-                trees[hwnd] = self._read([(hwnd, 2.0, True)], fresh=True)[hwnd] or trees[hwnd]
+                remaining = deadline - time.monotonic() if listing_ms is not None else 2.0
+                if remaining <= 0:
+                    break
+                trees[hwnd] = self._read([(hwnd, min(2., remaining), True)], fresh=True)[hwnd] or trees[hwnd]
+        if listing_ms is not None and any(t is None or t.partial or t.age for t in trees.values()):
+            return Snapshot(hwnd, window_title(hwnd), process_name(window_pid(hwnd)), window_rect(hwnd),
+                            [], (time.perf_counter() - t0) * 1000, partial=True)
         rows: list[Element] = []
         greyed: list[Element] = []
         for h in (*side, hwnd):
@@ -1294,6 +1343,89 @@ class Perception:
         if bar and not taskbar:
             snap.more = lambda: self._taskbar(bar)
         snap.took_ms = (time.perf_counter() - t0) * 1000
+        return snap
+
+    def _observe(self, hwnd: int | None, with_text: bool, taskbar: bool, budget_ms: int) -> Snapshot:
+        """One deadline for the whole query. Late answers cannot enter the live cache."""
+        if type(budget_ms) is not int or budget_ms < 0:
+            raise ValueError("budget_ms must be a non-negative integer")
+        start = time.monotonic()
+        until = start + budget_ms / 1000
+        h = hwnd or self.target_window()
+        pid = window_pid(h) if h else 0
+        title = window_title(h) if pid else ""
+        bounds = window_rect(h) if pid else (0, 0, 0, 0)
+        process = process_name(pid) if pid else ""
+
+        def partial():
+            return Snapshot(h, title, process, bounds, [], (time.monotonic() - start) * 1000, partial=True)
+
+        def collect():
+            try:
+                # No shared tree, warm-up counters, event hooks or failed-part
+                # lists. No helper threads from the long, interactive read path.
+                snap = self._observe_tree(h, pid, title, process, bounds, with_text, taskbar, until)
+                if (time.monotonic() < until and window_pid(h) == pid and window_rect(h) == bounds
+                        and window_title(h) == title):
+                    return snap
+            finally:
+                with _OBSERVATION_LOCK:
+                    _OBSERVING.discard(h)
+
+        with _OBSERVATION_LOCK:
+            if not pid or h in _OBSERVING or len(_OBSERVING) >= _MAX_OBSERVERS or time.monotonic() >= until:
+                return partial()
+            _OBSERVING.add(h)
+        try:
+            ask = _Ask(collect)
+        except RuntimeError:                   # unable to start a thread
+            with _OBSERVATION_LOCK:
+                _OBSERVING.discard(h)
+            return partial()
+        if not ask.wait(until - ask.began) or ask.answer is None or time.monotonic() >= until:
+            return partial()
+        ask.answer.took_ms = (time.monotonic() - start) * 1000
+        return ask.answer
+
+    def _observe_tree(self, h, pid, title, process, bounds, with_text, taskbar, until):
+        """Use one whole-tree UIA query per window. No stale or split-pane fallback."""
+        # _companions also finds menus belonging to unrelated apps. A named
+        # observation must stay within the process that was requested.
+        side = [w for w in self._companions(h) if window_pid(w) == pid]
+        bar = user32.FindWindowW("Shell_TrayWnd", None) if self.whole_desktop and taskbar else 0
+        if bar and (bar == h or not user32.IsWindowVisible(bar)):
+            bar = 0
+        rows, disabled = [], []
+        for w in [*side, h, *([bar] if bar else [])]:
+            chrome = w == h and window_class(w).startswith("Chrome_WidgetWin") and w not in self._warm
+            previous, same = -1, 0
+            while True:
+                began = time.monotonic()
+                if began >= until:
+                    raise TimeoutError
+                if w != bar and window_pid(w) != pid:
+                    raise RuntimeError("target changed")
+                nodes = []
+                self._walk(self.uia.ElementFromHandleBuildCache(self._icons(w) or w, self.tree), nodes, -1, until=until)
+                tree = _Tree(nodes, began, time.monotonic())
+                if not chrome:
+                    break
+                same = same + 1 if previous == len(nodes) else 0
+                previous = len(nodes)
+                if same >= (1 if self._page_in(tree) else 3):
+                    break
+                if time.monotonic() + 0.05 >= until:
+                    raise TimeoutError
+                time.sleep(0.05)
+            on, off = self._rows(tree, w, "taskbar" if w == bar else "", w in side, with_text, until=until)
+            rows.extend(on)
+            disabled.extend(off)
+        snap = Snapshot(h, title, process, bounds, targets.arrange(rows, self.for_answers), 0, disabled=disabled)
+        # No document / focused-field query. An observation has no use for
+        # off-screen text or a caret position, and these can block for seconds.
+        for e in (*rows, *disabled):
+            e.raw = None                         # no live COM handles leave the worker
+            e.value = None                       # inspect uses names and states only
         return snap
 
     def _writing(self, rows: list[Element], seen: bool = False) -> tuple | None:

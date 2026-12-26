@@ -19,3 +19,8 @@ data/
 
 # 语音模型：从哪来写在 installer/assets.json
 models/
+
+# Rust build output, including the local bridge binaries.
+/core/target/
+/core/dist/
+/.pytest_cache/

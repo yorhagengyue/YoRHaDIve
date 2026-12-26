@@ -1,6 +1,6 @@
 # spacedive for Windows • Third-party software
 
-This independent desktop assistant uses OpenAI Codex. It is distributed by the [spacedive project](https://github.com/yorhagengyue/YoRHaDIve). Third-party components retain their own licenses and copyrights. Paths below are relative to the installation directory. The exact sources and file digests for downloaded assets are in `licenses/assets.json`. Python wheels and hashes are listed in `licenses/windows-x64.lock`.
+This independent desktop assistant uses OpenAI Codex. It is distributed by the [spacedive project](https://github.com/yorhagengyue/spacedive). Third-party components retain their own licenses and copyrights. Paths below are relative to the installation directory. The exact sources and file digests for downloaded assets are in `licenses/assets.json`. Python wheels and hashes are listed in `licenses/windows-x64.lock`.
 
 ## Codex and the runtime
 
@@ -14,7 +14,7 @@ spacedive dynamically links to unmodified [Qt](https://www.qt.io/) 6.12.1 (Core,
 
 You may replace the libraries under `lib/PySide6` and `lib/shiboken6` with compatible modified versions. You may modify the application for your own use and reverse engineer it for debugging such modifications. Rebuilding the application is not required to replace those shared libraries. Copyright belongs to The Qt Company Ltd. and other contributors as specified in the corresponding source files.
 
-Matching source archives are available from the [spacedive release](https://github.com/yorhagengyue/YoRHaDIve/releases) and upstream [Qt Base 6.12.1](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz) and [PySide6 and Shiboken6 6.12.1](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/pyside-setup-everywhere-src-6.12.1.tar.xz).
+Matching source archives are available from the [spacedive release](https://github.com/yorhagengyue/spacedive/releases) and upstream [Qt Base 6.12.1](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz) and [PySide6 and Shiboken6 6.12.1](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/pyside-setup-everywhere-src-6.12.1.tar.xz).
 
 ## Local speech and inference
 

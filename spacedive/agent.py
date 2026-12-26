@@ -30,8 +30,10 @@ from .dialogue import RESUME, dictation, ending, is_order, mixed, people_talk, r
 from .effects import drawn
 from .executor import OK, UNNAMED, Control, Executor, Outcome, shut, thin, unnamed
 from .fastpath import SIMPLE, FastPath, first_clause
+from .logbook import Typed, clean, named, through
 from .routing import ABOUT_IT, AFTERWARDS, AS_SAID, UNPLACED, WAITING_S, Ctx, Decision, decide, on_partial, drops, fills, not_to_you, only_looks, only_puts_right, takes_back, to_us, touches
 from .skills import Front, fix_name
+from .turns import HAND, Turn
 from . import system
 
 _TRIM = " \t\r\n,，。.!！?？;；、"
@@ -222,7 +224,8 @@ class Agent(threading.Thread):
     def __init__(self, cfg: Config, emit: Callable[[dict], None], *, runtime=None) -> None:
         super().__init__(daemon=True, name="agent")
         self.cfg = cfg
-        self.emit = emit
+        self.typed = Typed()               # what went into a box for a secret in this task. Whatever is shown or written down passes here first
+        self.emit = lambda ev: emit(through(ev, self.typed.out))
         self.on_names: Callable[[list[str]], None] = lambda names: None      # hears what the screen calls things, see listen.py
         self.inbox = Inbox()
         self.busy = False
@@ -230,7 +233,9 @@ class Agent(threading.Thread):
         say = lambda ev: self.emit(ev)  # noqa: E731
         self.control = Control(say, ask=lambda *a: self._consent(*a), speaking_since=self._speaking_since,
                                settings=lambda c: self._self_command(c, literal=not self._from_model))
+        self.hand = Turn(HAND)                     # an agent may be using mouse and keyboard through mcp.py
         self.executor = Executor(cfg, say, None, Input(), Launcher(DATA), self.control)
+        self.executor.unsaid = self.typed.add
         self._codex = runtime or CodexRuntime(cfg)
         self._refresh_lock = threading.Lock()
         self.brain = CodexBrain(self._codex, system_prompt(cfg.vision != "off", cfg.ignore_chatter))
@@ -1187,10 +1192,13 @@ class Agent(threading.Thread):
                 continue
             try:
                 system.at_work(True)
+                self.control.mine = self._mine
                 self._run_task(job)
             except Exception as e:  # noqa: BLE001 - one bad task must not kill the loop
                 self.emit({"type": "error", "text": f"{type(e).__name__}: {e}"})
             finally:
+                self.control.mine = lambda: True
+                self.hand.leave()
                 system.at_work(False)
                 with self._lock:
                     self.busy = self._planning = False
@@ -1211,6 +1219,14 @@ class Agent(threading.Thread):
                 if in_vain and self._asked and self._last and _ended(self._last) == _DONE and self._last["journal"] and not self._last["guide_only"]:
                     self._too_late = time.monotonic()
                     self.emit({"type": "say", "text": "已经做完了"})       # or they wait for something to go on with
+
+    def _mine(self) -> bool:
+        """Mouse and keyboard, for as long as the task lasts. Two at once would type into each other's words."""
+        if self.hand.take():
+            return True
+        self.emit({"type": "say", "text": "Claude 正在用鼠标和键盘，等它停下再说一次"})
+        self.control.stop.set()
+        return False
 
     def _put_down(self, job: Job, late: list[str]) -> None:
         """The record of the task that has just ended. What was said too `late` to be worked in is not a part of it."""
@@ -1452,6 +1468,10 @@ class Agent(threading.Thread):
         self._declined = not ok
         return ok
 
+    def unsaid(self, text: str) -> str:
+        """`text` as it may be written down. Their own words come before anything is typed: there it can only be guessed what is a secret, as in the record of an agent."""
+        return clean(self.typed.out(text), named(self.executor.words))
+
     # ------------------------------------------------------------------ one task
     def _run_task(self, job: Job) -> None:
         t0 = time.perf_counter()
@@ -1488,6 +1508,8 @@ class Agent(threading.Thread):
         prior = self._prior = job.prior or (_whole(last) if last and job.how in _ABOUT_LAST else "")
         on = self._on = last if last and self._goes_on(last, job) else None
         still = last if last and job.how else record("")           # what was ruled out for that task holds for this too
+        if not (on or prior):
+            self.typed.clear()                     # (what goes on with the last task may still speak of what was typed in it)
         guide = not undo and (limits.show_only(text) or still["guide_only"] and not _hands_on(text))
         ex.begin(guide_only=guide, draft_only=not undo and (limits.draft_only(text) or still["draft_only"]),
                  risk=limits.at_stake(text) or still["risk"], words="；".join(filter(None, (prior, limits.without_answer(job.asked, text) if job.how == "answer" else text))))
@@ -1816,6 +1838,8 @@ class Agent(threading.Thread):
             return say("nothing", "刚才那句没有改动什么，没有要回退的" if undo.get("outcome") == "done" and not undo["asked"] else "刚才那句还没有动手，没有要回退的")
         # (what they did in other programs since is none of what Undo finds there)
         theirs = lambda: self._theirs(undo)  # noqa: E731
+        if not self._mine():
+            return "stopped", [], "", ""
         if not ex.return_to(undo.get("hwnd") or 0, theirs()):
             return say("fail", "那一步所在的窗口已经不在了，没有撤销任何东西")
         n = undo_count(undo["journal"])
@@ -1934,7 +1958,7 @@ class Agent(threading.Thread):
             ex.new_batch()
             self.emit({"type": "thinking", "step": self._steps, "picture": int(bool(talk.messages[-1].get("images")))})
             r = self._reply(talk)
-            self.emit({"type": "log", "text": f"step {self._steps}: {self.brain.last_stats} -> {r.ran} [{r.status} {r.cmd}]"
+            self.emit({"type": "log", "text": f"step {self._steps}: {self.brain.last_stats} -> {[*map(ex.as_shown, r.ran)]} [{r.status} {ex.as_shown(r.cmd)}]"
                        + (f" (not commands, left out: {r.prose[:4]})" if r.prose else "")})
             if self.control.stop.is_set() or r.status == "stopped" or r.status == "refused" and self._declined and not self.control.preempt:
                 return "stopped"

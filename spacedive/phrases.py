@@ -14,6 +14,7 @@ import re
 
 from . import system
 from .commands import Command
+from .logbook import GONE
 
 _KEY = {"ctrl": "Ctrl", "shift": "Shift", "alt": "Alt", "win": "Win", "enter": "回车", "esc": "Esc", "tab": "Tab",
         "space": "空格", "backspace": "退格", "delete": "Delete", "up": "↑", "down": "↓", "left": "←", "right": "→",
@@ -46,6 +47,8 @@ def key_name(combo: str) -> str:
 def describe(c: Command, name: str = "") -> str:
     """One short line for what a command does, or "" for steps nobody needs to read about."""
     op = c.op
+    if GONE in c.text and op in ("type", "key", "keys"):      # (it goes into a box for a secret)
+        return f"输入 {GONE}"
     target = clip(name or c.name)
     if op == "saveas":
         return "另存为 " + clip(c.text.replace("/", chr(92)).rsplit(chr(92), 1)[-1])

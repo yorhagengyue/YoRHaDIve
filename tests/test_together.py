@@ -6,6 +6,8 @@ are the real ones; the model writes what the test gives it.
 """
 from __future__ import annotations
 
+import io
+import json
 import os
 import subprocess
 import sys
@@ -22,7 +24,7 @@ sys.path.insert(0, str(ROOT))
 from test_conversation import Model  # noqa: E402
 from test_executor import EDIT, Desk, World, pretend  # noqa: E402
 from test_realtime import FRAME, PROFILE, output, wait_for  # noqa: E402
-from spacedive import actions, agent, limits, perception as P, person, system  # noqa: E402
+from spacedive import actions, agent, executor, limits, perception as P, person, system  # noqa: E402
 from spacedive.agent import Agent  # noqa: E402
 from spacedive.commands import Command, parse  # noqa: E402
 from spacedive.config import Config  # noqa: E402
@@ -87,7 +89,8 @@ class Scene(unittest.TestCase):
                      patch.multiple(actions.person, last=0.0, pressed={}, works=True)):       # (who works at this machine is not in it)
             hook.start()
             self.addCleanup(hook.stop)
-        self.a = a = Agent(Config(**{**PROFILE, "review": "ask", "review_all": True, "ignore_chatter": True, "scene_seconds": 0, "action_speed": "fast", **cfg}), self.ev.append)
+        self.a = a = Agent(Config(**{**PROFILE, "review": "ask", "review_all": True, "ignore_chatter": True, "scene_seconds": 0, "action_speed": "fast", **cfg}), self.told)
+        a.hand = Mock(take=lambda: True)               # (several of them at once here, and maybe a real one at work beside them)
         # there is no model here that could say whether it was ordered: what the rules make of it (see test_second for the rest)
         a.executor.second = Mock(side_effect=lambda talk, what, files=None, *more, **kw: not limits.weighty(what, a.executor.words, a.executor.yeses, files))
         L = a.executor.launcher
@@ -110,6 +113,10 @@ class Scene(unittest.TestCase):
         wait_for(lambda: self.of("ready"))
         a.executor._task_started -= 10
         return a
+
+    def told(self, ev):
+        """What the app shows and writes down."""
+        self.ev.append(ev)
 
     def finish(self):
         self.a.quit()
@@ -1228,6 +1235,140 @@ class Heard(Scene):
         self.a.stop()
         self.settled()
         self.assertEqual(len(asked), 1, asked)
+
+
+class Boxes(Screen):
+    """Tab leads from one box to the next."""
+    draws_itself = lambda self, hwnd=0: False  # noqa: E731
+
+    def text(self, s, stop=None):
+        if self.kb not in self.order:
+            return super().text(s, stop)
+        self.cut = ""
+        return self._from_box_to_box(s)
+
+
+class WhatIsShownOfASecret(Scene):
+    """The words beside the pointer, the question, the answer and session.log, while a password is typed for them."""
+
+    def told(self, ev):
+        from spacedive.app import App
+        super().told(ev)
+        App._write(self.app, "agent", ev)
+
+    def form(self, *names, hidden=("Password", "支付密码"), title="Checkout"):
+        """Boxes and buttons (those with a #) through which Tab leads, and the app that writes its log."""
+        w = self.w = Boxes()
+        w.open(1, title, process="shop.exe")
+        w.order = [w.put(n.strip("#"), "button" if n.endswith("#") else "edit", 1) for n in names]
+        for e, n in zip(w.order, names):
+            w.st(e).password = n in hidden
+        w.kb = w.order[0]
+        self.app = SimpleNamespace(_log=io.StringIO(), _timings=None, agent=SimpleNamespace(unsaid=str))
+
+    def runs(self, request, *plan, typed=True):
+        self.typed = typed
+        self.start(*([line] for line in plan), ["done"], review_all=False)
+        self.app.agent = self.a
+        self.say(request)
+        n, end = 0, time.monotonic() + 8
+        while not (self.of("task_done") and self.a.idle()) and time.monotonic() < end:
+            if self.a.state == "confirm" and len(self.of("confirm")) > n:
+                n = len(self.of("confirm"))
+                self.a._confirming.at -= 2
+                self.a.submit("确认", "typed")
+            time.sleep(0.005)
+        self.settled()
+        return [e["text"] for e in self.of("confirm")]
+
+    def clean(self, *secrets):
+        """Nowhere, but for what they said themselves, which is shown to them while they say it. That is not written down either."""
+        shown = json.dumps([e for e in self.ev if e["type"] not in ("heard", "task")], ensure_ascii=False)
+        for secret in secrets:
+            self.assertNotIn(secret, shown)
+            self.assertNotIn(secret, self.app._log.getvalue())
+
+    def actions(self):
+        return [(e["text"], e["label"]) for e in self.of("action") if e["text"].startswith(("type", "replace"))]
+
+    def test_a_password(self):
+        for typed in (True, False):
+            for request in ("把密码填上，付款", "把这笔订单付款，密码填 hunter2x", "登录，密码填 hunter2x", "把密码填上"):
+                for names, text, shown in ((("Password", "OK#"), "hunter2x\\n", ('type "••••\\n"', "输入 ••••")), (("Password", "OK#"), "hunter2x", ('type "••••"', "输入 ••••")),
+                                           (("User name", "Password", "OK#"), "anna\\thunter2x\\n", ('type "anna\t…"', "输入「anna …」"))):
+                    with self.subTest(request, typed=typed, text=text):
+                        self.form(*names)
+                        self.runs(request, f'type "{text}"', typed=typed)
+                        self.assertEqual(text.replace("\\t", "\t").replace("\\n", "\n"), self.w.wrote)
+                        self.assertEqual([shown], self.actions())
+                        self.clean("hunter2x")
+                        self.assertIn(json.dumps(shown[0], ensure_ascii=False), self.app._log.getvalue())
+                        self.doCleanups()
+
+    def test_one_that_can_be_read_in_its_box(self):
+        self.form("Card number", "CVV", "OK#")
+        self.runs("把卡填上", 'type "4111111111111111\\t123\\n"')
+        self.assertEqual([('type "••••\t…"', "输入 ••••")], self.actions())
+        self.clean("4111111111111111", "\\t123")
+
+    def test_what_is_said_and_answered_afterwards(self):
+        """Whoever wrote that has not thought of it, and it goes through the same door."""
+        self.form("Password", "OK#")
+        self.runs("登录一下", 'type "hunter2x"', 'say "填好了，密码是 hunter2x"', 'click "hunter2x"')
+        self.assertIn("填好了，密码是 ••••", self.said())
+        for ev in ({"type": "say", "text": "没有撤销「hunter2x」"}, {"type": "error", "text": "ValueError: hunter2x"}, {"type": "answer_end", "text": "里面写着 hunter2x", "turn": 1}, {"type": "answer_preview", "text": "hunter2x", "turn": 1},
+                   {"type": "annotate", "rect": [1, 1, 2, 2], "text": "hunter2x"}, {"type": "log", "text": "between tasks: hunter2x"}, {"type": "stopped", "why": "replaced", "next": "hunter2x"}):
+            self.a.emit(ev)
+            self.assertEqual(ev["type"], self.ev[-1]["type"])
+            self.assertIn("••••", json.dumps(self.ev[-1], ensure_ascii=False))
+        self.clean("hunter2x")
+        self.ev = [e for e in self.ev if e["type"] != "error"]             # (it was ours)
+
+    def test_an_error_of_our_own(self):
+        from spacedive.app import App
+        self.form("Password", "OK#")
+        self.runs("登录一下", 'type "hunter2x"')
+        self.app._write = lambda *a: App._write(self.app, *a)
+        try:
+            raise ValueError("hunter2x")
+        except ValueError as e:
+            with patch.object(sys, "stderr", io.StringIO()) as err:
+                App.broke(self.app, type(e), e, e.__traceback__)
+        self.assertIn("ValueError: ••••", err.getvalue())
+        self.clean("hunter2x")
+
+    def test_a_line_that_never_got_to_its_box(self):
+        """Nobody knows then what it was meant for."""
+        self.form("Password", "OK#")
+        with patch.object(executor.Executor, "_astray", lambda ex: executor.Outcome("stale", "Another window is in front.")):
+            self.runs("登录一下", 'type "hunter2x"')
+        self.assertEqual(("", []), (self.w.wrote, self.actions()))
+        self.assertIn('[stale type \\"••••\\"]', self.app._log.getvalue())
+        self.clean("hunter2x")
+
+    def test_what_they_said_is_not_written_down_either(self):
+        from spacedive.app import App
+        self.form("Password", "OK#")
+        self.runs("登录一下", "done")
+        for ev in ({"type": "partial", "text": "登录，密码填 hunter2x"}, {"type": "final", "text": "登录，密码填 hunter2x", "audio_s": 1.0}, {"type": "final", "text": "the password is hunter2x"}):
+            App._write(self.app, "stt", ev)
+        self.clean("hunter2x")
+
+    def test_all_else_is_shown_and_written_as_it_is(self):
+        for names, text, shown in ((("备注", "OK#"), "今天很好", ('type "今天很好"', "输入「今天很好」")), (("姓名", "电话", "OK#"), "张三\\t13800000000", ('type "张三\t…"', "输入「张三 …」"))):
+            self.form(*names)
+            self.runs("把这个填上", f'type "{text}"', 'say "写好了"')
+            self.assertEqual([shown], self.actions())
+            self.assertIn(json.dumps(shown[0], ensure_ascii=False), self.app._log.getvalue())
+            self.assertNotIn("••••", self.app._log.getvalue())
+            self.doCleanups()
+
+    def test_it_is_forgotten_with_the_next_task(self):
+        self.form("Password", "OK#")
+        self.runs("登录一下", 'type "hunter2x"')
+        self.model.plans += [['say "hunter2x"', "done"]]
+        self.task("说一句 hunter2x")
+        self.assertIn("hunter2x", self.said())
 
 
 class TakingBack(Scene):

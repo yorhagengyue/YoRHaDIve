@@ -12,6 +12,7 @@ import re
 from . import system, written
 from .answers import guide_only
 from .dialogue import dictation, mask
+from .hant import read
 
 _NOT = r"(?:别|不要|不许|不用|禁止|不准|先不)"
 _SENDING = r"(?:点[击开]?|直接|真的|再|急着)?(?:发(?![票烧货呆火现生言]|快递)[送布出]?|提交|回复)"
@@ -30,6 +31,7 @@ _STAKE = re.compile(
     r"\b(?:delete|remove|erase|uninstall|empty|discard|sign out|log out)\b|\bformat (?:the |my )?(?:disk|drive|usb|card|[a-z]:)" + (f"|{system.STAKES}" if system.STAKES else ""), re.I)
 
 
+@read
 def draft_only(text: str) -> bool:
     """Is what gets written to stay unsent?"""
     at, shown = dictation(text), mask(text)
@@ -40,6 +42,7 @@ def draft_only(text: str) -> bool:
     return any(_NOT_YET.fullmatch(s.strip()) for s in said)
 
 
+@read
 def show_only(text: str) -> bool:
     """Is it to point at something and press nothing?"""
     shown = mask(text)
@@ -47,6 +50,7 @@ def show_only(text: str) -> bool:
     return guide_only(shown) and not (m and _INSTEAD.search(shown, m.end()))
 
 
+@read
 def at_stake(text: str) -> str:
     """The word for what cannot be taken back, or ""."""
     said = _CALLED.sub(r"\1", mask(text))
@@ -110,6 +114,7 @@ _GOOD = {k: re.compile(v, re.I) for k, v in _GOOD.items()}
 _SECRETS = {k: re.compile(v, re.I) for k, v in _SECRETS.items()}
 
 
+@read
 def _deeds(what: str) -> set[str]:
     """What it is that would be done: "money", "secret:…", "good:…" (gone for good, and what), "all", "over", "uninstall", "goes"."""
     bare = _NO_DEED.sub(" ", _NAMES.sub(" ", _CONTENT.sub(r"\1", what))) if _NAMES.sub("", what).strip() else _NO_DEED.sub(" ", what)
@@ -124,6 +129,7 @@ def _deeds(what: str) -> set[str]:
     return out | ({"over"} if _OVER.search(bare) else set())
 
 
+@read
 def pays(words: str) -> bool:
     """Is money to change hands in this task? People do not say 付款 for it: "把单买了", "账结一下", "给他转两百"."""
     plain = _TAKES.sub(" ", re.sub(r"支付|付款|购买|下单|转账|汇款", " ", words))         # (those are in _STAKE, which knows "付款日期" from "付款")
@@ -132,6 +138,7 @@ def pays(words: str) -> bool:
         r"\b(?:settle (?:the|my) bill|top up)\b", words, re.I))
 
 
+@read
 def answered(yes: str, what: str, words: str, files: tuple[list[str], list[str]] | None = None) -> bool:
     """They were asked `yes` right before `what` is done, and agreed: was it that? The question may have put it in other words, without a name
     or a sum; it may not have been about another thing ("把「旧稿」移到回收站", and then a box says that it is gone for good). `files`: see `weighty`."""
@@ -148,6 +155,7 @@ _AGREE = re.compile(r"(?:是的?|确[定认]|ok|yes|confirm)", re.I)
 _STAYS = re.compile(r"永久(?:性的?)?(?:有效|链接|会员|免费|居[民留]|地址|保[存留修]|使用|生效|授权)|\bpermanent (?:links?|address|residen|member)\w*", re.I)
 
 
+@read
 def for_good(name: str, says: str) -> bool:
     """Is this the 删除 of a box, or its 确定, that says itself that there is no way back: "此操作无法撤销"?"""
     name = name.strip()
@@ -157,6 +165,7 @@ def for_good(name: str, says: str) -> bool:
         bool(_DELETE.fullmatch(name)) or bool(_AGREE.fullmatch(name) and re.search(r"删除|移除|\b(?:delete|remove)", says, re.I) and re.search(r"吗|是否|确[定认]要|[?？]", says))) and not re.search("卸载|uninstall", says, re.I)
 
 
+@read
 def only_a_price(name: str) -> bool:
     """Of a thing in a shop that is looked at: "iPhone 15 ¥4,999". (On a button a price is what it takes.)"""
     return bool(re.search(_CASH, name, re.I)) and not _deeds(re.sub(_CASH, " ", name, flags=re.I))
@@ -165,6 +174,7 @@ def only_a_price(name: str) -> bool:
 _WHEN = re.compile(r"\d{1,2}[:：]\d\d|\d\s*月\s*\d|\d{4}[-/.年]\d|[昨前今]天|[上下]午|星期|周[一二三四五六日]|-\s*[¥￥$€£]?\s*\d|\byesterday\b|\b(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?\b", re.I)
 
 
+@read
 def only_told(name: str) -> bool:
     """Of a chat, a mail or an entry of a bill: "老妈 交学费 12:03", "还款 -2,300.00 12月20日". What is there to be pressed is called 交学费, and at most a sum beside it."""
     m = _TAKES.search(name)
@@ -173,6 +183,7 @@ def only_told(name: str) -> bool:
         r"同意|确[认定]|并|^\W*(?:立即|马上|一键|全部|我要|现在|快速|start|confirm)", name, re.I)
 
 
+@read
 def only_shows(name: str, button: bool = False) -> bool:
     """What is told of money and secrets, or where they are kept, is opened and read: 如何清空回收站, 信用卡, API keys. (To type one is asked about.)
     A button may do more to it (冻结信用卡, 更换密钥); 使用密码登录 and 招商银行信用卡 are ways to choose."""
@@ -181,22 +192,92 @@ def only_shows(name: str, button: bool = False) -> bool:
     return bool(_TOLD.search(_NAMES.sub("", name)) or deeds and all(d.startswith("secret:") for d in deeds) and not does)
 
 
-def for_a_secret(name: str) -> bool:
-    """Is a box of this name for one? (An editor is called after its file: "token.py, Editor Group 1", "密码学笔记 - Obsidian".)"""
+# (the same words on a button only send for one, so these count for boxes alone)
+_BOX_FOR_ONE = re.compile(r"(?<![a-z])(?:cv[cv]2?|csc)(?![a-z])|\b(?:security|one[ -]time|authentication|login|recovery|backup|sms|2fa|mfa) (?:pass)?code\b|\brecovery phrase\b|"
+                          r"\b\d+[ -]digit (?:(?!post|zip|area|product)\w+ )?(?:code|number|pin)\b|\bcode (?:we|that (?:we|was)|you were) \w*\s?(?:sent|texted|emailed)|"
+                          r"(?<![员生园工禁诊者书分])卡号|安全码|校验码|动态(?:密?码|口令)|短信码|\d+\s*位(?:数字|动态|验证|校验)", re.I)
+
+
+def as_a_secret(name: str) -> str:
+    """The name of such a box as it goes into a question: with what it is, where only a box is called so."""
+    return name if any(d.startswith("secret:") for d in _deeds(name)) else f"{name}（卡号或验证码）"
+
+
+@read
+def of_a_member(name: str, title: str) -> bool:
+    """A box that is only called 卡号, in a window about members or readers: that is no card that pays."""
+    return bool(re.fullmatch(r"[\s*]*卡号[\s:：*]*", name) and re.search("[会学社成]员|读者|图书|门禁|考勤|工牌", title))
+
+
+@read
+def for_a_secret(name: str, strict: bool = True) -> bool:
+    """Is a box of this name for one? `strict`: also by names that only a box has (someone who is at the computer and dictates it knows what it is for). (An editor is called after its file: "token.py, Editor Group 1", "密码学笔记 - Obsidian".)"""
     name = re.sub(r"^.* - (?!必填|选填|可选|required|optional|.*(?:号|码|\b(?:number|code|cvv|pin)\b))\w{2}.*$", " ", _ABOUT_ONE.sub(" ", _FILE.sub(" ", name)), flags=re.I)
-    return any(d.startswith("secret:") for d in _deeds(name))
+    return any(d.startswith("secret:") for d in _deeds(name)) or strict and bool(_BOX_FOR_ONE.search(name))
 
 
+_WORDS_OF_A_COMMAND = re.compile(r"删除|移除|清空|清除|清倒|抹[掉除]|卸载|格式化|注销|支付|付款|购买|下单|转账|汇款|充值|不保存|\b(?:delete|remove|erase|empty|clear|uninstall|discard|pay|buy|purchase|check ?out|transfer|(?:place|submit) (?:the |my |your )?order)\b", re.I)
+_GOES_WITH_IT = re.compile(r"确[认定]|立即|马上|现在|直接|永久|彻底|全部|所有|一键|仍[然要]?|并|回收站|废纸篓|垃圾桶|订单|\b(?:yes|ok|confirm|now|all|everything|permanently|forever|immediately|for good|anyway|the|my|your|this|and|recycle|bin|trash|account|order)\b", re.I)
+
+
+@read
+def a_command(name: str) -> bool:
+    """Does it say what is done, and nothing else? 永久删除, Empty Recycle Bin. A chat called 付款群, a mail about an invoice and a song called "Buy Me a Rose" have a word more."""
+    rest = _WORDS_OF_A_COMMAND.sub(" ", re.sub(_CASH, " ", re.sub(r"[(（]&?\w[)）]", " ", name), flags=re.I))
+    return bool(_WORDS_OF_A_COMMAND.search(name)) and not re.search(r"[^\W\d_]", _GOES_WITH_IT.sub(" ", rest))
+
+
+# What a box holds that one has to have seen before one says yes: how much, to whom, what for. All of its name has to be made of such words: in "Mother's maiden
+# name", "Recipient key" and "Passwort" is one that is not, and it may be for a secret
+_TO_BE_SEEN = re.compile(r"金额|总[计额价]|合计|单价|价格|费用|运费|手续费|数量|件数|份数|币种|收款|收件|收货|付给|转给|对方|户名|姓名|名[字称]|地址|电话|手机|邮箱|邮件|备注|附言|留言|用途|摘要|商品|订单|发票|日期|时间|元|开户行?|银行|城市|账[号户]|用户|"
+                         r"信息|号码?(?=\W*$)|人|方|的|"
+                         r"\b(?:amount|total|subtotal|sum|price|cost|fee|tax|tip|quantity|qty|currency|payee|payer|recipient|beneficiary|receiver|name|address|street|city|country|state|zip|post(?:al)?|e-?mail|phone|mobile|telephone|notes?|"
+                         r"memo|remarks?|reference|message|comments?|description|details|purpose|invoice|order|item|product|date|time|bank|iban|bic|swift|account|user(?:name)?|usd|eur|gbp|cny|rmb|hkd|sgd|jpy|"
+                         r"pay|send|transfer|deliver(?:y)?|ship(?:ping)?|billing|first|last|full|company|to|of|for|the|your|in|number|no|optional|required|"
+                         r"betrag|summe|menge|anzahl|preis|empfänger|verwendungszweck|anschrift|adresse|datum|montant|destinataire|bénéficiaire|quantité|prix|importe|cantidad|destinatario|beneficiario|precio)\b", re.I)
+
+
+@read
+def to_be_seen(box: str, value: str) -> bool:
+    """Is what stands in this box shown when they are asked about the button beside it? A sum is, whatever the box is called."""
+    if for_a_secret(box):
+        return False
+    return priced(value) or bool(re.fullmatch(r"\W{0,3}\d{1,3}(?:[., ]?\d{3}){0,4}[.,]\d\d\W{0,3}", value)) or bool(box.strip()) and not re.search(r"[^\W\d_]", _TO_BE_SEEN.sub(" ", box))
+
+
+@read
+def gone_for_good(what: str) -> bool:
+    """Of a thing that is on the disk, and nothing else that would have to be asked about."""
+    return not any(d == "money" or d.startswith("secret:") or d == "good:unsaved" for d in _deeds(what)) and any(d.startswith("good:") for d in _deeds(what))
+
+
+@read
+def each_time(what: str) -> bool:
+    """Money, a secret, or something that is gone for good and is not named: the words are the same for the next one, so a yes to them
+    says nothing about that."""
+    deeds = _deeds(what)
+    return "money" in deeds or any(d.startswith("secret:") for d in deeds) or (
+        any(d.startswith("good:") and d != "good:unsaved" for d in deeds) and not (_NAMES.search(what) or _unmarked(what)))
+
+
+@read
 def serious(name: str) -> bool:
     """Could a button of this name do something that they would have to be asked about?"""
     return bool(_deeds(name))
 
 
+@read
 def loses_unsaved(name: str) -> bool:
     """Does a button of this name let go of what was not saved?"""
     return "good:unsaved" in _deeds(name)
 
 
+@read
+def pays_or_deletes(text: str) -> bool:
+    return any(d in ("money", "goes", "all") or d.startswith("good:") and d != "good:unsaved" for d in _deeds(text))
+
+
+@read
 def weighty(what: str, words: str, agreed: list[str] | tuple = (), files: tuple[list[str], list[str]] | None = None) -> bool:
     """Is `what` worth a question? `words`: all that was asked for in this task. `agreed`: what they have said yes to in it. One yes
     is for the whole deed, whatever the program asks after it, and for no other. `files`: those that would go, and what lies in that folder."""
@@ -214,6 +295,7 @@ def _deeds_here(what: str, words: str) -> set[str]:
     return deeds
 
 
+@read
 def verdict(what: str, words: str, agreed: list[str] | tuple = (), files: tuple[list[str], list[str]] | None = None) -> str:
     """`weighty`, and how sure that is: "go"; "ask" (money, secrets, gone for good: whatever they said, it is asked); or "look": people word
     things in more ways than a rule can hold, so all that is not understood down to its last word is for somebody who understands them."""
@@ -237,6 +319,7 @@ _THESE = re.compile(r"(?P<many>这些|那些|选中的?(?:这些|那些)?|\b(?:t
 _WHOLE = re.compile(r"[都全]|全部|\ball(?: of)?\b", re.I)
 
 
+@read
 def plain(what: str, words: str, files: tuple[list[str], list[str]] | None = None) -> bool:
     """Is all that they said this order and nothing else: the deed, by the names of what goes or "this one", and small words that change
     nothing? One word more ("合同留着", "先问我", "12月的", "算了") and it is not. That may be a wrong no, but never a wrong yes."""
@@ -343,6 +426,7 @@ _CLOSES = re.compile(r"关(?!于|系|注|键)|退出|离开|\b(?:close|quit|exit
 _DOES_SAVE = re.compile(r"(?<![不没未别甭])(?<!没有)(?:保存|存(?=[一好盘上到在成了]|$))(?!过?的)|\bsave\b", re.I)
 
 
+@read
 def need_not_save(words: str) -> bool:
     """Have they said that what is not saved may be lost? Not when it is another thing that goes ("把旧安装包扔掉，然后把Word关了"), nor
     when they say the opposite ("别丢掉我写的东西", "不能不保存"), nor when they come back on it ("等等，还是存一下")."""
@@ -380,6 +464,7 @@ _SAYS_LOSE = re.compile(r"(?:不|未|没有?)(?:要|用|再)?(?:保存|存)[^，
 _SAYS_SAVE = re.compile(r"(?:是否|要不要|需要|要|先|想)[^，,。？?不]{0,6}(?:保存|存)|(?<![不未没有用要])保存[^，,。？?]{0,6}(?:后|再|吗|还是|[?？])|\bsave\b", re.I)
 
 
+@read
 def gives_up(question: str, answer: str) -> bool:
     """Is this answer to that question a "you need not save it"? "不用" is one to "要保存吗", and "好" to "不保存直接关闭吗"."""
     if not _whether(question):
@@ -497,6 +582,7 @@ _KINDS = [(re.compile(rf"(?:{said})", re.I), set(ends.split())) for said, ends i
     (r"文件夹|folders?", "-"), (r"快捷方式|shortcuts?", "lnk url"))]
 
 
+@read
 def takes_away(what: str) -> bool:
     """Is it about something that goes and can be got back, by its name or as what is selected? ("删除发票.pdf" is neither: the planner's own
     words, which may come before it has selected that.)"""
@@ -616,6 +702,7 @@ def _program(what: str) -> str:
     return named[0][1:-1].strip() if named else re.sub(r"\s+", " ", re.sub(r"[^\w.+\-() ]", " ", _AROUND.sub(" ", _UNINSTALLS.sub(" ", what)))).strip(" -/")
 
 
+@read
 def unnamed(what: str) -> bool:
     """An "Uninstall" that does not say of what."""
     return bool(_UNINSTALLS.search(what)) and not _program(what)
@@ -685,11 +772,13 @@ def _bought(text: str, anything: bool = False) -> set[str]:
     return {n[i:i + 2] for n in names for i in range(len(n) - 1) if not re.search(r"\W|商品|服务|本单|此[商单]|并|支付|付款|下单|立即|确认", n[i:i + 2])}
 
 
+@read
 def priced(text: str) -> bool:
     """Does it name a sum in some currency?"""
     return bool(re.search(_CASH, text, re.I))
 
 
+@read
 def costs(text: str) -> bool:
     """Do the words themselves say that it is about paying? "抢 2 张票" does not, and "发送 100 金币给小李" is known for the sending only."""
     return "money" in _deeds(text)
@@ -703,6 +792,16 @@ def with_price(text: str, button: str) -> str:
     return f"{text}（{said if len(said) <= 30 else ' '.join(m[0] for m in re.finditer(_CASH + r'[\d.,]*', button, re.I))}）"
 
 
+_CALLED_A_SUM = re.compile(r"(?:金额|合计|总[计额价]|[应实]付|\b(?:amount|total|sum)\b)[^\d，,。;；]{0,12}(\d[\d,]*(?:\.\d+)?)(?![\d.]|\s*[件个期张次人份])", re.I)
+
+
+@read
+def sums(text: str) -> set[float]:
+    """The sums of money that stand there: in some currency, or in a box that is called one ("金额: 5000")."""
+    called = {float(m[1].replace(",", "")) for m in _CALLED_A_SUM.finditer(text)}
+    return (called | _sums(text) if priced(text) else called) - {0.0}
+
+
 def _payees(text: str) -> set[str]:
     """Who is paid: 小李 and 小王 in "给小李和小王各转 50". (A shop is paid under the name of its company, so that is nobody.)"""
     return {_key(re.sub(r"(?:各|每人|分别|都)+$", "", who)) for m in _PAYEE.finditer(text) for who in re.split("以?及|[和跟与]", m[1] or m[2])
@@ -712,6 +811,39 @@ def _payees(text: str) -> set[str]:
 # files that a question names without brackets: "永久删除 合同.txt和发票.pdf". (35.80 is none, its ending has no letter)
 _UNMARKED = re.compile(r"[^\s，,。；;、「」“”\"把将\\/]+?\.(?=\d*[a-z])[a-z0-9]{1,5}(?!\.?[a-z0-9])", re.I)
 _GLUED = re.compile(r"^(?:永久|彻底|直接|删[除掉]?|移除|覆盖|以及|[和跟与及：]|(?:桌面|下载|文档|文件夹|目录)[里上中]?面?的)+")
+
+
+# A box that tells how it went, with the one button that closes it
+_WENT = re.compile(r"成功(?!后)|失败|不足|不能为空|已经?(?:支付|付款|转账|扣款|到账|完成|提交|保存|取消)|(?:无法|未能|不能)(?:支付|付款|转账|扣款|完成)|"
+                   r"\b(?:success(?:ful(?:ly)?)?|succeeded|failed|declined|insufficient|received|completed?|saved|ha(?:s|ve) been)\b", re.I)
+
+
+@read
+def takes_money(says: str, declines: bool = True) -> bool:
+    """Does a box that says this take money when one goes on in it? `declines`: is there a button for no as well? (What files are called says nothing of what it does.)"""
+    says = _UNMARKED.sub(" ", says)
+    return costs(says) and (declines or not _WENT.search(says) or bool(re.search(r"[?？]|吗|是否|将|请确认|继续|\b(?:will|continue|proceed)\b", says, re.I)))
+
+
+_TO_WHOM = re.compile(r"(?:\b(?:to|for|payee|recipient|merchant|seller)\b|收款(?:人|方|账户)?|[付转发]给|[给向])[:：\s]*(?=\S)([^，,。;；|\d¥$€£]{1,40})", re.I)
+_THEN = re.compile(r"转账|付款|支付|汇款|打款|划转|转入|汇入|\b(?:now|today|immediately)\b", re.I)            # "向 张三 转账 5000 元"
+_MORE = re.compile(r"\b(?:again|another|more|also|add|top up|extra)\b|再|又|另|加[购买]|追加|续", re.I)
+
+
+@read
+def same_payment(now: str, before: str, button: str) -> bool:
+    """Is what is shown now the last step of the payment that they said yes to a moment ago? `button`: what is to be pressed. The sum has to stand
+    there again, no other one, and nobody who was not named before."""
+    here = _sums(now) - {0.0} if priced(now) else set()
+    fold = lambda s: re.sub(r"\W+", "", s).casefold()  # noqa: E731
+    whom = lambda s: fold(_THEN.split(s)[0]) or fold(s)  # noqa: E731
+    return bool(here) and here <= sums(before) and not _MORE.search(button) and all(whom(m[1]) in fold(before) for m in _TO_WHOM.finditer(now))
+
+
+@read
+def same_secret(box: str) -> bool:
+    """Does this box want once more what was typed into the one before?"""
+    return bool(re.search(r"confirm|again|repeat|\bre-?(?:enter|type)|verify|确认|再|重复|重新输入|二次", box, re.I))
 
 
 def _unmarked(text: str) -> list[str]:

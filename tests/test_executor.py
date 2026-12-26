@@ -24,7 +24,7 @@ from test_targets import BUTTON, CHECKBOX, EDIT, ITEM, Stage
 from spacedive import effects, executor, folders, skills
 from spacedive import perception as P
 from spacedive import targets as T
-from spacedive.commands import Command, parse
+from spacedive.commands import Command, parse, quote
 from spacedive.config import Config
 from spacedive.executor import OK, STATUSES, Control, Executor, Outcome
 from spacedive.fastpath import FastPath, first_clause, split_clauses
@@ -60,6 +60,8 @@ class World(Stage):
         self.clip, self.deaf, self.forms = 1, 0, 1       # the number of the clipboard; how many copies go unheard; in how many forms it is there
         self.swallow = False                     # what is typed gets lost
         self.mute = False                        # it does not answer when asked what is in it
+        self.order = []                          # boxes through which Tab leads, one after the other
+        self.turned, self.keys_of = None, {}     # as Input has it: asked after a Tab in a text; the letter with which a button can be pressed
 
     def put(self, name, kind="button", window=None, **more):
         n = len(self.now) + 1
@@ -142,6 +144,7 @@ class World(Stage):
     fingerprint = lambda self, h=None: (self.fg,)
     focused_type = lambda self: self.st(self.kb).ctype if self.kb else 0
     focused_name = lambda self: self.st(self.kb).name if self.kb else ""
+    access_key = lambda self, e: self.keys_of.get(e.name, "")
     focused_value = lambda self: (self.st(self.kb).value or "") if self.kb else ""
     focus_rect = scroll_point = lambda self, *a: None
     add_screen_text = lambda self, snap, region=None: 0
@@ -173,11 +176,29 @@ class World(Stage):
     def text(self, s, stop=None):
         self.cut = ""
         self.events.poke()
+        if self.kb in self.order:
+            return self._from_box_to_box(s)
         self.typed.append((self.fg, s))
         if self.kb is not None and not self.swallow:
             self.st(self.kb).value = (self.st(self.kb).value or "") + s
         self.on.get("text", lambda: None)()
         return 3 if self.cut else len(s)
+
+    def _from_box_to_box(self, s):
+        """As the real one does it: Tab takes the keyboard along, and it is asked whether the rest may go there."""
+        done = 0
+        for part in re.findall(r"[^\t\n]*[\t\n]|[^\t\n]+", s):
+            if done and self.turned is not None and not self.turned(s[done:]):
+                self.cut = "box"
+                break
+            self.typed.append((self.st(self.kb).name, part))
+            self.st(self.kb).value = (self.st(self.kb).value or "") + part.rstrip("\t\n")
+            if part.endswith("\t"):
+                self.kb = self.order[(self.order.index(self.kb) + 1) % len(self.order)]
+            elif part.endswith("\n"):
+                self.on.get("enter", lambda: None)()
+            done += len(part)
+        return done
 
     def combo(self, c):
         self.events.poke()
@@ -231,7 +252,7 @@ class Desk(unittest.TestCase):
         self.w = w = World()
         self.shown = pretend(self, w)
         self.ev, self.asked, self.answer = [], [], True
-        self.launcher = Mock(site=lambda n: None, is_url=lambda n: False, is_uri=lambda n: n.startswith("ms-"),
+        self.launcher = Mock(site=lambda n: None, canonical=str.lower, HINTS={}, is_url=lambda n: False, is_uri=lambda n: n.startswith("ms-"),
                              find_window=lambda n, ws: next((x for x in ws if n in x.title), None))
         self.control = Control(self.ev.append, ask=lambda text, rect=None: self.asked.append(text) or self.answer)
         cfg = Mock(speeds=(0, 0, 0, 0), action_speed="fast", pointer="own", review_all=True)
@@ -614,6 +635,7 @@ class Hazards(Desk):
             self.w.on["ctrl+v"] = lambda: self.w.put("来了", "item")
             self.assertTrue(self.do("key ctrl+c", "key ctrl+v").ok)         # copied: they stay where they are
 
+    @unittest.skipUnless(sys.platform == "win32", "asks Windows who has a file open")
     def test_who_has_a_file_open(self):
         import tempfile
         from spacedive import folders
@@ -622,6 +644,15 @@ class Hazards(Desk):
             with open(p, "w"):
                 self.assertTrue(folders.held_by(p))
             self.assertEqual(folders.held_by(p), [])
+
+    def test_two_lines_do_not_run_into_one(self):
+        """The line that is replaced is chosen with its end, where that is given: then what comes in its place has to bring one."""
+        for old, new, chosen in (("旧的一行\n", "新的一行", "旧的一行"), ("旧的一行\n", "新的一行\n", "旧的一行\n"), ("\n旧的一行", "新的一行", "旧的一行"),
+                                 ("\n旧的一行\n", "\n新的一行", "\n旧的一行"), ("旧的一行\n", "", "旧的一行\n"), ("旧的一行", "新的一行", "旧的一行")):
+            asked = []
+            with patch.object(self.ex.per, "choose", lambda w: asked.append(w) or ("missing", ""), create=True):
+                self.do(Command("replace", name=old, text=new))
+            self.assertEqual(asked, [chosen], (old, new))
 
     def test_a_draft_that_enter_did_not_send_is_not_sent(self):
         """Enter only began a new line there (it sends with Ctrl+Enter), and the draft itself passed for the message."""
@@ -1775,6 +1806,19 @@ class Asking(Desk):
         self.answer = True
         self.assertTrue(self.do('confirm "把银行卡号填进表里"', 'click "银行卡号"', 'type "6222"').ok)
         self.assertEqual(self.asked, ["把银行卡号填进表里"])
+
+    def test_enter_behind_a_secret_is_no_second_question(self):
+        """It showed the password in the box: "付款：hunter2x"."""
+        self.ex.cfg.review_all = False
+        w = self.w
+        for risk in ("付款", "pay", "删除"):
+            for name, dots, text, want in (("Password", True, "hunter2x\n", ["把密码填进去，并按回车提交"]), ("Card number", False, "4111111111111111\n", ["把 Card number 填进去，并按回车提交"]), ("User name", False, "anna\thunter2x\n", [f"{risk}：anna"])):
+                self.asked.clear(), w.typed.clear()
+                self.ex.begin(words="把这一单办了", risk=risk)
+                w.kb = w.put(name, "edit", value="")
+                w.st(w.kb).password = dots
+                self.do("type " + quote(text))
+                self.assertEqual((self.asked, "".join(x for _, x in w.typed)), (want, text), (risk, name))
         w.process = "WeChat.exe"
         w.kb = w.put("发给 密码学小组", "edit", value="")
         self.assertTrue(self.do('type "晚上见"').ok)
@@ -1864,6 +1908,23 @@ class Asking(Desk):
             self.ex.new_batch()                                # the next reply
             self.assertTrue(self.do(f'click "{then}"').ok)
             self.assertEqual(self.asked, [then])
+
+    def test_a_box_that_says_that_it_pays(self):
+        """Its button says no more than 确定. One yes is for the sum and the payee they saw beside the first button, and for no other."""
+        w = self.w
+        self.ex.cfg.review_all = False
+        for first, says, asked in (("下一步", "向 张三 转账 5000.00 元，请确认", 1), ("付款", "向 张三 转账 5000.00 元，请确认", 1), ("付款", "确定付款 5000.00 元吗？", 1),
+                                   ("付款", "共扣款 5012.00 元，是否继续？", 2), ("付款", "向 李四 转账 5000.00 元，请确认", 2), ("下一步", "名字已经改好了", 0)):
+            w.open(1, "转账", ("收款方：张三", "text"), ("金额 5000.00 元", "text"), first, process="pay.exe")
+            w.does[first] = lambda says=says: w.open(3, "提示", (says, "text"), "确定", "取消", cls="#32770", process="pay.exe")
+            w.does["确定"] = lambda: (w.close(3), w.put("好了", "text", 1))
+            self.asked.clear(), w.log.clear()
+            self.ex.begin(words="给张三转 5000")
+            self.assertTrue(self.do(f'click "{first}"', 'click "确定"').ok, (first, says))
+            self.assertEqual(asked, len(self.asked), (first, says, self.asked))
+            self.assertEqual([first, "确定"], w.hits)
+            if asked == 2:
+                self.assertIn(says[:9], self.asked[1])
 
     def test_a_payment_is_asked_about_once_though_the_button_was_missed(self):
         """The page had scrolled, the button was not found, and the next reply asked them the very same again."""

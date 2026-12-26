@@ -14,7 +14,7 @@ from . import MAC, system
 from .codex import cached_models
 from .config import Config, DATA, adopt
 from .instance import ControlServer, choose_fast, choose_model
-from .ui.models import fast_action, model_menu
+from .ui.models import agent_action, fast_action, model_menu
 from .control import Power, STATES
 
 BUSY = ("starting", "stopping", "busy")
@@ -294,6 +294,7 @@ class DesktopSwitch(QWidget):
         models.setEnabled(can_change)
         fast_action(menu, cfg, self._select_fast).setEnabled(can_change)
         menu.addSeparator()
+        agent_action(menu)
         reset = menu.addAction("还原默认位置")
         exit_widget = menu.addAction("仅关闭桌面组件")
         selected = menu.exec(event.globalPos())

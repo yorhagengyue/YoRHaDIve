@@ -1275,7 +1275,12 @@ class Perception:
             return "missing", ""
         if hwnd <= 0 or private.withheld(hwnd) or private.asks(hwnd) or private.is_panel(hwnd) or system.keys_only(process_name(window_pid(hwnd))):
             return "silent", ""
-        look = re.compile(r"(?=(" + r"\s*".join(map(re.escape, parts)) + "))")        # (also where one begins inside of another)
+        core = "(" + r"\s*".join(map(re.escape, parts)) + ")"
+        looks = [re.compile(f"(?=({core}))")]                  # (also where one begins inside of another)
+        # The new lines before and after them are meant as well: a whole line is taken out with its end, or an empty one is left. Where the text has none there (its last line) the words are taken as they are
+        before, after = (words[:-len(words.lstrip())].count("\n"), words[len(words.rstrip()):].count("\n"))
+        if before or after:
+            looks.insert(0, re.compile("(?=(" + r"\n[^\S\n]*" * before + core + r"[^\S\n]*\n" * after + "))"))
         told = self._told(hwnd, 1.5)[1]
         on = ask(app_of(window_pid(hwnd)), "AXFocusedUIElement")
         box = next((r for r in told if r.a.get("AXRole") in _BOXES and (r.a.get("AXFocused") or on is not None and r.el == on)), None)
@@ -1288,14 +1293,19 @@ class Perception:
             if not group:
                 continue
             silent = False
-            hits = [(r, m.start(1), m[1]) for r in group for m in look.finditer(r.a["AXValue"])]
-            across = len(look.findall("\n".join(r.a["AXValue"] for r in group)))
-            if max(len(hits), across) > 1:
-                return "several", str(max(len(hits), across))
-            if hits:
-                return self._choose(*hits[0])
-            if across:                             # from one paragraph into the next, and each can only be selected by itself
-                return "silent", ""
+            for look in looks:
+                hits = [(r, m) for r in group for m in look.finditer(r.a["AXValue"])]
+                across = len(look.findall("\n".join(r.a["AXValue"] for r in group)))
+                if not hits and look is not looks[-1]:
+                    continue
+                if max(len(hits), across) > 1:
+                    return "several", str(max(len(hits), across))
+                if hits:
+                    r, m = hits[0]
+                    got = self._choose(r, m.start(1), m[1])
+                    return self._choose(r, m.start(2), m[2]) if got[0] == "silent" and m[2] != m[1] else got       # (a page may not count the new line)
+                if across:                         # from one paragraph into the next, and each can only be selected by itself
+                    return "silent", ""
         return "silent" if silent else "missing", ""
 
     @staticmethod

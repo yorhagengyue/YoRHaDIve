@@ -22,7 +22,7 @@ spacedive 根据 `model/list` 返回的 `serviceTiers` 或旧版 `additionalSpee
 
 ## 安装版
 
-[下载 Windows 安装包](https://github.com/yorhagengyue/YoRHaDIve/releases/latest/download/spacedive-Setup-x64.exe)。程序内置官方 Codex CLI 0.179.0，只使用本机 Codex 的 ChatGPT 登录。首次启动时选择 **使用 ChatGPT 登录** 并在浏览器授权。登录流程由 [Codex app-server](https://developers.openai.com/codex/app-server/) 管理。spacedive 不接收你的密码，也不要求粘贴 API Key。
+[下载 Windows 安装包](https://github.com/yorhagengyue/spacedive/releases/latest/download/spacedive-Setup-x64.exe)。程序内置官方 Codex CLI 0.179.0，只使用本机 Codex 的 ChatGPT 登录。首次启动时选择 **使用 ChatGPT 登录** 并在浏览器授权。登录流程由 [Codex app-server](https://developers.openai.com/codex/app-server/) 管理。spacedive 不接收你的密码，也不要求粘贴 API Key。
 
 - 如果浏览器没有打开，请检查默认浏览器，点击 **重新打开浏览器**。关闭登录窗口可取消本次连接。网络错误可用 **重新检查**。切换账号或会话失效后可退出助手再启动。
 - 安装路径为 `%LOCALAPPDATA%\Programs\spacedive`，设置和本机诊断数据保存在 `%LOCALAPPDATA%\spacedive`。安装版固定使用随附的 Codex、解释器和 CPU 转录模型，不读取源码版的配置。重复安装保留选择。卸载不会删除个人设置、录屏或 Codex 登录。若要清除助手设置，卸载后可手动删除上述设置目录。从 YoRHaDIve 升级来的电脑还要删除 `%LOCALAPPDATA%\YoRHaDIve`：旧设置留在那里，新目录里没有设置时会再次沿用它。
@@ -49,7 +49,7 @@ spacedive 根据 `model/list` 返回的 `serviceTiers` 或旧版 `additionalSpee
 }
 ```
 
-`review_all` 为 `false` 时，只有填密码等凭证、付款、无法恢复的删除、覆盖已有文件，以及没有吩咐过的删除和卸载才会先问。改为 `true` 后，每次删除、发送前都问。删除、覆盖、卸载、不保存就关这几样，你的话一听就懂时直接做；说得绕时，先请模型对照你说的话判断一次，约两秒，它认为不是你要的才来问。模型没有回应时也来问。付款、凭证和无法恢复的删除不经过这一步，一律先问。
+`review_all` 为 `false` 时，只有认得出来的填密码等凭证、付款、无法恢复的删除、覆盖已有文件，以及没有吩咐过的删除和卸载才会先问。改为 `true` 后，每次删除、发送前都问。删除、覆盖、卸载、不保存就关这几样，你的话一听就懂时直接做；说得绕时，先请模型对照你说的话判断一次，约两秒，它认为不是你要的才来问。模型没有回应时也来问。付款、凭证和无法恢复的删除不经过这一步，认得出来的一律先问。认得的是名字写明付款或删除的按钮、Windows 标准的确认框、标明是密码的输入框。程序自己画的确认窗口、名字看不出意思的按钮认不出来，不会问：牵涉到钱的事，最后一步请自己按。
 
 `review` 为 `timed` 时，提问会倒数，到时间就当作同意。凭证、付款和无法恢复的删除不倒数，一直等到你回答。
 
@@ -70,4 +70,4 @@ spacedive 根据 `model/list` 返回的 `serviceTiers` 或旧版 `additionalSpee
 
 `vision` 可选 `off`、`auto`、`always`。关闭截图后，依然可能通过系统辅助功能或本机文字识别读取屏幕文字。将 `scene_seconds` 设为 `0` 只关闭历史画面缓存。静音、收起面板或退出时清除缓存。
 
-应用使用临时 Codex 会话，按用途隔离问答与操作。若启用 `--timings`，`data/timings.log` 只保存事件和耗时等指标。调试参数 `--log` 会记录文字事件，`--record` 会录制屏幕，分享文件前需自行检查。`data/`、`config.json` 和本机环境不纳入版本控制。
+应用使用临时 Codex 会话，按用途隔离问答与操作。若启用 `--timings`，`data/timings.log` 只保存事件和耗时等指标。调试参数 `--log` 会记录文字事件，填进密码框的内容写成「••••」，你自己说到的密码靠前后的词来认，可能漏掉。`--record` 会录制屏幕，分享文件前需自行检查。`data/`、`config.json` 和本机环境不纳入版本控制。

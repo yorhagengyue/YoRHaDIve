@@ -1,2 +1,7 @@
 # read as it is by the recogniser
 *.vocab -text
+
+# Keep the same sources buildable on both Windows and macOS.
+core/** text eol=lf
+sdk/*.py text eol=lf
+installer/*.cmd text eol=crlf

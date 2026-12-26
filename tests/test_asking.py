@@ -61,10 +61,15 @@ class WorthAsking(unittest.TestCase):
             self.assertTrue(limits.only_shows(name, True), name)
         for name in ("冻结信用卡", "更换密钥", "复制密钥", "挂失银行卡", "Regenerate token", "Revoke API key"):
             self.assertFalse(limits.only_shows(name, True), name)
-        for name in ("银行卡开户行", "密码提示问题", "身份证有效期", "信用卡账单地址", "Token name", "Max tokens", "密码学笔记 - Obsidian", "token.py, Editor Group 1"):
+        for name in ("银行卡开户行", "密码提示问题", "身份证有效期", "信用卡账单地址", "Token name", "Max tokens", "密码学笔记 - Obsidian", "token.py, Editor Group 1",
+                     "Postal code", "6-digit postal code", "Country code", "Promo code", "Product code", "邮政编码", "会员卡号", "学生卡号", "商品编码", "Code", "页码", "Security questions", "cvc.py, Editor Group 1", "校验码的算法 - Word", "Name", "输入 6 位邮编"):
             self.assertFalse(limits.for_a_secret(name), name)
-        for name in ("密码", "银行卡号", "身份证号", "API token", "Password - required", "密码 - 必填", "信用卡 - 卡号"):
+        for name in ("密码", "银行卡号", "身份证号", "API token", "Password - required", "密码 - 必填", "信用卡 - 卡号",
+                     "卡号", "CVC", "CVC2", "CVV2", "Security code", "Card Security Code", "安全码", "校验码", "动态码", "Enter the 6-digit code", "输入 6 位数字", "请输入6位数字验证码", "One-time code", "Authentication code", "Recovery phrase", "Enter the code we sent to your phone"):
             self.assertTrue(limits.for_a_secret(name), name)
+            self.assertEqual("ask", limits.verdict(f"把 {limits.as_a_secret(name)} 填进去", "把表填了"), name)
+        for button in ("Send security code", "获取动态码", "发送校验码"):             # what only sends for one is not asked about
+            self.assertEqual("go", limits.verdict(button, "登录一下"), button)
 
     def test_permanent_is_said_in_more_ways_than_one(self):
         for says in ("此操作是永久性的", "This is a permanent action.", "照片将被永久地从您所有设备上的图库中删除", "This action\ncannot\nbe undone.", "聊天会被\n永久\n删除", "此操作\n无法\n撤销", "此 操作 无法 撤 销。"):
@@ -1011,6 +1016,7 @@ class OnScreen(unittest.TestCase):
     def test_an_error_of_our_own_is_written_down(self):
         from spacedive import app
         it = MagicMock()
+        it.agent.unsaid = str
         try:
             raise NameError("name 'QPoint' is not defined")
         except NameError as e:

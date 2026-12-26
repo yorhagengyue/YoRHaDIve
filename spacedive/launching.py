@@ -2,6 +2,7 @@
 """
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 
@@ -40,6 +41,22 @@ def _runs(hint: str, process: str) -> bool:
         return True
     bare = "".join(re.sub(r"(?:64|32)$", "", w) for w in re.split(r"[\s._-]+", stem) if w not in _AFFIX)
     return bare == hint
+
+
+def _opens(ending: str) -> str:
+    """The program that Windows opens a file of this kind with, or "" when it does not tell."""
+    size = ctypes.c_ulong(1024)
+    name = ctypes.create_unicode_buffer(size.value)
+    try:
+        return "" if ctypes.windll.shlwapi.AssocQueryStringW(0, 2, ending, None, name, ctypes.byref(size)) else name.value
+    except (AttributeError, OSError):
+        return ""
+
+
+def runs(ending: str) -> bool:
+    """Is a script of this kind carried out when it is opened? Most who write them have them open in an editor, and Windows does so with a .ps1."""
+    program = "" if ending.lower() in (".bat", ".cmd") else _opens(ending)
+    return not program or re.split(r"[\\/]", program)[-1].lower().removesuffix(".exe") in ("wscript", "cscript", "powershell", "pwsh", "cmd", "mshta")
 
 
 class Names:

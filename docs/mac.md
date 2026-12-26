@@ -2,6 +2,8 @@
 
 [In English](#in-english)
 
+这份说明对应原来的语音应用。要给 Codex、Claude 或 Cursor 接入本地桌面工具，请使用 [Spacedive 2.3 Apple Silicon 版与辅助功能说明](../core/mac/README.md)。两者支持的任务与最低系统版本不同。
+
 需要 **macOS 14 或更新的系统**和 **Apple 芯片**（M1 以后的机器）。Intel 的 Mac 用不了。
 
 程序自带 Codex、Python、语音识别和模型，装好约 730 MB。不需要 API Key。使用模型需要网络和有 Codex 权限的 ChatGPT 账号。
@@ -14,7 +16,7 @@
 
 ### 第一次打开会被拦下
 
-安装包暂未签名，系统会说「未打开“spacedive”」。请先确认安装包来自本仓库的 [Releases](https://github.com/yorhagengyue/YoRHaDIve/releases)，并核对了校验值，再这样放行：
+安装包暂未签名，系统会说「未打开“spacedive”」。请先确认安装包来自本仓库的 [Releases](https://github.com/yorhagengyue/spacedive/releases)，并核对了校验值，再这样放行：
 
 1. 点 **完成**，不要点「移到废纸篓」。
 2. 打开「系统设置 → 隐私与安全性」，往下翻到「安全性」，在 spacedive 那一行点 **仍要打开**。
@@ -67,9 +69,9 @@
 
 ## 它什么时候先问你
 
-你吩咐过的发送、提交、移到废纸篓和卸载，它会直接做。只有这几类先问一次：
+你吩咐过的发送、提交、移到废纸篓和卸载，它会直接做。只有这几类，认得出来时先问一次：
 
-- 付款。答应的是一个人、一个数目；按钮上写的是别人或别的数目，会再问一次。
+- 付款，看按钮的名字。答应的是一个人、一个数目；按钮上写的是别人或别的数目，会再问一次。
 - 填密码、银行卡号、验证码、API key。
 - 找不回来的事，就算是你吩咐的也问：清倒废纸篓、立即删除、抹掉磁盘或删掉宗卷、清除已删除的邮件、注销账号，还有写着「无法撤销」「永久」的提示框和网页。
 - 覆盖已有的文件。你说了“覆盖”就不问。
@@ -81,7 +83,7 @@
 
 想让它每次都问，在菜单里勾上「删除、发送前每次都问」。
 
-识别靠按钮和提示上的文字，可能漏掉。请留意它在哪个窗口里动手，随时可以连按两次 `Esc` 停下。
+识别靠按钮和提示上的文字，可能漏掉。付款窗口的按钮只写着「好」或「确定」时，它认不出来，点下去不会先问；程序自己画的确认窗口、没有标成密码框名字也看不出来的输入框，也认不出来。牵涉到钱的事，最后一步请自己按。请留意它在哪个窗口里动手，随时可以连按两次 `Esc` 停下。
 
 ## 已知不足
 
@@ -127,7 +129,7 @@ spacedive for Mac needs macOS 14 or later and Apple silicon. Codex, Python and s
 
 **What is sent.** What you say or type goes to Codex as text, with what it needs to know of the window in front. When you ask about what is in that window, the text you can see in it is sent along with a screenshot.
 
-**What it asks about first.** It asks before it pays, fills in a password, card number or code, or does something that cannot be undone. Press `Esc` twice to stop it at any time.
+**What it asks about first.** Where it recognises them, it asks before it presses a button whose name says that it pays, fills in a password, card number or code, or does something that cannot be undone. A payment window whose button says only "OK" is not recognised, and neither is a confirmation window that a program draws by itself or a password box that is neither marked nor named as one. When money is involved, press the last button yourself. Press `Esc` twice to stop it at any time.
 
 **Known limits.**
 

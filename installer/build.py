@@ -18,7 +18,7 @@ import zipfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-VERSION = "2.2.2"
+VERSION = "2.3.0"
 PRODUCT = "spacedive"
 ASSETS = json.loads((HERE / "assets.json").read_text("utf-8"))
 PYTHON = "python-3.13.17-embed-amd64.zip"
@@ -68,11 +68,68 @@ def required_lib(rel):
             "Qt6Core.dll", "Qt6Gui.dll", "Qt6Network.dll", "Qt6Widgets.dll",
             "qwindows.dll", "qoffscreen.dll", "qmodernwindowsstyle.dll", "qjpeg.dll", "qico.dll",
         } or ("support" in rel.parts and rel.suffix == ".py"))
+    if top == "PIL" and name.startswith("_avif"):       # no picture of ours is one, and it is half of the package
+        return False
     if top == "shiboken6":
         return rel.suffix in {".py", ".pyd"} or name == "shiboken6.abi3.dll"
     if top == "onnxruntime" and len(rel.parts) > 2 and rel.parts[1] != "capi":
         return False
     return rel.suffix in {".py", ".pyd", ".dll", ".txt", ".pywinrt"} or name.startswith(("LICENSE", "COPYING", "NOTICE"))
+
+
+def python(archive, payload):
+    """The interpreter, that finds nothing but what lies beside it."""
+    with zipfile.ZipFile(archive) as z:
+        z.extractall(payload / "runtime")
+    (payload / "runtime/python313._pth").write_bytes(b"python313.zip\n.\n..\\lib\n..\n")
+
+
+def agent_icon(payload):
+    """Same artwork as core/mac/Icon.swift. Pillow is already shipped with the worker."""
+    source = HERE / "agent-icon.png"
+    subprocess.run([str(payload / "runtime/python.exe"), "-I", "-B", "-X", "utf8", "-c", """
+from PIL import Image
+import sys
+image = Image.open(sys.argv[1]).convert('RGBA')
+image.save('Agent.ico', format='ICO', bitmap_format='bmp', sizes=[(n,n) for n in (16,24,32,48,64,80,96,128,256)])
+""", str(source)], check=True, cwd=payload, timeout=30)
+
+
+def libraries(tmp, payload, lock):
+    wheels = tmp / "wheels"
+    subprocess.run([
+        "uv", "pip", "install", "--target", str(wheels), "--python-version", "3.13", "--no-deps",
+        "--only-binary", ":all:", "--link-mode", "copy", "--require-hashes", "-r", str(lock),
+    ], check=True)
+    for path in wheels.rglob("*"):
+        rel = path.relative_to(wheels)
+        if path.is_file() and required_lib(rel):
+            copy(path, payload / "lib" / rel)
+    # comtypes creates this package even with in-memory bindings. Include it
+    # in the uninstall list so opening the app leaves no generated files.
+    gen = payload / "lib/comtypes/gen"
+    gen.mkdir(exist_ok=True)
+    (gen / "__init__.py").touch()
+    return wheels
+
+
+def modules(payload):
+    copy(ROOT / "plugin/skills/desktop/SKILL.md", payload / "plugin/skills/desktop/SKILL.md")
+    copy(HERE / "Connect-agents.cmd", payload / "Connect-agents.cmd")
+    # The release source archive is usable without a .git directory.
+    # Keep a positive list so local settings and experiments never ship.
+    files = (HERE / "app-files.txt").read_text("utf-8").splitlines()
+    if (ROOT / ".git").exists():
+        tracked = subprocess.check_output(["git.exe", "ls-files", "-z", "--", "spacedive"], cwd=ROOT)
+        actual = [p for p in tracked.decode("utf8").split("\0")
+                  if p.endswith((".py", ".vocab")) and not p.startswith("spacedive/mac/")]
+        if files != actual:
+            raise ValueError("Refresh installer/app-files.txt to match tracked Windows modules.")
+    for name in files:
+        if (not name.startswith("spacedive/") or not name.endswith((".py", ".vocab"))
+                or not (ROOT / name).resolve().is_relative_to((ROOT / "spacedive").resolve())):
+            raise ValueError("Invalid Windows application file")
+        copy(ROOT / name, payload / name)
 
 
 def stage(cache, tmp, payload):
@@ -81,11 +138,9 @@ def stage(cache, tmp, payload):
     for name, spec in ASSETS.items():
         if "dest" in spec:
             copy(assets[name], payload / spec["dest"])
-    with zipfile.ZipFile(assets[PYTHON]) as z:
-        z.extractall(payload / "runtime")
+    python(assets[PYTHON], payload)
     with zipfile.ZipFile(assets["nsis-src.bin"]) as z:
         z.extractall(tmp / "tools")
-    (payload / "runtime/python313._pth").write_bytes(b"python313.zip\n.\n..\\lib\n..\n")
     codex = payload / "codex/codex.exe"
     codex.parent.mkdir()
     with tarfile.open(assets["codex.tgz"]) as tf:
@@ -102,28 +157,13 @@ def stage(cache, tmp, payload):
         raise ValueError("Unexpected speech model archive")
     if sha(codex) != CODEX:
         raise ValueError("Unexpected Codex binary")
-    wheels = tmp / "wheels"
-    subprocess.run([
-        "uv", "pip", "install", "--target", str(wheels), "--python-version", "3.13", "--no-deps",
-        "--only-binary", ":all:", "--link-mode", "copy", "--require-hashes", "-r", str(HERE / "windows-x64.lock"),
-    ], check=True)
-    for path in wheels.rglob("*"):
-        rel = path.relative_to(wheels)
-        if path.is_file() and required_lib(rel):
-            copy(path, payload / "lib" / rel)
-    # comtypes creates this package even with in-memory bindings. Include it
-    # in the uninstall list so opening the app leaves no generated files.
-    gen = payload / "lib/comtypes/gen"
-    gen.mkdir(exist_ok=True)
-    (gen / "__init__.py").touch()
+    wheels = libraries(tmp, payload, HERE / "windows-x64.lock")
     # The embedded runtime also needs the C++ runtime used by Qt / ONNX.
     for path in (wheels / "PySide6").glob("*140*.dll"):
         copy(path, payload / "runtime" / path.name)
-    tracked = subprocess.check_output(["git.exe", "ls-files", "-z", "--", "spacedive"], cwd=ROOT)
-    for name in tracked.decode("utf8").split("\0"):
-        if name.endswith((".py", ".vocab")) and not name.startswith("spacedive/mac/"):
-            copy(ROOT / name, payload / name)
-    if not (payload / "spacedive/onboarding.py").is_file():
+    modules(payload)
+    agent_icon(payload)
+    if not all((payload / "spacedive" / name).is_file() for name in ("onboarding.py", "connect.py", "connect_ui.py")):
         raise ValueError("Build from a tracked checkout, including the installed app modules.")
     copy(HERE / "NOTICES.md", payload / "NOTICES.md")
     copy(HERE / "assets.json", payload / "licenses/assets.json")
@@ -133,7 +173,7 @@ def stage(cache, tmp, payload):
                     str(tmp / "orb.ico")], check=True, cwd=payload, env=env)
 
 
-def native(tmp, payload):
+def native(tmp, payload, *, core=False):
     program_files = Path(os.environ["ProgramFiles(x86)"])
     vswhere = program_files / "Microsoft Visual Studio/Installer/vswhere.exe"
     vs = subprocess.check_output([str(vswhere), "-latest", "-products", "*", "-requires",
@@ -157,7 +197,7 @@ def native(tmp, payload):
     if not (tmp / "app.res").exists():
         raise RuntimeError("Windows icon resource was not generated")
     flags = ["/nologo", "/std:c++17", "/O2", "/MT", "/EHsc", "/utf-8", "/DUNICODE", "/D_UNICODE", "/W4"]
-    run("cl.exe", *flags, str(HERE / "launcher.cpp"), "app.res", "/Fe:spacedive.exe", "user32.lib",
+    run("cl.exe", *flags, "/DSPACEDIVE_CORE=" + str(int(core)), str(HERE / "launcher.cpp"), "app.res", "/Fe:spacedive.exe", "user32.lib",
         "/link", "/SUBSYSTEM:WINDOWS")
     run("cl.exe", *flags, str(HERE / "encoder.cpp"), "/Fe:encoder.exe", "mfplat.lib", "mfreadwrite.lib",
         "mfuuid.lib", "ole32.lib")
@@ -165,12 +205,13 @@ def native(tmp, payload):
         copy(tmp / name, payload / name)
 
 
-def package(tmp, payload, output, quick):
+def package(tmp, payload, output, quick, *, bytecode=None):
     paths = sorted(p.relative_to(payload) for p in payload.rglob("*"))
     files = [p for p in paths if (payload / p).is_file()]
     dirs = [p for p in paths if (payload / p).is_dir()]
     for path in paths:
-        if (path.name.lower() in {".env", "config.json", "auth.json"} or path.suffix in {".pyc", ".log", ".wav"}
+        if (path.name.lower() in {".env", "config.json", "auth.json"} or path.suffix in {".log", ".wav"}
+                or (path.suffix.lower() == ".pyc" and (not bytecode or bytecode.get(path) != sha(payload / path)))
                 or any(c in str(path) for c in '"$*?') or len(str(path)) > 180):
             raise ValueError("Unexpected payload path: " + str(path))
     # Remove named program files only. Never recursively erase a user-selected directory.
@@ -183,6 +224,8 @@ def package(tmp, payload, output, quick):
            f"/DVERSION={VERSION}", f"/DBUILD={tmp}", f"/DOUT={out}", f"/DKIB={size // 1024}"]
     if quick:
         cmd.append("/DQUICK")
+    if (payload / "spacedive-core.exe").is_file():
+        cmd.append("/DHAS_CORE")
     subprocess.run(cmd + [str(HERE / "setup.nsi")], check=True)
     digest = sha(out) + "  " + SETUP + "\n"
     out.with_suffix(".exe.sha256").write_bytes(digest.encode("ascii"))
@@ -194,6 +237,7 @@ def main():
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--stage-only", action="store_true")
+    parser.add_argument("--core", type=Path, help="Bundle a trusted spacedive-core.exe and verify its packaged worker")
     parser.add_argument("--quick", action="store_true", help="Skip compression on local test builds")
     args = parser.parse_args()
     if sys.platform != "win32" or sys.maxsize <= 2**32:
@@ -206,9 +250,13 @@ def main():
     print("Staging in", tmp, flush=True)
     payload = tmp / "payload"
     stage(cache, tmp, payload)
-    native(tmp, payload)
+    native(tmp, payload, core=bool(args.core))
+    bytecode = {}
+    if args.core:
+        from core_bundle import stage_core
+        stage_core(args.core.resolve(), payload, tmp, bytecode=bytecode)
     if not args.stage_only:
-        package(tmp, payload, output, args.quick)
+        package(tmp, payload, output, args.quick, bytecode=bytecode)
 
 
 if __name__ == "__main__":

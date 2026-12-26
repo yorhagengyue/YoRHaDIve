@@ -5,6 +5,7 @@ from time import monotonic, sleep
 
 from PySide6.QtCore import QCoreApplication, QLockFile
 
+from . import leaving
 from .config import DATA, INSTALLED
 from .instance import instance_lock, request
 
@@ -12,6 +13,8 @@ from .instance import instance_lock, request
 def main() -> int:
     if not INSTALLED:
         return 2
+    if not leaving.end_all(8):                     # the hands it lent to Claude, see mcp.py
+        return 1
     app = QCoreApplication([])
     widget = QLockFile(str(DATA / "desktop-widget.lock"))
     widget.setStaleLockTime(0)
@@ -19,7 +22,7 @@ def main() -> int:
     deadline = monotonic() + 38
     for lock, is_widget in zip(locks, (True, False)):
         if not DATA.is_dir():
-            return 0
+            break
         while not lock.tryLock(0):
             if monotonic() >= deadline:
                 return 1

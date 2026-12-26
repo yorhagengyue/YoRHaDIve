@@ -58,8 +58,22 @@ def main():
 
         if request(widget=True) != "off" or request() != "off":
             raise RuntimeError("Close this copy of the widget and app before the isolated startup test.")
+        launcher = str(root / "spacedive.exe")
+        # The entrance for agents: it answers without a login and a microphone, and it goes when this copy is to be replaced
+        with subprocess.Popen([launcher, "--mcp"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf8", cwd=base) as hands:
+            for at, method in enumerate(("initialize", "tools/list")):
+                hands.stdin.write(json.dumps({"jsonrpc": "2.0", "id": at, "method": method, "params": {"protocolVersion": "2025-11-25"}}) + "\n")
+                hands.stdin.flush()
+                got = json.loads(hands.stdout.readline())["result"]
+            tools = {t["name"] for t in got["tools"]}
+            assert {"look", "do"} <= tools
+            if (root / "core-version.txt").is_file():
+                assert {"excel_preview", "write_text", "excel_info", "observe", "workflow", "status", "cancel"} <= tools
+                hands.stdin.close()
+            else:
+                subprocess.run([str(exe), "-B", "-X", "utf8", "-m", "spacedive.shutdown"], timeout=45, check=True)
+            assert hands.wait(10) == 0
         try:
-            launcher = str(root / "spacedive.exe")
             subprocess.run([launcher, "--widget"], check=True, timeout=10)
             wait_for("running", switch=True)
             assert request() == "off"
@@ -82,7 +96,7 @@ def main():
             events = [json.loads(line) for line in result.stdout.splitlines() if line.startswith(b"{")]
             assert any(e["type"] == "final" and e["text"] for e in events)
             print("Speech fixture transcribed")
-        print("Runtime, bundled Codex, UI imports, widget-only launch, setup, duplicate launch and shutdown passed")
+        print("Entrance for agents, runtime, bundled Codex, UI imports, widget-only launch, setup, duplicate launch and shutdown passed")
 
 
 if __name__ == "__main__":

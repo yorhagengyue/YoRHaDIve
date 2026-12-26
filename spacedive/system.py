@@ -173,8 +173,9 @@ ORDERS = ""                                      # and more ways to order that s
 BUNDLES = False                                  # is a program one file, that is uninstalled by deleting it?
 _ASKS_IN = ("#32770", "OperationStatusWindow", "NUIDialog")   # boxes that ask something; the last is that of Office
 _ACCEL = r"(?:\s*\(?&?[a-z]\)?)?"                 # "是(Y)"
-_YES = re.compile(rf"(?:是|确定|好的?|继续|仍然?继续|yes|ok|continue){_ACCEL}", re.I)
+_YES = re.compile(rf"(?:是|确[定认]|好的?|继续|仍然?继续|yes|ok|continue|confirm){_ACCEL}", re.I)
 _NO = re.compile(rf"(?:否|不|no){_ACCEL}", re.I)
+_DECLINES = re.compile(rf"(?:取消|返回|cancel|back){_ACCEL}", re.I)            # (关闭 is on the title bar of every box)
 _LEAVE = re.compile(rf"(?:仍[要然]?|直接)?(?:退出|离开)|(?:exit|quit|leave)(?: anyway)?{_ACCEL}", re.I)
 _FOR_GOOD = re.compile(r"(?=.*(?:删除|delete|remove))(?=.*(?:永久|彻底|(?:不能|无法|不可)(?:恢复|撤[销消]|还原)|permanent|cannot be (?:undone|recovered)))", re.I | re.S)
 # "是否保存对 a.txt 的更改？": No loses them. "有未保存的更改，确定要退出吗？": there it is Yes
@@ -204,16 +205,28 @@ def _words_of(ex, hwnd: int) -> str:
     return " ".join([P.window_title(hwnd), *(e.name for e in snap.elements if e.hwnd == hwnd and e.kind in ("text", "item", "group", "edit", "document"))])[:1500]
 
 
+def _pays(ex, hwnd: int, asks: str) -> bool:
+    """Does one pay by going on in this box? `asks`: whether it asks about saving something. (A sheet of settings, with pages, has a sum or a word for paying in it by chance; so has a list.)"""
+    from . import limits, perception as P
+    from .hant import plain
+    snap = ex.snap if ex.snap is not None and any(e.hwnd == hwnd for e in ex.snap.elements) else ex.per.snapshot()
+    there = [e for e in snap.elements if e.hwnd == hwnd]
+    says = " ".join([P.window_title(hwnd), *(e.name for e in there if e.kind in ("text", "group", "edit", "document"))])[:1500]
+    declines = any(e.kind == "button" and (_NO.fullmatch(plain(e.name.strip())) or _DECLINES.fullmatch(plain(e.name.strip()))) for e in there)
+    return not any(e.kind == "tab" for e in there) and (not asks or limits.priced(says)) and limits.takes_money(says, declines)
+
+
 def really(ex, hwnd: int, name: str, risk: str) -> str:
     """What comes of pressing this, where its name alone does not say it: "是" in a box that says the file is gone for good or will be
-    replaced, "否" in one that asks whether to save, "是" in one that warns of what is not saved. `risk`: what its name says."""
+    replaced, or that one pays, "否" in one that asks whether to save, "是" in one that warns of what is not saved. `risk`: what its name says."""
     from . import limits
-    yes, no, leaves = (r.fullmatch(name.strip()) for r in (_YES, _NO, _LEAVE))
+    from .hant import plain
+    yes, no, leaves = (r.fullmatch(plain(name.strip())) for r in (_YES, _NO, _LEAVE))
     if limits.for_good(name, "永久删除"):              # it is called "删除", which says less than the box: "此操作无法撤销"
         return "永久删除" if limits.for_good(name, _words_of(ex, hwnd)) else risk
     if risk or not (yes or no or leaves):
         return risk
-    says = _words_of(ex, hwnd)
+    says = plain(_words_of(ex, hwnd))
     offers = _SAVE_IT.search(says)
     if no:
         # (whether to replace an old file, under the title "Confirm Save As": who says No there loses nothing)
@@ -222,12 +235,29 @@ def really(ex, hwnd: int, name: str, risk: str) -> str:
         return "不保存"
     if yes and _FOR_GOOD.search(says) and not _UNINSTALL.search(says):
         return "永久删除"
-    return "覆盖已有的文件" if yes and _REPLACES.search(says) else ""
+    if yes and _REPLACES.search(says):
+        return "覆盖已有的文件"
+    return "付款" if yes and says and _pays(ex, hwnd, offers) else ""
 
 
 def belongs_to(hwnd: int) -> int:
     """The window that a box was brought up by, or the window itself."""
     return user32.GetAncestor(hwnd, 3) or hwnd
+
+
+def answer_to(ex, hwnd: int, key: str):
+    """The button of a box that asks something which this key presses, as `by_key` has it, or None where it cannot be told."""
+    from . import perception as P
+    letter = re.fullmatch(r"(?:alt\+)?([a-z])", key)
+    if not letter and key not in ("enter", "space") or P.window_class(hwnd) not in _ASKS_IN or ex.snap is None:
+        return None
+    there = [e for e in ex.snap.elements if e.hwnd == hwnd and e.kind == "button"]
+    if letter:
+        mark, says = re.compile(rf"\(&?{letter[1]}\)", re.I), {"y": _YES, "n": _NO}.get(letter[1])
+        return next((e for e in there if mark.search(e.name)), None) or next((e for e in there if says and says.fullmatch(e.name.strip())), None)
+    if ex.per.focused_type() == 50000:
+        return next((e for e in there if e.name == ex.per.focused_name()), None)
+    return next((e for e in there if _YES.fullmatch(e.name.strip())), None)
 
 
 def by_key(ex, hwnd: int, key: str) -> str:

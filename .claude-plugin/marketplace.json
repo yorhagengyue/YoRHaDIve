@@ -1,0 +1,14 @@
+{
+  "name": "spacedive",
+  "description": "Spacedive for desktop agents on Windows.",
+  "owner": {
+    "name": "yorhagengyue"
+  },
+  "plugins": [
+    {
+      "name": "spacedive",
+      "source": "./plugin",
+      "description": "Use the Windows desktop from your assistant. Check a window, inspect controls, update an open Excel table or fill a new blank Word document. Writes need local approval."
+    }
+  ]
+}

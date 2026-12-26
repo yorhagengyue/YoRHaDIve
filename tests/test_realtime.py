@@ -50,6 +50,7 @@ def output(*lines):
 
 def fake_agent(emit, cfg=None):
     a = Agent(cfg or Config(**PROFILE), emit)
+    a.hand = Mock(take=lambda: True)               # (several of them at once here, and maybe a real one at work beside them)
     if cfg is None:
         a._codex.models = STARTER_MODELS
     ex = a.executor

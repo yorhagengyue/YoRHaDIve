@@ -18,6 +18,7 @@ from dataclasses import replace
 from math import inf
 from pathlib import Path
 from threading import Timer
+from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -1374,6 +1375,19 @@ class Correcting(Running):
         self.a.executor.undo = lambda h, n: times.append(n) or "done"
         self.task("刚才那行不要了，撤回")
         self.assertEqual((times, self.hands.did), ([2], ['say "已回退上一步"']))
+
+    def test_nothing_is_taken_back_while_an_agent_has_the_keyboard(self):
+        """Undo presses keys, before the task has done anything else: it has to have them first, like everything that is done."""
+        self.start()
+        self.a._history = [{"text": "加一行", "journal": [("type", "甲\t乙", "EXCEL.EXE")], "hwnd": 0, "pre": ("", 0, ""), "tokens": []}]
+        self.a._last_task, self.a._last_done_at = "加一行", time.monotonic()
+        did = []
+        self.a.executor.return_to = lambda hwnd, theirs=False: did.append("front") or True
+        self.a.executor.undo = lambda h, n: did.append(n) or "done"
+        self.a.hand = SimpleNamespace(take=lambda: False, leave=lambda: None)
+        self.task("刚才那行不要了，撤回")
+        self.assertEqual([], did)
+        self.assertIn("Claude", self.of("say")[-1]["text"])
 
     def test_leave_to_send_given_as_the_answer(self):
         for ask in ('ask "写好了，要现在发吗？"', 'say "写好了，要现在发吗？"'):

@@ -1,6 +1,6 @@
 # spacedive for Mac • Third-party software
 
-This independent desktop assistant uses OpenAI Codex. It is distributed by the [spacedive project](https://github.com/yorhagengyue/YoRHaDIve). Third-party components retain their own licenses and copyrights. Paths below are relative to `spacedive.app/Contents/Resources`. The exact sources and file digests for downloaded assets are in `licenses/assets-mac.json` and `licenses/assets.json`. Python wheels and hashes are listed in `licenses/macos-arm64.lock`. Where a library came for two kinds of processor, only the part for Apple silicon is included.
+This independent desktop assistant uses OpenAI Codex. It is distributed by the [spacedive project](https://github.com/yorhagengyue/spacedive). Third-party components retain their own licenses and copyrights. Paths below are relative to `spacedive.app/Contents/Resources`. The exact sources and file digests for downloaded assets are in `licenses/assets-mac.json` and `licenses/assets.json`. Python wheels and hashes are listed in `licenses/macos-arm64.lock`. Where a library came for two kinds of processor, only the part for Apple silicon is included.
 
 ## Codex and the runtime
 
@@ -16,7 +16,7 @@ They are the libraries of the official wheels, reduced to the part for Apple sil
 
 You may replace the libraries under `python/lib/python3.12/site-packages/PySide6` and `.../shiboken6` with compatible modified versions, and then sign the program again for yourself: `codesign --force --deep --sign - spacedive.app`. You may modify the application for your own use and reverse engineer it for debugging such modifications. Rebuilding the application is not required to replace those shared libraries. Copyright belongs to The Qt Company Ltd. and other contributors as specified in the corresponding source files.
 
-Matching source archives are available from the [spacedive release](https://github.com/yorhagengyue/YoRHaDIve/releases) and upstream [Qt Base 6.12.1](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz) and [PySide6 and Shiboken6 6.12.1](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/pyside-setup-everywhere-src-6.12.1.tar.xz).
+Matching source archives are available from the [spacedive release](https://github.com/yorhagengyue/spacedive/releases) and upstream [Qt Base 6.12.1](https://download.qt.io/archive/qt/6.12/6.12.1/submodules/qtbase-everywhere-src-6.12.1.tar.xz) and [PySide6 and Shiboken6 6.12.1](https://download.qt.io/official_releases/QtForPython/pyside6/PySide6-6.12.1-src/pyside-setup-everywhere-src-6.12.1.tar.xz).
 
 ## Local speech and inference
 

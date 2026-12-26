@@ -21,7 +21,7 @@ INSTALLED = (Path(sys.executable).resolve().parent == ROOT / "runtime"
              and (ROOT / "runtime" / "python313._pth").is_file())
 # On a Mac: opened as the program that installer/mac/build.py makes, whose launcher says where it is.
 APP = Path(os.environ["SPACEDIVE_APP"]) if MAC and os.environ.get("SPACEDIVE_APP") else None
-VERSION = "2.2.2"                  # (installer/build.py has it too)
+VERSION = "2.3.0"                  # (installer/build.py has it too)
 INSTALLED = INSTALLED or APP is not None
 
 

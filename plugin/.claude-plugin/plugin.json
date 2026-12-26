@@ -1,0 +1,21 @@
+{
+  "name": "spacedive",
+  "displayName": "spacedive",
+  "version": "2.3.0",
+  "description": "Use the Windows desktop from your assistant. Check a window, inspect controls, update an open Excel table or fill a new blank Word document. Writes need local approval.",
+  "author": {
+    "name": "yorhagengyue",
+    "url": "https://github.com/yorhagengyue"
+  },
+  "homepage": "https://github.com/yorhagengyue/spacedive/blob/main/docs/mcp.md",
+  "repository": "https://github.com/yorhagengyue/spacedive",
+  "keywords": [
+    "windows",
+    "desktop",
+    "computer-use",
+    "ui-automation",
+    "excel",
+    "office"
+  ],
+  "mcpServers": "https://github.com/yorhagengyue/spacedive/releases/download/v2.3.0/spacedive-mcp-x64.mcpb"
+}

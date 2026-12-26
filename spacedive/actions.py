@@ -137,6 +137,9 @@ class Input:
         self.chunk = 24
         self.cut = ""                 # why the last text() ended early: "stopped", "focus" (another window came to the front)
         self.missed: tuple[int, float] | None = None      # a window that would not come to the front, and when that was
+        self.guard = None             # window -> why nothing may be pressed or typed in it, or "": the last look before it happens (mcp.py)
+        self.refused = ""             # and what it said the last time
+        self.turned = None            # after a Tab or a line break in the middle of a text: may this rest of it go where the keyboard is now?
         self._borrowed = 0.0          # since when their mouse is borrowed, up to the click it was borrowed for
         self.their_place: tuple[int, int] | None = None        # where they have the pointer, while it is away for us and will be given back
 
@@ -149,6 +152,12 @@ class Input:
         self.last_inject = time.monotonic()
         P.Events.poke()
         return sent == len(items)
+
+    def _kept_out(self, hwnd: int) -> bool:
+        """May nothing be pressed in this window? Everything that is pressed or typed here asks that right before it goes out: between the
+        look at a window and the key something else can have come up."""
+        self.refused = self.guard(hwnd) if self.guard and hwnd else ""
+        return bool(self.refused)
 
     def _astray(self) -> bool:
         """The window the next keys are for would not come to the front, and it still is not there. Keys go to
@@ -200,6 +209,8 @@ class Input:
             return False
         self._given_back(*codes)
         for c in codes:
+            if self._kept_out(user32.GetForegroundWindow() or 0):
+                return False
             self._send([self._key(c), self._key(c, flags=KEYEVENTF_KEYUP)])
             time.sleep(gap)
         return True
@@ -207,6 +218,8 @@ class Input:
     def combo(self, combo: str) -> bool:
         codes = parse_combo(combo)
         if not codes or (self._astray() and not set(codes) & ANYWHERE and codes != [0x12, 0x09]):
+            return False
+        if not set(codes) & ANYWHERE and self._kept_out(user32.GetForegroundWindow() or 0):
             return False
         mods = [c for c in codes if c in MODIFIERS]
         keys = [c for c in codes if c not in MODIFIERS] or []
@@ -233,6 +246,9 @@ class Input:
             self.cut = "focus"
             return 0
         begin = self.into or user32.GetForegroundWindow() or 0
+        if self._kept_out(user32.GetForegroundWindow() or 0):       # (another one that comes up later is seen by `kept`)
+            self.cut = "refused"
+            return 0
         buf: list[INPUT] = []
         waiting = done = 0                         # characters in `buf`, characters sent
 
@@ -255,7 +271,11 @@ class Input:
                 time.sleep(self.typing_delay)
             return True
 
-        for ch in s.replace("\r\n", "\n"):
+        s = s.replace("\r\n", "\n")
+        for i, ch in enumerate(s):
+            if i and s[i - 1] in "\n\t" and self.turned is not None and not self.turned(s[i:]):
+                self.cut = "box"
+                return done
             if ch in "\n\t":
                 if not flush() or not ok():
                     return done
@@ -275,8 +295,8 @@ class Input:
                 continue
             first = self.pace and not self.pace.wrote
             data = ch.encode("utf-16-le")
-            for i in range(0, len(data), 2):
-                unit = int.from_bytes(data[i:i + 2], "little")
+            for at in range(0, len(data), 2):
+                unit = int.from_bytes(data[at:at + 2], "little")
                 buf.append(self._key(scan=unit, flags=KEYEVENTF_UNICODE))
                 buf.append(self._key(scan=unit, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
             waiting += 1
@@ -386,7 +406,7 @@ class Input:
         `settle` rests on the point first (for points on a canvas, see arrive).
         False: it was not accepted, or they were at it themselves just then (system.pressed_since) and nothing was pressed."""
         back = self.borrow() if restore or time.monotonic() - self._borrowed > 3 else (0, 0)       # (else effects.act has borrowed it)
-        if self._theirs():
+        if self._theirs() or self._kept_out(P.Perception.window_at(x, y) if self.guard else 0):
             return False
         if restore:
             self.their_place = back
@@ -395,6 +415,10 @@ class Input:
         else:
             self.move(x, y)
             time.sleep(0.012)
+        if self.guard and self._kept_out(P.Perception.window_at(x, y)):          # (something came up under the pointer while it went there)
+            if restore:
+                self.give_back(back)
+            return False
         if hold:
             self._send([self._key(hold)])
             time.sleep(0.02)
@@ -420,11 +444,15 @@ class Input:
     @_by_hand
     def drag(self, x1: int, y1: int, x2: int, y2: int, restore: bool = True) -> bool:
         back = self.borrow()
-        if self._theirs():
+        if self._theirs() or self.guard and any(self._kept_out(P.Perception.window_at(*at)) for at in ((x1, y1), (x2, y2))):
             return False
         if restore:
             self.their_place = back
         self.arrive(x1, y1)
+        if self.guard and self._kept_out(P.Perception.window_at(x1, y1)):
+            if restore:
+                self.give_back(back)
+            return False
         self._button(MOUSEEVENTF_LEFTDOWN, x1, y1)
         time.sleep(0.06)
         steps = 18
@@ -433,15 +461,21 @@ class Input:
             self._send([self._mouse(MOUSEEVENTF_MOVE, 0, 0)])
             time.sleep(0.012)
         time.sleep(0.05)
-        self._button(MOUSEEVENTF_LEFTUP, x2, y2)
+        lands = not (self.guard and self._kept_out(P.Perception.window_at(x2, y2)))
+        if not lands:                              # it goes back to where it was taken from
+            self.move(x1, y1)
+            self._send([self._mouse(MOUSEEVENTF_MOVE, 0, 0)])
+        self._button(MOUSEEVENTF_LEFTUP, *((x2, y2) if lands else (x1, y1)))
         self.last_mouse, self._borrowed = time.monotonic(), 0.0
         if restore:
             time.sleep(0.03)
             self.give_back(back)
-        return True
+        return lands
 
     @_by_hand
     def wheel(self, notches: int, at: tuple[int, int] | None = None, restore: bool = True) -> None:
+        if at and self.guard and self._kept_out(P.Perception.window_at(*at)):
+            return
         back = self.cursor()                       # (a hand on its way is not waited for: nothing is pressed)
         if at:
             self.their_place = back if restore else None
@@ -551,10 +585,21 @@ class Launcher(Names):
     def __init__(self, cache_dir: Path) -> None:
         self.cache = cache_dir / "start_apps.json"
         self.apps: list[dict] = []
+        self.installed, self.uninstall = programs.installed, programs.Start
+        self._defer_menu = False
+
+    def defer_menu(self) -> None:
+        """Named live windows usually resolve by executable without the Start menu."""
+        self._defer_menu = True
+
+    def find_app(self, name: str) -> dict | None:
+        if self._defer_menu:
+            self.load()
+        return super().find_app(name)
 
     def load(self, force: bool = False) -> None:
         """Start-menu app list (name + AppID). Cached on disk because PowerShell takes a second."""
-        self.installed, self.uninstall = programs.installed, programs.Start
+        self._defer_menu = False
         if not force and self.cache.exists() and time.time() - self.cache.stat().st_mtime < 86400:
             try:
                 self.apps = json.loads(self.cache.read_text("utf-8"))
@@ -563,7 +608,8 @@ class Launcher(Names):
                 pass
         try:
             out = subprocess.run(
-                ["powershell", "-NoProfile", "-Command",
+                [str(Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"),
+                 "-NoProfile", "-NonInteractive", "-Command",
                  "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"],
                 capture_output=True, timeout=30, creationflags=0x08000000)
             data = json.loads(out.stdout.decode("utf-8", "replace") or "[]")

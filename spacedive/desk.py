@@ -9,6 +9,7 @@ from ctypes import wintypes
 import numpy as np
 from PySide6.QtCore import QAbstractNativeEventFilter
 
+from .gdi import BITMAPINFOHEADER, gdi32, user32
 from .person import person
 
 FONT = "Segoe UI"
@@ -19,16 +20,7 @@ FILMS = "Videos"                   # the folder of the person's own for these
 TRAY_OPENS_MENU = False            # does a plain click on our icon open its menu?
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
 
-user32 = ctypes.WinDLL("user32")
-gdi32 = ctypes.WinDLL("gdi32")
-user32.GetDC.restype = wintypes.HDC
-user32.GetDC.argtypes = [wintypes.HWND]
 user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-gdi32.CreateCompatibleDC.restype = wintypes.HDC
-gdi32.CreateCompatibleDC.argtypes = [wintypes.HDC]
-gdi32.SelectObject.restype = wintypes.HGDIOBJ
-gdi32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
-gdi32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
 gdi32.BitBlt.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                          wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD]
 gdi32.BitBlt.restype = wintypes.BOOL
@@ -44,18 +36,6 @@ class _MONITORINFO(ctypes.Structure):
 
 
 user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_MONITORINFO)]
-
-
-class _BITMAPINFOHEADER(ctypes.Structure):
-    _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
-                ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD), ("biCompression", wintypes.DWORD),
-                ("biSizeImage", wintypes.DWORD), ("biXPelsPerMeter", wintypes.LONG),
-                ("biYPelsPerMeter", wintypes.LONG), ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
-
-
-gdi32.CreateDIBSection.restype = wintypes.HBITMAP
-gdi32.CreateDIBSection.argtypes = [wintypes.HDC, ctypes.POINTER(_BITMAPINFOHEADER), wintypes.UINT,
-                                   ctypes.POINTER(ctypes.c_void_p), wintypes.HANDLE, wintypes.DWORD]
 
 
 class _Grabber:
@@ -74,7 +54,7 @@ class _Grabber:
             for bmp, _ in self._bmps.values():
                 gdi32.DeleteObject(bmp)
             self._bmps.clear()
-        head = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        head = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
         bits = ctypes.c_void_p()
         bmp = gdi32.CreateDIBSection(self.screen, ctypes.byref(head), 0, ctypes.byref(bits), None, 0)
         if not bmp or not bits.value:
@@ -140,8 +120,6 @@ gdi32.StretchBlt.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_
                              wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.DWORD]
 gdi32.SetStretchBltMode.argtypes = [wintypes.HDC, ctypes.c_int]
 gdi32.SetBrushOrgEx.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-gdi32.DeleteDC.argtypes = [wintypes.HDC]
-user32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
 user32.DrawIconEx.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.HANDLE, ctypes.c_int, ctypes.c_int,
                               wintypes.UINT, wintypes.HANDLE, wintypes.UINT]
 
@@ -161,7 +139,7 @@ class Screen:
         self.sw, self.sh, self.ow, self.oh, self.k = sw, sh, ow, oh, ow / sw
         self.screen = user32.GetDC(None)
         self.mem = gdi32.CreateCompatibleDC(self.screen)
-        head = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), ow, -oh, 1, 32, 0, 0, 0, 0, 0, 0)
+        head = BITMAPINFOHEADER(ctypes.sizeof(BITMAPINFOHEADER), ow, -oh, 1, 32, 0, 0, 0, 0, 0, 0)
         bits = ctypes.c_void_p()
         self.bmp = gdi32.CreateDIBSection(self.screen, ctypes.byref(head), 0, ctypes.byref(bits), None, 0)
         self.old = gdi32.SelectObject(self.mem, self.bmp)

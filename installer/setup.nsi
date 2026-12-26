@@ -5,12 +5,13 @@ ManifestDPIAware true
 !include "LogicLib.nsh"
 !include "x64.nsh"
 !include "Sections.nsh"
+!include "WordFunc.nsh"
 
 !define PRODUCT "spacedive"
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\spacedive"
 ; what it was called up to 1.0.2
 !define OLDKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\YoRHaDIve"
-!define HOME "https://github.com/yorhagengyue/YoRHaDIve"
+!define HOME "https://github.com/yorhagengyue/spacedive"
 !define MUI_ICON "${BUILD}\orb.ico"
 !define MUI_UNICON "${BUILD}\orb.ico"
 !define MUI_ABORTWARNING
@@ -18,7 +19,7 @@ ManifestDPIAware true
 !define MUI_PAGE_HEADER_TEXT "安装 spacedive"
 !define MUI_PAGE_HEADER_SUBTEXT "内含 Codex、语音模型和运行环境。安装后使用 ChatGPT 登录。"
 !define MUI_COMPONENTSPAGE_TEXT_TOP "仅为当前 Windows 用户安装。开机时只显示桌面开关，助手和麦克风保持关闭。"
-!define MUI_COMPONENTSPAGE_TEXT_COMPLIST "选择需要的快捷方式，点击「安装」即可。"
+!define MUI_COMPONENTSPAGE_TEXT_COMPLIST "可选在安装后打开 AI 接入窗口。只有在窗口中确认才会写入设置。"
 
 Var OldStays        ; 1: the old version could not be removed
 
@@ -44,12 +45,41 @@ VIAddVersionKey "LegalCopyright" "spacedive contributors"
 
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
-!define MUI_UNCONFIRMPAGE_TEXT_TOP "将关闭并卸载 spacedive。保留个人设置和 Codex 登录，不会删除录屏。"
+!define MUI_UNCONFIRMPAGE_TEXT_TOP "将关闭并卸载 spacedive，移除本次安装管理的 AI 接入。保留个人设置、Codex 登录和录屏。"
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
+!macro ClaimOperation
+    ; Held by this installer process until exit, including shell publication.
+    System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Local\spacedive.App.Setup") p .r1 ?e'
+    Pop $2
+    ${If} $1 = 0
+    ${OrIf} $2 = 183
+        MessageBox MB_ICONSTOP|MB_OK "另一个 spacedive 安装或卸载操作正在进行。请等它结束后重试。" /SD IDOK
+        SetErrorLevel 22
+        Abort
+    ${EndIf}
+!macroend
+
+; Opening an existing executable for write access fails while Windows maps
+; its image. OPEN_EXISTING never creates or truncates the file.
+!macro CheckExecutable File
+    ${If} ${FileExists} "$INSTDIR\${File}"
+        System::Call 'kernel32::CreateFileW(w "$INSTDIR\${File}", i 0x40000000, i 7, p 0, i 3, i 0, p 0) p .r1'
+        ${If} $1 = -1
+            MessageBox MB_ICONSTOP|MB_OK "${File} 仍在使用或无法写入。请先关闭 AI 接入窗口及使用 spacedive 的客户端，再重试。" /SD IDOK
+            SetErrorLevel 6
+            Abort
+        ${EndIf}
+        System::Call 'kernel32::CloseHandle(p r1)'
+    ${EndIf}
+!macroend
+
 !macro CloseApp
+    ; A client may keep the Rust server open without starting a Python worker.
+    !insertmacro CheckExecutable "spacedive-core.exe"
+    !insertmacro CheckExecutable "vcruntime140.dll"
     ${If} ${FileExists} "$INSTDIR\spacedive.exe"
     ${AndIf} ${FileExists} "$INSTDIR\runtime\pythonw.exe"
     ${AndIf} ${FileExists} "$INSTDIR\spacedive\shutdown.py"
@@ -63,19 +93,70 @@ VIAddVersionKey "LegalCopyright" "spacedive contributors"
             Abort
         ${EndIf}
     ${EndIf}
+    !insertmacro CheckExecutable "runtime\pythonw.exe"
+    !insertmacro CheckExecutable "runtime\python.exe"
 !macroend
 
 Section "spacedive 主程序与本地语音识别" Main
     SectionIn RO
     SetShellVarContext current
     SetRegView 64
-    !insertmacro CloseApp
-    SetOutPath "$INSTDIR"
+    !insertmacro ClaimOperation
+    ReadRegStr $0 HKCU "${REGKEY}" "DisplayVersion"
+    ${If} $0 != ""
+        ${VersionCompare} "${VERSION}" "$0" $1
+        ${If} $1 = 2
+            MessageBox MB_ICONSTOP|MB_OK "已安装更新的 spacedive。请使用相同或更新的安装包。" /SD IDOK
+            SetErrorLevel 26
+            Abort
+        ${EndIf}
+    ${EndIf}
+    !ifndef HAS_CORE
+        ${If} ${FileExists} "$INSTDIR\spacedive-core.exe"
+            MessageBox MB_ICONSTOP|MB_OK "本安装包不含 Rust Core。请选择包含该组件的版本，或先卸载旧版。" /SD IDOK
+            SetErrorLevel 7
+            Abort
+        ${EndIf}
+    !endif
+    ; Extract to private storage before asking the previous App to exit.
+    ; No live file is opened for writing by the installer itself.
+    InitPluginsDir
+    ClearErrors
+    SetOutPath "$PLUGINSDIR\payload"
     File /r "${BUILD}\payload\*.*"
-    WriteUninstaller "$INSTDIR\Uninstall.exe"
+    WriteUninstaller "$PLUGINSDIR\payload\Uninstall.exe"
+    SetOutPath "$PLUGINSDIR"
+    File "${__FILEDIR__}\app_install.py"
+    ${If} ${Errors}
+        MessageBox MB_ICONSTOP|MB_OK "安装包解压失败。请检查临时目录空间并重新下载安装包。" /SD IDOK
+        SetErrorLevel 24
+        Abort
+    ${EndIf}
+    !insertmacro CloseApp
+    ClearErrors
+    ExecWait '"$PLUGINSDIR\payload\runtime\pythonw.exe" -I -B -X utf8 "$PLUGINSDIR\app_install.py" "$INSTDIR"' $0
+    ${If} ${Errors}
+        StrCpy $0 25
+    ${EndIf}
+    ${If} $0 = 27
+        MessageBox MB_ICONEXCLAMATION|MB_OK "新版本已装好。旧版备份仍被占用，请关闭相关程序并检查安装目录旁的 .spacedive-previous- 文件夹。" /SD IDOK
+    ${ElseIf} $0 != 0
+        ${If} $0 = 22
+            StrCpy $1 "文件正被占用或不可写。请关闭 spacedive、接入窗口、相关 AI 客户端和终端后重试。"
+        ${ElseIf} $0 = 28
+            StrCpy $1 "还原未完成。请关闭相关程序并保留安装目录旁的 .spacedive-previous- 备份文件夹，再运行安装包修复。"
+        ${Else}
+            StrCpy $1 "未完成安装。请检查安装目录、写入权限和磁盘空间后重试。错误代码 $0。"
+        ${EndIf}
+        MessageBox MB_ICONSTOP|MB_OK "$1" /SD IDOK
+        SetErrorLevel $0
+        Abort
+    ${EndIf}
+    SetOutPath "$INSTDIR"
     CreateDirectory "$SMPROGRAMS\spacedive"
     CreateShortCut "$SMPROGRAMS\spacedive\spacedive.lnk" "$INSTDIR\spacedive.exe"
     CreateShortCut "$SMPROGRAMS\spacedive\spacedive 桌面组件.lnk" "$INSTDIR\spacedive.exe" "--widget"
+    CreateShortCut "$SMPROGRAMS\spacedive\接入 AI 助手.lnk" "$INSTDIR\runtime\pythonw.exe" "-B -X utf8 -m spacedive.connect_ui" "$INSTDIR\spacedive.exe"
     WriteRegStr HKCU "${REGKEY}" "DisplayName" "spacedive"
     WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "${VERSION}"
     WriteRegStr HKCU "${REGKEY}" "Publisher" "yorhagengyue"
@@ -114,6 +195,10 @@ SectionEnd
 
 Section "登录 Windows 时显示桌面组件" Widget
     CreateShortCut "$SMSTARTUP\spacedive Widget.lnk" "$INSTDIR\spacedive.exe" "--widget"
+SectionEnd
+
+Section /o "安装后选择要接入的 AI 助手" Agents
+    ; The interactive window is opened after installation. No client configuration is changed here.
 SectionEnd
 
 Section -Finish
@@ -185,17 +270,31 @@ Function .onInstSuccess
     StrCmp $OldStays 1 done
     Exec '"$INSTDIR\spacedive.exe" --widget'
     Exec '"$INSTDIR\spacedive.exe"'
+    ${If} ${SectionIsSelected} ${Agents}
+        Exec '"$INSTDIR\runtime\pythonw.exe" -B -X utf8 -m spacedive.connect_ui'
+    ${EndIf}
     done:
 FunctionEnd
 
 Section "Uninstall"
     SetRegView 64
     SetShellVarContext current
+    !insertmacro ClaimOperation
     !insertmacro CloseApp
+    ; A conflict in any client must preserve all registrations and the App.
+    ClearErrors
+    ExecWait '"$INSTDIR\runtime\pythonw.exe" -I -B -X utf8 -m spacedive.connect cleanup --apply' $0
+    ${If} ${Errors}
+    ${OrIf} $0 != 0
+        MessageBox MB_ICONSTOP|MB_OK "接入设置无法安全还原，已停止卸载并保留程序。请退出相关客户端，在「接入 AI 助手」中复查。备份手动改动后，使用原来的配置目录断开并还原，再重试卸载。若程序文件缺失，请先重新安装修复。" /SD IDOK
+        SetErrorLevel 23
+        Abort
+    ${EndIf}
     Delete "$DESKTOP\spacedive.lnk"
     Delete "$SMSTARTUP\spacedive Widget.lnk"
     Delete "$SMPROGRAMS\spacedive\spacedive.lnk"
     Delete "$SMPROGRAMS\spacedive\spacedive 桌面组件.lnk"
+    Delete "$SMPROGRAMS\spacedive\接入 AI 助手.lnk"
     RMDir "$SMPROGRAMS\spacedive"
     DeleteRegKey HKCU "${REGKEY}"
     !include "${BUILD}\uninstall-files.nsh"

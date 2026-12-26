@@ -20,9 +20,10 @@ from .agent import Agent
 from .commands import place_on_screen
 from .config import APP, DATA, INSTALLED, Config
 from .instance import ControlServer, instance_lock, request
+from .logbook import through
 from .stt import Stt
 from .ui import glass, placing
-from .ui.models import fast_action, model_menu
+from .ui.models import agent_action, fast_action, model_menu
 from .ui import widgets as W
 from .ui.recorder import Recorder
 from .ui.widgets import Annotation, Callout, InputBar, Panel, Pointer, orb_pixmap
@@ -144,6 +145,7 @@ class App(QObject):
         paused.setCheckable(True)
         paused.setChecked(self.cfg.codex_paused)
         paused.triggered.connect(lambda enabled: self._set("codex_paused", enabled))
+        agent_action(m)
         m.addSeparator()
         for key in ("action_speed", "pointer", "review", "vision"):
             knob = selfset.KNOBS[key]
@@ -404,7 +406,7 @@ class App(QObject):
     # -- events ---------------------------------------------------------------
     def broke(self, kind, e, tb) -> None:
         """An error of our own that nobody caught. Without a console it was seen by nobody: what should have come up did not, and the log said nothing."""
-        text = "".join(traceback.format_exception(kind, e, tb))
+        text = self.agent.unsaid("".join(traceback.format_exception(kind, e, tb)))
         if sys.stderr:
             sys.stderr.write(text)
         try:
@@ -414,7 +416,7 @@ class App(QObject):
 
     def _write(self, source: str, ev: dict) -> None:
         if self._log and ev.get("type") not in ("level", "cursor", "answer_preview"):
-            self._log.write(json.dumps({"t": round(time.time(), 3), "src": source, **ev}, ensure_ascii=False) + "\n")
+            self._log.write(json.dumps({"t": round(time.time(), 3), "src": source, **through(ev, self.agent.unsaid)}, ensure_ascii=False) + "\n")
             self._log.flush()
         if self._timings and ev.get("type") in {
             "ready", "speech_start", "partial", "final", "dropped", "waiting_more",
